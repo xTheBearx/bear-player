@@ -1,8 +1,99 @@
 """VC-1 Advanced progressive and interlaced picture comparisons."""
 
+from .advanced_motion import differences, directions, refresh
 from .vc1 import predicted
 from .vc1_units import compare_stream, entry_point, unit
-from .advanced_motion import directions, refresh
+
+
+def _coefficients(i, q, mb):
+    coefficients = ""
+    for j in range(6):
+        coefficients += ("1" if j < 4 else "00") + "0000011001"
+        if mb == j == 0:
+            coefficients += ("101" if q < 8 else "0001") + "11"
+        coefficients += (
+            f"{(mb + 5 * j + i) % 63:06b}"
+            f"{(mb + i + j) % 2}{3 + (mb + j) % 12:05b}"
+        )
+    return coefficients
+
+
+def _progressive_headers(i, q):
+    # 10x8 macroblocks leave a residual column after twelve 3x2 tiles.
+    plane = [
+        "00000",
+        "0010" + "0" * 8,
+        "0011" + "0" * 10,
+        "010" + "0" * 40,
+        "011" + "1" * 12 + "0",
+        "00001" + "1" * 12 + "0",
+        "0001" + "100" + "0" * 39,
+        "111" + "000111" * 12 + "1" + "1" * 8,
+    ][i]
+    header_bits = "1101" + f"{q:05b}" + ("0" if q <= 8 else "") + plane
+    # Disabled, unconditional, RAW and row-coded selective overlap.
+    cond = {3: "0", 6: "10", 8: "1100000", 5: "110010" + "0" * 8}.get(q, "")
+    fieldtx = ["00000", "0010" + "0" * 8, "1010" + "0" * 8][i % 3]
+    frame = (
+        "101101"
+        + str(i % 2)
+        + header_bits[4 : -len(plane)]
+        + fieldtx
+        + plane
+        + "11110"
+    )
+    picture = header_bits + "11110"
+    both = header_bits + cond + "11110"
+    return frame, picture, both
+
+
+def _progressive_pictures(i, q):
+    frame, picture, both = _progressive_headers(i, q)
+    for mb in range(80):
+        flags = ("011100" if mb == 0 else "00101") + ("0" if i == 0 else "")
+        coefficients = _coefficients(i, q, mb)
+        frame += (
+            (str((mb + mb // 10) % 2) if i % 3 == 0 else "")
+            + flags
+            + coefficients
+        )
+        picture += flags + coefficients
+        both += flags + (str(int(mb % 3 != 0)) if q == 8 else "") + coefficients
+    return frame, picture, both
+
+
+def _bidirectional(rig, sequence, entry, advanced_anchors):
+    for case, mode in enumerate(("11", "010", "0110", "0111", "BI")):
+        stream = sequence + entry
+        for i, anchor in enumerate(advanced_anchors):
+            stream += unit(13, anchor)
+            if i:
+                stream += unit(
+                    13,
+                    "1110" + anchor[3:]
+                    if mode == "BI"
+                    else "101000"
+                    + "001100"
+                    + "0"
+                    + "00000" * 2
+                    + "0000110"
+                    + mode * 80,
+                )
+        name = f"bidirectional-advanced-{case}"
+        compare_stream(rig, name, stream, 15)
+
+
+def _append_prediction(progressive, movie, picture, i):
+    # FCM=0, UVSAMP after rounding control except on skipped frames.
+    progressive += unit(13, "0" + picture[:4] + str(i % 2) + picture[4:])
+    for packet in predicted("00", i):
+        progressive += unit(13, "0" + packet[:2] + str(i % 2) + packet[2:])
+    progressive += unit(13, "01111")
+    movie += unit(13, picture)
+    for packet in predicted("00", i):
+        movie += unit(13, packet)
+    movie += unit(13, "1111")
+    movie += unit(13, "010011001" + "1010" + "0" * 8 + "0000110")
 
 
 def progressive(rig):
@@ -21,57 +112,35 @@ def progressive(rig):
     advanced_anchors=[]
     overlap=sequence+unit(14,"0100110000111000")
     for i,q in enumerate([3,6,8,9,12,19,5,11]):
-        # 10x8 macroblocks leave a residual column after twelve 3x2 tiles.
-        plane=["00000","0010"+"0"*8,"0011"+"0"*10,"010"+"0"*40,
-               "011"+"1"*12+"0","00001"+"1"*12+"0",
-               "0001"+"100"+"0"*39,"111"+"000111"*12+"1"+"1"*8][i]
-        header_bits="1101"+f"{q:05b}"+("0" if q<=8 else "")+plane
-        # Disabled, unconditional, RAW and row-coded selective overlap.
-        cond={3:"0",6:"10",8:"1100000",5:"110010"+"0"*8}.get(q,"")
-        fieldtx=["00000","0010"+"0"*8,"1010"+"0"*8][i%3]
-        frame="101101"+str(i%2)+header_bits[4:-len(plane)]+fieldtx+plane+"11110"
-        picture=header_bits+"11110"
-        both=header_bits+cond+"11110"
-        for mb in range(80):
-            flags=("011100" if mb==0 else "00101")+("0" if i==0 else "")
-            coefficients=""
-            for j in range(6):
-                coefficients+=("1" if j<4 else "00")+"0000011001"
-                if mb==j==0:
-                    coefficients+=("101" if q<8 else "0001")+"11"
-                coefficients+=(
-                    f"{(mb+5*j+i)%63:06b}"
-                    f"{(mb+i+j)%2}{3+(mb+j)%12:05b}"
-                )
-            frame+=(str((mb+mb//10)%2) if i%3==0 else "")+flags+coefficients
-            picture+=flags+coefficients
-            both+=flags+(str(int(mb%3!=0)) if q==8 else "")+coefficients
+        frame, picture, both = _progressive_pictures(i, q)
         interlaced+=unit(13,frame)
         if i:
             interlaced+=unit(13,"101110"+previous_frame[5:])
         previous_frame=frame
         advanced_anchors.append(picture)
         overlap+=unit(13,both)
-        # FCM=0, UVSAMP after rounding control except on skipped frames.
-        progressive+=unit(13,"0"+picture[:4]+str(i%2)+picture[4:])
-        for packet in predicted("00",i):
-            progressive+=unit(13,"0"+packet[:2]+str(i%2)+packet[2:])
-        progressive+=unit(13,"01111")
-        movie+=unit(13,picture)
-        for packet in predicted("00",i):
-            movie+=unit(13,packet)
-        movie+=unit(13,"1111")
-        movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
-    for case,mode in enumerate(("11","010","0110","0111","BI")):
-        stream=sequence+entry
-        for i,anchor in enumerate(advanced_anchors):
-            stream+=unit(13,anchor)
-            if i:
-                stream+=unit(13,"1110"+anchor[3:] if mode=="BI" else
-                             "101000"+"001100"+"0"+"00000"*2+"0000110"+mode*80)
-        name=f"bidirectional-advanced-{case}"
-        compare_stream(rig, name, stream, 15)
+        _append_prediction(progressive, movie, picture, i)
+    _bidirectional(rig, sequence, entry, advanced_anchors)
     return sequence, entry, picture, movie, overlap, progressive, interlaced
+
+
+def _interlaced_packet(i):
+    raw = i % 2 == 0
+    field_bits = (
+        "00000" if raw else ("1010" if i % 4 == 1 else "0010") + "0" * 8
+    )
+    packet = "1011010" + "10011" + field_bits + "00000" + "11110"
+    for mb in range(80):
+        packet += str((mb + i // 2) % 2) if raw else ""
+        packet += ("011100" if mb == 0 else "00101") + str(int(mb % 3 != 0))
+        for j in range(6):
+            packet += (
+                "01" + str(mb % 2) if j % 2 == 0 else ("1" if j < 4 else "00")
+            ) + "0000011001"
+            if mb == j == 0:
+                packet += "000111"
+            packet += f"{(mb + 5 * j + i) % 63:06b}{(mb + i + j) % 2}00101"
+    return packet
 
 
 def interlaced(rig, entry):
@@ -87,21 +156,7 @@ def interlaced(rig, entry):
     ]:
         stream=inter_sequence+unit(14,entry_bits)
         for i in range(8):
-            raw=i%2==0
-            field_bits="00000" if raw else ("1010" if i%4==1 else "0010")+"0"*8
-            packet="1011010"+"10011"+field_bits+"00000"+"11110"
-            for mb in range(80):
-                packet+=(str((mb+i//2)%2) if raw else "")
-                packet+=("011100" if mb==0 else "00101")+str(int(mb%3!=0))
-                for j in range(6):
-                    packet += (
-                        "01" + str(mb % 2)
-                        if j % 2 == 0
-                        else ("1" if j < 4 else "00")
-                    ) + "0000011001"
-                    if mb==j==0:
-                        packet+="000111"
-                    packet+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}00101"
+            packet = _interlaced_packet(i)
             if name=="fieldtx":
                 inter_anchors.append(packet)
             stream+=unit(13,packet)
@@ -157,84 +212,6 @@ def borders(rig, entry, inter_sequence, inter_anchors):
             stream+=unit(13,bits)
         name=f"imv{book}"
         compare_stream(rig, name, stream, 16)
-
-
-def differences(rig, entry, inter_sequence, inter_anchors):
-    # Interlaced B pictures with explicit differences or vectors scaled
-    # from the subsequent motion-compensated P picture.
-    for mode in ("forward","backward","direct"):
-        stream=inter_sequence+entry
-        for i,packet in enumerate(inter_anchors):
-            stream+=unit(13,packet)
-            if mode=="direct":
-                pred="10010"+"10011"+"00"+"00000"+"0"*9+"110"
-                for mb in range(80):
-                    pred+="000"+("101","00")[i%2]+str((i+mb)%2)
-                stream+=unit(13,pred)
-                bits="101010"+"10011"+"000"+"0"+("1010"+"0"*8)*2+"0"*11+"110"
-            elif i:
-                bits=(
-                    "101010"+"10011"+"000"+"0"+"0010"+"0"*8
-                    +"00000"+"0"*11+"110"
-                )
-                for mb in range(80):
-                    skip=mb%5==2
-                    bits += ("1" if skip else "000") + (
-                        "0" if mode == "backward" else "10"
-                    )
-                    if not skip:
-                        bits+=("101","00")[(mb+i)%2]+str(int((mb+i)%4>=2))
-            else:
-                continue
-            stream+=unit(13,bits)
-        name="ibmv-"+mode
-        compare_stream(rig, name, stream, 24 if mode=="direct" else 15)
-        # Reuse the exact motion stream with the interlaced loop filter.
-        # The last eight luma rows fall outside the visible 120 lines.
-        filtered = (
-            inter_sequence
-            + unit(14, "0100110000011000")
-            + stream[len(inter_sequence + entry) :]
-        )
-        name+="-filter"
-        compare_stream(rig, name, filtered, 24 if mode=="direct" else 15)
-    # All four 2MVBP tables. Section 10.7.3.7 ignores FASTUVMC
-    # for interlaced frame motion, including the second prediction.
-    for book, patterns in enumerate(
-        [
-            ("10", "01", "00", "11"),
-            ("1", "00", "010", "011"),
-            ("010", "00", "011", "1"),
-            ("1", "011", "010", "00"),
-        ]
-    ):
-        stream=inter_sequence+unit(14,"0100000000011000")
-        for i,packet in enumerate(inter_anchors):
-            stream+=unit(13,packet)
-            if i:
-                bits=(
-                    "101010"+"10011"+"000"+"0"+"0010"+"0"*8
-                    +"00000"+"0"*7+f"{book:02b}"+"00110"
-                )
-                for mb in range(80):
-                    mask=(mb+i)%4
-                    bits+="00011"+patterns[mask]
-                    if mask&2:
-                        bits+="101"+str(i%2)
-                    if mask&1:
-                        bits+="00"+str((mb//3)%2)
-                stream+=unit(13,bits)
-        name=f"ipair{book}"
-        compare_stream(rig, name, stream, 15)
-        if book==0:
-            alt=inter_sequence+entry+stream[len(inter_sequence+entry):]
-            (rig.root/"fast-pair.vc1").write_bytes(alt)
-            rig.ff("-r","25","-f","vc1","-i","fast-pair.vc1",
-                   "-c","copy","-packet_size","512","fast-pair.wmv")
-            assert rig.example("rgb", "fast-pair.wmv") == rig.example(
-                "rgb", name + ".wmv"
-            )
-            rig.example("seek","fast-pair.wmv")
 
 
 def residual(rig, entry, inter_sequence, inter_anchors):

@@ -12,6 +12,8 @@ mod playback_failure;
 mod transition;
 mod ui_type;
 use ui_type::label;
+#[path = "main/shortcuts.rs"]
+mod shortcuts;
 #[path = "main/transport.rs"]
 mod transport;
 #[path = "main/video.rs"]
@@ -277,15 +279,17 @@ impl Player {
                     self.tracks(restore);
                 }
             }
-            Err(e) => {
-                self.msg = self.ui.health.failure(&e);
-                if self.ui.rescue.opening {
-                    self.media = None;
-                }
-                if self.media.is_none() {
-                    self.playing = false
-                }
-            }
+            Err(e) => self.failed_open(&e),
+        }
+    }
+
+    fn failed_open(&mut self, error: &str) {
+        self.msg = self.ui.health.failure(error);
+        if self.ui.rescue.opening {
+            self.media = None;
+        }
+        if self.media.is_none() {
+            self.playing = false
         }
     }
     fn prepare_track(&mut self, media: &mut Playback) {
@@ -365,54 +369,43 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
     let video = ctx.video()?;
-    let window = window::create(&video)?;
-    #[cfg(not(windows))]
-    let mut window = window;
-    // Windows takes the icon of the program file, which has more sizes.
-    #[cfg(not(windows))]
-    if let Some((mut rgba, n)) = desktop::icon()
-        && let Ok(s) = sdl2::surface::Surface::from_data(
-            &mut rgba,
-            n as u32,
-            n as u32,
-            4 * n as u32,
-            sdl2::pixels::PixelFormatEnum::RGBA32,
-        )
-    {
-        window.set_icon(s)
-    }
-    let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
-    c.set_blend_mode(sdl2::render::BlendMode::BLEND);
-    let audio = output::Output::start(&ctx);
-    let p = Player {
-        ui: Default::default(),
-        loader: Default::default(),
-        diagnostics: false,
-        next: Default::default(),
-        fade: 0,
-        sound: Default::default(),
-        boost: Default::default(),
-        stretch: Default::default(),
-        device: None,
-        list: vec![],
-        idx: 0,
-        media: None,
-        cues: vec![],
-        playing: false,
-        stopped: true,
-        repeat: false,
-        marks: [None; 2],
-        cc: true,
-        volume: 0.8,
-        speed: 1.,
-        delay: 0.,
-        pos: 0.,
-        head: 0.,
-        msg: String::new(),
-        audio,
-    };
+    let c = window::canvas(&video)?;
+    let p = Player::idle(output::Output::start(&ctx));
     Ok((p, c, ctx, font))
 }
+
+impl Player {
+    fn idle(audio: output::Output) -> Self {
+        Self {
+            ui: Default::default(),
+            loader: Default::default(),
+            diagnostics: false,
+            next: Default::default(),
+            fade: 0,
+            sound: Default::default(),
+            boost: Default::default(),
+            stretch: Default::default(),
+            device: None,
+            list: vec![],
+            idx: 0,
+            media: None,
+            cues: vec![],
+            playing: false,
+            stopped: true,
+            repeat: false,
+            marks: [None; 2],
+            cc: true,
+            volume: 0.8,
+            speed: 1.,
+            delay: 0.,
+            pos: 0.,
+            head: 0.,
+            msg: String::new(),
+            audio,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "main/tests.rs"]
 mod tests;

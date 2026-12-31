@@ -44,6 +44,22 @@ pub(super) fn place(menu: Menu, head: Option<Rect>, (w, h): (i32, i32), tall: i3
     // Rather over the title row than with a part out of sight.
     [x.min(last), y.min(h - 14 - tall).max(54), wide]
 }
+
+fn queue_rows(y: i32, bottom: i32, searching: bool) -> (i32, usize) {
+    // The search box must not hide the results.
+    let y = if searching { y + 60 } else { y };
+    let top = y + HEAD + 1;
+    let rows = ((bottom - top) / ROW).max(0) as usize;
+    (top, rows)
+}
+
+#[test]
+fn search_reserves_space_before_calculating_visible_rows() {
+    assert_eq!(queue_rows(10, 307, false), (47, 10));
+    assert_eq!(queue_rows(10, 307, true), (107, 7));
+    assert_eq!(queue_rows(10, 60, true), (107, 0));
+}
+
 impl Bar<'_> {
     /// A small cross that takes something away.
     pub(super) fn cross(&mut self, r: Rect, a: Action) {
@@ -57,7 +73,7 @@ impl Bar<'_> {
         self.buttons.push((r, a))
     }
     /// A tool of the title row, marked while its menu is open.
-    fn tool(&mut self, x: i32, y: i32, icon: Icon, menu: Menu, on: bool) {
+    fn tool(&mut self, (x, y): (i32, i32), icon: Icon, menu: Menu, on: bool) {
         let r = rect(x, y + 5, 28, 26);
         if !on {
             return self.flat(r, icon, Action::Menu(menu), false);
@@ -67,19 +83,16 @@ impl Bar<'_> {
         self.theme.icon(self.c, icon, (at.x, at.y), ink);
         self.buttons.push((r, Action::Menu(menu)))
     }
-    pub(super) fn queue(&mut self, x: i32, y: i32, width: i32, bottom: i32, p: &Player) {
+
+    fn queue_title(&mut self, (x, y, tools): (i32, i32, i32), p: &Player, visible: usize) {
         let (ui, theme) = (&p.ui, self.theme);
-        self.head = Some(rect(x, y, width, HEAD));
-        let visible = p.list.iter().enumerate();
-        let visible: Vec<_> = visible.filter(|(_, p)| ui.lib.accepts(p)).collect();
         // The name leads to the other queues.
         let filtered = ui.lib.filter != 0 || !ui.lib.query.is_empty();
         let count = if filtered {
-            format!("{} of {}", visible.len(), files(p.list.len()))
+            format!("{} of {}", visible, files(p.list.len()))
         } else {
             files(p.list.len())
         };
-        let tools = x + width - 6 - 3 * 28;
         let more = measure(self.f, &count, TEXT);
         let name = ui.lib.title();
         let n = measure(self.f, name, TEXT).min(tools - x - more - 52);
@@ -96,41 +109,55 @@ impl Bar<'_> {
         let color = if filtered { theme.warn } else { theme.muted };
         let at = r.right() + 6;
         label(self.c, self.f, &count, (at, base), TEXT, color, more + 4);
+    }
+
+    fn queue_tools(&mut self, (tools, y): (i32, i32), ui: &Desktop) {
         let open = |m| ui.menu == Some(m);
-        self.tool(tools, y, Icon::Plus, Menu::AddTo, open(Menu::AddTo));
+        self.tool((tools, y), Icon::Plus, Menu::AddTo, open(Menu::AddTo));
         let search = open(Menu::Search) || !ui.lib.query.is_empty();
-        self.tool(tools + 28, y, Icon::Find, Menu::Search, search);
+        self.tool((tools + 28, y), Icon::Find, Menu::Search, search);
         self.tool(
-            tools + 56,
-            y,
+            (tools + 56, y),
             Icon::More,
             Menu::Library,
             open(Menu::Library),
         );
-        look::line(self.c, (x, y + HEAD), (x + width, y + HEAD), theme.edge);
-        // The box for the search must not hide what it finds.
-        let y = if open(Menu::Search) { y + 60 } else { y };
-        if visible.is_empty() {
-            let text = if p.list.is_empty() {
-                "This queue is empty. Add files, or drop them here."
-            } else {
-                "No file here has that name or type."
-            };
-            for (i, line) in wrap(self.f, text, TEXT, width - 28).iter().enumerate() {
-                let y = y + HEAD + 24 + 18 * i as i32;
-                label(
-                    self.c,
-                    self.f,
-                    line,
-                    (x + 14, y),
-                    TEXT,
-                    theme.muted,
-                    width - 20,
-                )
-            }
+    }
+
+    fn empty_queue(&mut self, (x, top): (i32, i32), width: i32, empty: bool) {
+        let text = if empty {
+            "This queue is empty. Add files, or drop them here."
+        } else {
+            "No file here has that name or type."
+        };
+        for (i, line) in wrap(self.f, text, TEXT, width - 28).iter().enumerate() {
+            let y = top + 23 + 18 * i as i32;
+            label(
+                self.c,
+                self.f,
+                line,
+                (x + 14, y),
+                TEXT,
+                self.theme.muted,
+                width - 20,
+            )
         }
-        let top = y + HEAD + 1;
-        let rows = ((bottom - top) / ROW).max(0) as usize;
+    }
+
+    pub(super) fn queue(&mut self, (x, y): (i32, i32), width: i32, bottom: i32, p: &Player) {
+        let (ui, theme) = (&p.ui, self.theme);
+        self.head = Some(rect(x, y, width, HEAD));
+        let visible = p.list.iter().enumerate();
+        let visible: Vec<_> = visible.filter(|(_, p)| ui.lib.accepts(p)).collect();
+        let tools = x + width - 6 - 3 * 28;
+
+        self.queue_title((x, y, tools), p, visible.len());
+        self.queue_tools((tools, y), ui);
+        look::line(self.c, (x, y + HEAD), (x + width, y + HEAD), theme.edge);
+        let (top, rows) = queue_rows(y, bottom, ui.menu == Some(Menu::Search));
+        if visible.is_empty() {
+            self.empty_queue((x, top), width, p.list.is_empty());
+        }
         let long = visible.len() > rows;
         self.offset = ui.offset.min(visible.len().saturating_sub(rows));
         let current = visible.iter().skip(self.offset).take(rows);

@@ -25,11 +25,7 @@ impl Decoder {
         Some(())
     }
 
-    fn read_header<'a>(&mut self, data: &'a [u8]) -> Option<Header<'a>> {
-        let first = *data.first()?;
-        let key = first & 128 == 0;
-        let quality = (first >> 1 & 63) as usize;
-        let mut b = &data[1..];
+    fn check_version<'a>(&mut self, mut b: &'a [u8], key: bool) -> Option<&'a [u8]> {
         if key {
             let v = *b.first()?;
             if v >> 3 > 8 || v & 1 != 0 {
@@ -43,6 +39,16 @@ impl Decoder {
         } else if self.last.is_none() {
             return None;
         }
+
+        Some(b)
+    }
+
+    fn read_header<'a>(&mut self, data: &'a [u8]) -> Option<Header<'a>> {
+        let first = *data.first()?;
+        let key = first & 128 == 0;
+        let quality = (first >> 1 & 63) as usize;
+
+        let mut b = self.check_version(&data[1..], key)?;
         // The coefficients may have a part of their own.
         let mut second = None;
         if first & 1 != 0 || !self.choice {
@@ -86,6 +92,20 @@ impl Decoder {
         golden
     }
 
+    fn coefficients<'a>(&self, data: &'a [u8], second: Option<usize>, huffman: bool) -> Source<'a> {
+        match second {
+            None => Source::Shared,
+            Some(n) => {
+                let part = data.get(n..).unwrap_or_default();
+                if huffman {
+                    Source::Huffman(Bits::new(part), Box::new(Codes::new(&self.models)))
+                } else {
+                    Source::Apart(Reader::new(part))
+                }
+            }
+        }
+    }
+
     pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<()> {
         if data.is_empty() {
             return Some(());
@@ -100,17 +120,8 @@ impl Decoder {
         let mut r = Reader::new(payload);
         let golden = self.prediction(&mut r, key);
         let huffman = r.flag();
-        let source = match second {
-            None => Source::Shared,
-            Some(n) => {
-                let part = data.get(n..).unwrap_or_default();
-                if huffman {
-                    Source::Huffman(Bits::new(part), Box::new(Codes::new(&self.models)))
-                } else {
-                    Source::Apart(Reader::new(part))
-                }
-            }
-        };
+
+        let source = self.coefficients(data, second, huffman);
         self.frame(r, source, key, quality);
         let done = self.last.clone()?;
         if golden {

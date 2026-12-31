@@ -2,6 +2,7 @@
 
 mod facts;
 mod film;
+mod header;
 use facts::footer;
 #[cfg(test)]
 mod tests;
@@ -83,7 +84,7 @@ impl Frame {
                 self.floating_titles(b, p, &mut t.places, &mut t.titles)
             }
         } else {
-            self.header(b, p, &mut t.places, &mut t.titles);
+            self.header(b, p, &mut t);
             tabs::draw(b, p, w);
             if let Some(film) = ui.film {
                 start::draw(b, p, film);
@@ -97,78 +98,6 @@ impl Frame {
         let floor = if full { t.track.2 - 6 } else { bottom };
         self.preview(b, p, floor)?;
         Ok(t)
-    }
-
-    fn floating_titles(
-        &self,
-        b: &mut Bar,
-        p: &Player,
-        places: &mut Vec<(Menu, i32)>,
-        titles: &mut Vec<(Rect, Menu)>,
-    ) {
-        let mut x = 58;
-        let theme = b.theme;
-        let open = p.ui.menu.map(home);
-        titles.push((rect(18, 18, 38, 36), Menu::Main));
-        for (menu, name) in TITLES {
-            let name = p.menu_title(menu, name);
-            let r = rect(x, 16, measure(b.f, name, TEXT) + 18, 40);
-            if x + r.width() as i32 > self.size.0 {
-                break;
-            }
-            places.push((menu, x));
-            titles.push((r, menu));
-            let on = open == Some(menu) || r.contains_point(p.ui.mouse);
-            fill(b.c, r, if on { theme.selection } else { theme.chrome });
-            let width = r.width() as i32;
-            let ink = if on { theme.on_selection } else { theme.ink };
-            label(b.c, b.f, name, (x + 9, 41), TEXT, ink, width);
-            x = r.right();
-            b.buttons.push((r, Action::Menu(menu)));
-        }
-    }
-
-    fn header(
-        &self,
-        b: &mut Bar,
-        p: &Player,
-        places: &mut Vec<(Menu, i32)>,
-        titles: &mut Vec<(Rect, Menu)>,
-    ) {
-        let (w, show) = (self.size.0, self.show);
-        let (f, theme, ui) = (b.f, b.theme, &p.ui);
-        fill(b.c, rect(0, 0, w, 56), theme.chrome);
-        look::line(b.c, (0, 27), (w, 27), theme.edge);
-        look::line(b.c, (0, 55), (w, 55), theme.edge);
-        let mut x = 4;
-        let open = ui.menu.map(home);
-        for (menu, name) in TITLES {
-            let name = p.menu_title(menu, name);
-            let r = rect(x, 1, measure(f, name, TEXT) + 18, 26);
-            places.push((menu, x));
-            titles.push((r, menu));
-            if open == Some(menu) {
-                fill(b.c, r, theme.selection)
-            } else if r.contains_point(ui.mouse) {
-                fill(b.c, r, theme.hover)
-            }
-            let ink = if open == Some(menu) {
-                theme.on_selection
-            } else {
-                theme.ink
-            };
-            label(b.c, f, name, (x + 9, 18), TEXT, ink, r.width() as i32);
-            x += r.width() as i32;
-            b.buttons.push((r, Action::Menu(menu)))
-        }
-        if let Some(path) = p.list.get(p.idx) {
-            let f = crate::ui_type::mono(f);
-            let name = filename(path);
-            let n = measure(f, &name, TEXT).min(w - x - 40);
-            label(b.c, f, &name, (w - n - 12, 18), TEXT, theme.name, n + 4)
-        }
-        toolbar::views(b, ui, w, show);
-        guide::inactive(b, ui, w);
     }
 
     fn side_panel(&self, b: &mut Bar, p: &Player) -> usize {
@@ -193,7 +122,7 @@ impl Frame {
         if ui.facts {
             scroll = b.details((x, y), (width, bottom - y), p)
         } else {
-            b.queue(x, y, width, bottom, p)
+            b.queue((x, y), width, bottom, p)
         }
 
         scroll
@@ -265,8 +194,13 @@ pub(in crate::desktop) fn present(
         c.present();
         return Ok(());
     }
-    let ui = &p.ui;
-    let mut b = Bar {
+
+    let b = bar(c, f, &p.ui, theme);
+    frame.present_controls(b, p, surface, (full, menu_changed))
+}
+
+fn bar<'a>(c: &'a mut WindowCanvas, f: &'a Font, ui: &Desktop, theme: Theme) -> Bar<'a> {
+    Bar {
         c,
         f,
         labels: access::Labels::new(ui.labels.enabled),
@@ -276,66 +210,90 @@ pub(in crate::desktop) fn present(
         offset: ui.offset,
         mouse: ui.mouse,
         theme,
-    };
-    if ui.menu == Some(Menu::Guide) {
-        guide::draw(&mut b, p, (w, h));
-        p.ui.titles.clear();
-        p.ui.buttons = b.buttons;
-        p.ui.labels = b.labels;
-        p.ui.input_owner = p.ui.menu;
-        p.ui.film = None;
-        tooltip::draw(b.c, f, p, theme);
-        b.c.present();
-        return Ok(());
     }
-    if hide_controls(ui) {
-        b.changed_volume(w, p);
-        p.ui.labels.clear();
-        p.ui.buttons.clear();
-        p.ui.titles.clear();
-        c.present();
-        return Ok(());
-    }
+}
 
-    let targets = frame.draw_controls(&mut b, p)?;
-    let Targets {
-        places,
-        mut titles,
-        scroll,
-        track,
-    } = targets;
-    if let Some(menu) = ui.menu {
+fn present_guide(mut b: Bar, p: &mut Player, size: (i32, i32)) {
+    guide::draw(&mut b, p, size);
+    p.ui.titles.clear();
+    p.ui.buttons = b.buttons;
+    p.ui.labels = b.labels;
+    p.ui.input_owner = p.ui.menu;
+    p.ui.film = None;
+    tooltip::draw(b.c, b.f, p, b.theme);
+    b.c.present();
+}
+
+fn present_hidden(mut b: Bar, p: &mut Player, w: i32) {
+    b.changed_volume(w, p);
+    p.ui.labels.clear();
+    p.ui.buttons.clear();
+    p.ui.titles.clear();
+    b.c.present();
+}
+
+impl Frame {
+    fn present_controls(
+        &self,
+        mut b: Bar,
+        p: &mut Player,
+        surface: &mut Surface,
+        (full, menu_changed): (bool, bool),
+    ) -> Result<(), String> {
+        if p.ui.menu == Some(Menu::Guide) {
+            present_guide(b, p, self.size);
+            return Ok(());
+        }
+        if hide_controls(&p.ui) {
+            present_hidden(b, p, self.size.0);
+            return Ok(());
+        }
+        let mut targets = self.draw_controls(&mut b, p)?;
+        if let Some(menu) = p.ui.menu {
+            let popup = targets.popup(&mut b, menu, self, full);
+            popup.draw(&mut b, p, surface, menu_changed);
+        }
+
+        targets.publish(b, p);
+        Ok(())
+    }
+}
+
+impl Targets {
+    fn popup(&mut self, b: &mut Bar, menu: Menu, frame: &Frame, full: bool) -> Popup {
         if modal(menu) {
-            titles.clear();
+            self.titles.clear();
             b.labels.clear();
             b.buttons.clear();
         }
-        let popup = Popup {
+        Popup {
             menu,
             sidebar: frame.show,
-            size: (w, h),
+            size: frame.size,
             below: if full { 62 } else { 28 },
-            places,
-        };
-        popup.draw(&mut b, p, surface, menu_changed);
+            places: std::mem::take(&mut self.places),
+        }
     }
-    p.ui.scroll = scroll;
-    p.ui.offset = b.offset;
-    p.ui.track = track;
-    (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
-    p.ui.covers = b.covers;
-    p.ui.labels = b.labels;
-    p.ui.input_owner = p.ui.menu;
-    p.ui.refresh_focus();
-    if let Some((r, _)) = p.ui.focused_control() {
-        look::frame(b.c, r, theme.accent);
-        let (x, y) = (r.x() + 1, r.y() + 1);
-        let inside = rect(x, y, r.width() as i32 - 2, r.height() as i32 - 2);
-        look::frame(b.c, inside, theme.accent);
+
+    fn publish(self, b: Bar, p: &mut Player) {
+        let theme = b.theme;
+        p.ui.scroll = self.scroll;
+        p.ui.offset = b.offset;
+        p.ui.track = self.track;
+        (p.ui.buttons, p.ui.titles) = (b.buttons, self.titles);
+        p.ui.covers = b.covers;
+        p.ui.labels = b.labels;
+        p.ui.input_owner = p.ui.menu;
+        p.ui.refresh_focus();
+        if let Some((r, _)) = p.ui.focused_control() {
+            look::frame(b.c, r, theme.accent);
+            let (x, y) = (r.x() + 1, r.y() + 1);
+            let inside = rect(x, y, r.width() as i32 - 2, r.height() as i32 - 2);
+            look::frame(b.c, inside, theme.accent);
+        }
+        tooltip::draw(b.c, b.f, p, theme);
+        b.c.present();
     }
-    tooltip::draw(b.c, f, p, theme);
-    b.c.present();
-    Ok(())
 }
 
 use super::Menu as M;
@@ -368,7 +326,7 @@ impl Popup {
                 if dialog_name(menu).is_some() {
                     dialog::show(b, p, items, self.size);
                 } else {
-                    self.show(b, p, items, s, fresh);
+                    self.show(b, p, items, (s, fresh));
                 }
             }
         }
@@ -405,24 +363,28 @@ impl Popup {
         (x, y, wide)
     }
 
+    fn navigate(&self, b: &mut Bar, ui: &mut Desktop, items: &[Row]) -> Option<usize> {
+        let nav = &mut ui.beside.nav;
+        if nav.keyboard {
+            b.mouse = (-1, -1);
+        }
+        nav.owner = Some(self.menu);
+        nav.parent.update(items);
+
+        nav.parent.index
+    }
+
     fn show(
         &self,
         b: &mut Bar,
         p: &mut Player,
         items: Vec<Row>,
-        surface: &mut Surface,
-        menu_changed: bool,
+        (surface, menu_changed): (&mut Surface, bool),
     ) {
         let menu = self.menu;
         let (w, h) = self.size;
         let (x, y, wide) = self.position(b, &p.ui, &items);
-        let nav = &mut p.ui.beside.nav;
-        if nav.keyboard {
-            b.mouse = (-1, -1);
-        }
-        nav.owner = Some(menu);
-        nav.parent.update(&items);
-        let cursor = nav.parent.index;
+        let cursor = self.navigate(b, &mut p.ui, &items);
         let (first, count) = page_range(&p.ui, &items, h - y - 14);
         let page = flyout::Page {
             items: &items,

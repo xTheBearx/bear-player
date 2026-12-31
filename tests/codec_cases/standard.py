@@ -3,6 +3,8 @@
 import array
 from struct import pack
 
+from .wma_wave import mux_wma, peak_error, spectral_frames, wave_bytes
+
 
 def check_wma1_split(rig, stem, fmt, layout, packets, raw, group):
     full, sizes, width = layout
@@ -36,17 +38,8 @@ def check_wma1_split(rig, stem, fmt, layout, packets, raw, group):
     split=bytearray(fmt)
     split[12:14]=pack("<H",stride)
     split[20]|=2
-    body = (
-        b"WAVEfmt "
-        + pack("<I", len(split))
-        + split
-        + b"data"
-        + pack("<I", len(data))
-        + data
-    )
     name=stem+f"-split-{group}"
-    (rig.root/(name+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
-    rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+    mux_wma(rig, name, wave_bytes(split, data))
     assert (
         raw
         == rig.example("pcm", name + ".wav")
@@ -56,6 +49,9 @@ def check_wma1_split(rig, stem, fmt, layout, packets, raw, group):
 
 
 def noise(rig):
+    # Noise flags measured with low-rate WMA2 line spectral pairs.
+    # The sample rate controls the grid, even when the noise cutoff
+    # comes from a neighboring rate.
     for rate,kbps,ch,bands in [
             (8000,8,1,0),(8000,10,2,4),(8000,11,2,3),(8000,13,2,0),
             (11025,8,1,2),(12000,8,1,3),(16000,8,1,7),(16000,9,1,4),
@@ -66,94 +62,145 @@ def noise(rig):
         n=512 if rate<=16000 else 1024 if rate==22050 else 2048
         stride=kbps*125*n//rate
         fmt=pack("<HHIIHHH",0x161,ch,rate,kbps*125,stride,16,10)+bytes(10)
-        frames=bytearray()
-        for j in range(10):
-            packet=("1" if ch==1 else "010")+"0111100"
-            if bands:
-                packet+="1"+"0"*(bands-1)+"0101111"
-            packet+="".join(format((j*(2*k+1)+k*k)%(1<<width),f"0{width}b")
-                            for k,width in enumerate([3]+[4]*7+[3]*2))
-            packet+="000"*5+("011110" if rate<32000 else "111101")
-            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-        wave = (
-            b"WAVEfmt "
-            + pack("<I", len(fmt))
-            + fmt
-            + b"data"
-            + pack("<I", len(frames))
-            + frames
-        )
-        (rig.root/(name+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        frames = spectral_frames(rate, ch, bands, stride)
+        (rig.root / (name + ".wav")).write_bytes(wave_bytes(fmt, frames))
         ref=array.array("f",rig.ff("-i",name+".wav","-f","f32le","-"))
         samples=array.array("f",rig.example("pcm",name+".wav"))
         assert len(samples)==18*n and len(ref)==9*n*ch and max(ref)>0.00001
-        assert (
-            max(
-                abs(x - ref[i // 2 * ch + i % ch])
-                for i, x in enumerate(samples)
-            )
-            < 0.000002
-        ), name
+        assert peak_error(samples, ref, ch) < 0.000002, name
         rig.ff("-i",name+".wav","-c","copy",name+".wma")
         assert rig.example("pcm",name+".wma")==samples.tobytes()
         rig.example("seek",name+".wav",name+".wma")
     print("WMA2 low-rate noise substitution and indexed seeks OK")
 
 
+def _seek_levels(packet, ch):
+    for channel in range(ch):
+        packet += ("000" if channel == 0 else "001") * 12 + "011110"
+        if ch == 2:
+            packet += "0" * (-len(packet) % 8)
+    return packet
+
+
+def _seek_frames(ch, stride):
+    sequence = [0, 1, 2, 1, 0] * 27
+    sizes = [s for s in sequence for _ in range(1 << s)] + [0]
+    frames = bytearray()
+    pos = 0
+    packet = "0000"  # Initial previous and current window sizes.
+    for shift in sequence:
+        for sub in range(1 << shift):
+            packet += (
+                f"{sizes[pos + 1]:02b}"
+                + ("1" if ch == 1 else "011")
+                + "0110000"
+            )
+            if shift:
+                packet += "1" if sub == 0 else "0"
+            if sub == 0:
+                packet += ch * "".join(
+                    format(pos % 8, f"0{width}b")
+                    for width in [3] + [4] * 7 + [3] * 2
+                )
+            packet = _seek_levels(packet, ch)
+            pos += 1
+        frames += int(packet.ljust(8 * stride, "0"), 2).to_bytes(stride, "big")
+        packet = ""
+    return frames
+
+
 def seeking(rig):
     # Cross the seek checkpoint with three window sizes at 8 kHz.
-    for kb,ch in [(8,1),(12,1),(16,1),(20,1),(13,2),(23,2)]:
-        name=f"speech-variable-{kb}"
-        wave=bytearray((rig.root/"audio-v1-8000-1-24.wav").read_bytes())
-        start=wave.index(b"data")+8
-        wave[22]=ch
-        stride=kb*8
-        wave[28:32]=(kb*125).to_bytes(4,"little")
-        wave[32:34]=stride.to_bytes(2,"little")
-        wave[40]=12
-        sequence=[0,1,2,1,0]*27
-        sizes=[s for s in sequence for _ in range(1<<s)]+[0]
-        frames=bytearray()
-        pos=0
-        for shift in sequence:
-            packet="0000" if pos==0 else ""
-            for sub in range(1<<shift):
-                packet += (
-                    f"{sizes[pos + 1]:02b}"
-                    + ("1" if ch == 1 else "011")
-                    + "0110000"
-                )
-                if shift:
-                    packet+="1" if sub==0 else "0"
-                if sub==0:
-                    packet += ch * "".join(
-                        format(pos % 8, f"0{width}b")
-                        for width in [3] + [4] * 7 + [3] * 2
-                    )
-                for channel in range(ch):
-                    packet+=("000" if channel==0 else "001")*12+"011110"
-                    if ch==2:
-                        packet+="0"*(-len(packet)%8)
-                pos+=1
-            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-        wave[start:]=frames
-        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
-        wave[start-4:start]=len(frames).to_bytes(4,"little")
-        (rig.root/(name+".wav")).write_bytes(wave)
-        rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
-        ref=array.array("f",rig.ff("-i",name+".wav","-f","f32le","-"))
-        samples=array.array("f",rig.example("pcm",name+".wma"))
-        assert len(samples)==2*len(ref)//ch==2*134*512 and max(ref)>0.001
+    for kb, ch in [(8, 1), (12, 1), (16, 1), (20, 1), (13, 2), (23, 2)]:
+        name = f"speech-variable-{kb}"
+        wave = bytearray((rig.root / "audio-v1-8000-1-24.wav").read_bytes())
+        start = wave.index(b"data") + 8
+        wave[22] = ch
+        stride = kb * 8
+        wave[28:32] = (kb * 125).to_bytes(4, "little")
+        wave[32:34] = stride.to_bytes(2, "little")
+        wave[40] = 12
+        frames = _seek_frames(ch, stride)
+        wave[start:] = frames
+        wave[4:8] = (len(wave) - 8).to_bytes(4, "little")
+        wave[start - 4 : start] = len(frames).to_bytes(4, "little")
+        mux_wma(rig, name, wave)
+        ref = array.array("f", rig.ff("-i", name + ".wav", "-f", "f32le", "-"))
+        samples = array.array("f", rig.example("pcm", name + ".wma"))
         assert (
-            max(
-                abs(x - ref[i // 2 * ch + i % ch])
-                for i, x in enumerate(samples)
-            )
-            < 0.000002
-        ), name
-        assert samples.tobytes()==rig.example("pcm",name+".wav")
-        rig.example("seek",name+".wav",name+".wma")
+            len(samples) == 2 * len(ref) // ch == 2 * 134 * 512
+            and max(ref) > 0.001
+        )
+        assert peak_error(samples, ref, ch) < 0.000002, name
+        assert samples.tobytes() == rig.example("pcm", name + ".wav")
+        rig.example("seek", name + ".wav", name + ".wma")
     print("WMA1 low-rate mixed windows and indexed seek OK")
+
+
+def _window_sequence(rate, deltas):
+    pattern = list(range(len(deltas))) + [1, 0]
+    # At 44.1 kHz both one- and two-frame reservoir packets exceed
+    # the 256-packet startup budget before any channel is active.
+    lead = 514 if rate == 44100 else 40 if rate == 16000 else 0
+    # At 44.1 kHz the first 32 audible frames fit both layouts.
+    # The ordinary grid interprets 102 zero deltas as 34 coefficients.
+    flat = 32 if rate == 44100 else 0
+    sequence = [0] * (lead + flat) + pattern * (
+        24 if rate in (16000, 44100, 48000) else 4
+    )
+    return sequence, lead, flat
+
+
+def _window_block(i, j, k, layout):
+    noise, deltas, lead, flat = layout
+    if i < lead:
+        return "0"
+    content = "1" + f"{46 + i % 7:07b}"
+    coefficients = ("000" if (i + j) % 2 else "001") * 40 + "011110"
+    if k == 0:
+        content += "0" * noise
+    elif j % 2:
+        return content + "0" + coefficients
+    else:
+        content += "1"
+    if i < lead + flat:
+        content += "01010" + "0" * deltas[k]
+    else:
+        step = (7 * i + 13 * j) % deltas[k]
+        content += "01010" + "0" * step + "1010" + "0" * (deltas[k] - 1 - step)
+    return content + coefficients
+
+
+def _window_packets(sequence, width, layout):
+    packets = []
+    for i, k in enumerate(sequence):
+        size = f"{k:0{width}b}"
+        packet = size * 2 if i == 0 else ""
+        for j in range(1 << k):
+            nxt = k if j + 1 < (1 << k) else sequence[(i + 1) % len(sequence)]
+            packet += f"{nxt:0{width}b}" + _window_block(i, j, k, layout)
+        packets.append(packet)
+    return packets
+
+
+def _check_windows(rig, stem, fmt, packets):
+    stride = int.from_bytes(fmt[12:14], "little")
+    data = b"".join(
+        int(p.ljust(stride * 8, "0"), 2).to_bytes(stride, "big")
+        for p in packets
+    )
+    mux_wma(rig, stem, wave_bytes(fmt, data))
+    raw = rig.example("pcm", stem + ".wav")
+    assert raw == rig.example("pcm", stem + ".wma")
+    rig.example("seek", stem + ".wav", stem + ".wma")
+    actual = array.array("f", raw)[::2]
+    ref = array.array(
+        "f",
+        rig.ff(
+            "-i", stem + ".wav", "-af", "asetpts=N/SR/TB", "-f", "f32le", "-"
+        ),
+    )
+    return raw, actual, ref
 
 
 def windows(rig):
@@ -171,60 +218,9 @@ def windows(rig):
         stride=round(full*32000/rate)
         width=3 if full==2048 else 2
         fmt=pack("<HHIIHHHHH",0x160,1,rate,32000,stride,16,4,0,13)
-        pattern=list(range(len(deltas)))+[1,0]
-        # At 44.1 kHz both one- and two-frame reservoir packets exceed
-        # the 256-packet startup budget before any channel is active.
-        lead=514 if rate==44100 else 40 if rate==16000 else 0
-        # At 44.1 kHz the first 32 audible frames fit both layouts.
-        # The ordinary grid interprets 102 zero deltas as 34 coefficients.
-        flat=32 if rate==44100 else 0
-        sequence = [0] * (lead + flat) + pattern * (
-            24 if rate in (16000, 44100, 48000) else 4
-        )
-        packets=[]
-        data=bytearray()
-        for i,k in enumerate(sequence):
-            size=f"{k:0{width}b}"
-            packet=size*2 if i==0 else ""
-            for j in range(1<<k):
-                nxt=k if j+1<(1<<k) else sequence[(i+1)%len(sequence)]
-                if i<lead:
-                    packet+=f"{nxt:0{width}b}"+"0"
-                    continue
-                packet+=f"{nxt:0{width}b}"+"1"+f"{46+i%7:07b}"
-                if k==0:
-                    packet+="0"*noise
-                else:
-                    if j%2:
-                        packet+="0"+("000" if (i+j)%2 else "001")*40+"011110"
-                        continue
-                    packet+="1"
-                if i<lead+flat:
-                    packet+="01010"+"0"*deltas[k]
-                else:
-                    step=(7*i+13*j)%deltas[k]
-                    packet+="01010"+"0"*step+"1010"+"0"*(deltas[k]-1-step)
-                packet+=("000" if (i+j)%2 else "001")*40+"011110"
-            packets.append(packet)
-            data+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-        body = (
-            b"WAVEfmt "
-            + pack("<I", len(fmt))
-            + fmt
-            + b"data"
-            + pack("<I", len(data))
-            + data
-        )
-        (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
-        rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
-        raw=rig.example("pcm",stem+".wav")
-        assert raw==rig.example("pcm",stem+".wma")
-        rig.example("seek",stem+".wav",stem+".wma")
-        actual=array.array("f",raw)[::2]
-        ref=array.array("f",rig.ff(
-            "-i",stem+".wav","-af","asetpts=N/SR/TB",
-            "-f","f32le","-"
-        ))
+        sequence, lead, flat = _window_sequence(rate, deltas)
+        packets = _window_packets(sequence, width, (noise, deltas, lead, flat))
+        raw, actual, ref = _check_windows(rig, stem, fmt, packets)
         assert len(actual)==len(ref)==(len(sequence)-1)*full
         error=max(abs(a-b) for a,b in zip(actual,ref))
         print(stem,"peak error",error,"signal",max(ref))
@@ -235,6 +231,50 @@ def windows(rig):
             )
     rig.check_modes(stem+"-split-2.wma", "wma1-short-vlc",
                     "wma1-alternate-vlc", "wma1-compact-noise")
+
+
+def _compact_lead(rate, shift):
+    # Delay the first useful layout evidence past packet 16.
+    lead = (
+        255
+        if rate == 16000 and shift == 1
+        else 40
+        if rate == 12000 and shift == 1
+        else 2
+    )
+    return lead
+
+
+def _compact_blocks(rate, flags, shift, width):
+    lead = _compact_lead(rate, shift)
+    size = f"{shift:0{width}b}"
+    silent = (size + "0") * (1 << shift)
+    packets = [size * 2 + silent] + [silent] * (lead - 1)
+    sizes = [shift] * lead
+    for i in range(65 if shift == 1 else 7):
+        lsp = "".join(
+            format((i * (2 * j + 1) + j * j) % (1 << w), f"0{w}b")
+            for j, w in enumerate([3] + [4] * 7 + [3] * 2)
+        )
+        block = size + "10101000" + "1" + lsp + "000" * 8 + "011110"
+        short = block + (size + "0") * ((1 << shift) - 1)
+        sizes.extend([shift, 0 if i % 5 == 2 else shift])
+        if i % 5 == 2:
+            # Signal a full block next, then return to short windows.
+            packets.extend(
+                [
+                    short[: -width - 1] + "0" * (width + 1),
+                    size
+                    + "10101000"
+                    + "0" * flags
+                    + lsp
+                    + "000" * 8
+                    + "011110",
+                ]
+            )
+        else:
+            packets.extend([short, silent])
+    return packets, sizes
 
 
 def flags(rig):
@@ -250,63 +290,18 @@ def flags(rig):
         )
         for shift in range(1,full.bit_length()-7):
             stem=f"compact-noise-{rate}-{shift}"
-            size=f"{shift:0{width}b}"
-            silent=(size+"0")*(1<<shift)
-            # Delay the first useful layout evidence past packet 16.
-            lead = (
-                255
-                if rate == 16000 and shift == 1
-                else 40
-                if rate == 12000 and shift == 1
-                else 2
-            )
-            packets=[size*2+silent]+[silent]*(lead-1)
-            sizes=[shift]*lead
-            for i in range(65 if shift==1 else 7):
-                lsp="".join(format((i*(2*j+1)+j*j)%(1<<w),f"0{w}b")
-                            for j,w in enumerate([3]+[4]*7+[3]*2))
-                block=size+"10101000"+"1"+lsp+"000"*8+"011110"
-                short=block+(size+"0")*((1<<shift)-1)
-                sizes.extend([shift,0 if i%5==2 else shift])
-                if i%5==2:
-                    # Signal a full block next, then return to short windows.
-                    packets.extend([
-                        short[:-width-1]+"0"*(width+1),
-                        size+"10101000"+"0"*flags+lsp+"000"*8+"011110",
-                    ])
-                else:
-                    packets.extend([short,silent])
-            data = b"".join(
-                int(p.ljust(stride * 8, "0"), 2).to_bytes(stride, "big")
-                for p in packets
-            )
-            body = (
-                b"WAVEfmt "
-                + pack("<I", len(fmt))
-                + fmt
-                + b"data"
-                + pack("<I", len(data))
-                + data
-            )
-            (rig.root / (stem + ".wav")).write_bytes(
-                b"RIFF" + pack("<I", len(body)) + body
-            )
-            rig.ff("-i",stem+".wav","-c","copy",
-                "-packet_size","512",stem+".wma")
-            raw=rig.example("pcm",stem+".wav")
-            assert raw==rig.example("pcm",stem+".wma")
-            rig.example("seek",stem+".wav",stem+".wma")
-            actual=array.array("f",raw)[::2]
-            ref=array.array("f",rig.ff(
-                "-i",stem+".wav","-af","asetpts=N/SR/TB",
-                "-f","f32le","-"
-            ))
+            packets, sizes = _compact_blocks(rate, flags, shift, width)
+            raw, actual, ref = _check_windows(rig, stem, fmt, packets)
             assert len(actual)==len(ref)==(len(packets)-1)*full
             error=max(abs(a-b) for a,b in zip(actual,ref))
             print(stem,"peak error",error,"signal",max(ref))
             assert max(ref)>0.00001 and error<0.000002
             check_wma1_split(rig,stem,fmt,(full,sizes,width),packets,raw,1)
     rig.check_modes(stem+"-split-1.wma", "wma1-short-lsp", "wma1-compact-noise")
+    _check_normalization(rig)
+
+
+def _check_normalization(rig):
     # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
     wave=bytearray((rig.root/"audio-v1-48000-1.wav").read_bytes())
     start=wave.index(b"data")+8

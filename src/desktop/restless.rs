@@ -3,6 +3,7 @@
 // The window has to answer all the time, and the film has to go on.
 use super::*;
 pub(super) mod focus;
+mod gestures;
 use sdl2::{
     event::WindowEvent,
     keyboard::{Mod, Scancode},
@@ -62,11 +63,16 @@ pub fn beat(p: &mut Player) {
     }
     let mut last = BEAT.lock().unwrap();
     let round = last.as_ref().map_or(0, |b| b.round + 1);
-    let m = p.media.as_ref();
     let asking = p.ui.asking.is_some();
     record(p.ui.menu, asking);
+
+    *last = Some(snapshot(p, round, asking));
+}
+
+fn snapshot(p: &Player, round: u64, asking: bool) -> Beat {
+    let m = p.media.as_ref();
     let scan = p.ui.buttons.iter().find(|b| matches!(b.1, Action::Scan));
-    *last = Some(Beat {
+    Beat {
         at: Instant::now(),
         round,
         menu: p.ui.menu,
@@ -84,27 +90,86 @@ pub fn beat(p: &mut Player) {
         confirm_quit: focus::discard_row(p, p.ui.lib.quitting_player()),
         pos: p.pos,
         shown: m.and_then(|m| m.shown),
-        about: format!(
-            "menu {:?} scrub {} drag {:?} dial {:?} waiting {:?} busy {} \
-             compare {}/{} asking {} silent {} marks {:?} speed {} msg {:?}",
-            p.ui.menu,
-            p.ui.scrub,
-            p.ui.drag,
-            p.ui.dial,
-            m.map(|m| m.waiting),
-            p.loader.busy(),
-            p.ui.compare.active(),
-            p.ui.compare.ready,
-            p.ui.asking.is_some(),
-            p.audio.silent(),
-            p.marks,
-            p.speed,
-            p.msg
-        ),
+        about: status(p),
         places: p.ui.buttons.iter().map(|b| b.0).collect(),
         track: p.ui.track,
-    })
+    }
 }
+
+fn status(p: &Player) -> String {
+    let m = p.media.as_ref();
+    format!(
+        "menu {:?} scrub {} drag {:?} dial {:?} waiting {:?} busy {} \
+             compare {}/{} asking {} silent {} marks {:?} speed {} msg {:?}",
+        p.ui.menu,
+        p.ui.scrub,
+        p.ui.drag,
+        p.ui.dial,
+        m.map(|m| m.waiting),
+        p.loader.busy(),
+        p.ui.compare.active(),
+        p.ui.compare.ready,
+        p.ui.asking.is_some(),
+        p.audio.silent(),
+        p.marks,
+        p.speed,
+        p.msg
+    )
+}
+
+fn mouse_button(window_id: u32, (x, y): (i32, i32), down: bool) -> Event {
+    // SDL uses separate event variants with identical left-button fields.
+    macro_rules! left {
+        ($kind:ident) => {
+            Event::$kind {
+                timestamp: 0,
+                window_id,
+                which: 0,
+                mouse_btn: MouseButton::Left,
+                clicks: 1,
+                x,
+                y,
+            }
+        };
+    }
+    if down {
+        left!(MouseButtonDown)
+    } else {
+        left!(MouseButtonUp)
+    }
+}
+
+#[test]
+fn click_events_share_the_window_and_mouse_position() {
+    let press = mouse_button(8, (99, 24), true);
+    let release = mouse_button(8, (99, 24), false);
+    assert!(matches!(press, Event::MouseButtonDown { .. }));
+    assert!(matches!(release, Event::MouseButtonUp { .. }));
+    for event in [press, release] {
+        let (Event::MouseButtonDown {
+            window_id,
+            x,
+            y,
+            mouse_btn,
+            clicks,
+            ..
+        }
+        | Event::MouseButtonUp {
+            window_id,
+            x,
+            y,
+            mouse_btn,
+            clicks,
+            ..
+        }) = event
+        else {
+            unreachable!()
+        };
+        assert_eq!((window_id, x, y), (8, 99, 24));
+        assert_eq!((mouse_btn, clicks), (MouseButton::Left, 1));
+    }
+}
+
 struct Hand {
     send: sdl2::event::EventSender,
     window: u32,
@@ -201,28 +266,7 @@ impl Hand {
         if down && quit.is_some_and(|r| r.contains_point((x, y))) {
             return;
         }
-        let (timestamp, which, clicks) = (0, 0, 1);
-        self.push(if down {
-            Event::MouseButtonDown {
-                timestamp,
-                window_id,
-                which,
-                mouse_btn: MouseButton::Left,
-                clicks,
-                x,
-                y,
-            }
-        } else {
-            Event::MouseButtonUp {
-                timestamp,
-                window_id,
-                which,
-                mouse_btn: MouseButton::Left,
-                clicks,
-                x,
-                y,
-            }
-        })
+        self.push(mouse_button(window_id, (x, y), down))
     }
     fn key(&mut self, k: K) {
         self.push(Event::KeyDown {
@@ -290,104 +334,8 @@ impl Hand {
             self.fault = Some(format!("{what}, {:?} and not {menu:?}", b.menu))
         }
     }
-    fn step(&mut self) {
-        match self.below(100) {
-            // The menus, and what is in them.
-            0..15 => {
-                let x = self.below(430);
-                self.go(x, 14, false);
-                self.button(true);
-                self.button(false)
-            }
-            15..55 => {
-                // Mostly what was drawn last, such as the rows of a menu.
-                let all = self.look().places;
-                let n = all.len() as i32;
-                let i = (n - 1 - self.below(16)).max(0);
-                if let Some(r) = all.get(i as usize) {
-                    let (w, h) = (r.width() as i32, r.height() as i32);
-                    let (x, y) = (r.x() + self.below(w), r.y() + self.below(h));
-                    self.go(x, y, false);
-                    if self.below(2) == 0 {
-                        self.button(true);
-                        self.button(false)
-                    }
-                }
-            }
-            55..60 => {
-                let (x, y) = (self.below(1100), self.below(680));
-                self.go(x, y, false)
-            }
-            60..86 => {
-                self.button(true);
-                if self.below(3) == 0 {
-                    let (x, y) = (self.below(1100), self.below(680));
-                    self.go(x, y, true)
-                }
-                // Another program may get to know that it was let go.
-                if self.below(6) > 0 {
-                    self.button(false)
-                }
-            }
-            // Hold the seek bar or a file of the queue, and switch over.
-            86..88 => {
-                let (left, width, top) = self.look().track;
-                let (x, y) = if self.below(4) == 0 {
-                    (900, 110 + self.below(60))
-                } else {
-                    (left + self.below(width.max(1)), top + 6)
-                };
-                self.settle();
-                if self.look().menu.is_some() {
-                    // Without a menu that ends the player.
-                    self.key(K::Escape);
-                    self.settle()
-                }
-                self.go(x, y, false);
-                self.settle();
-                self.button(true);
-                self.go(x + 9, y, true);
-                self.window(WindowEvent::FocusLost);
-                self.rest(60);
-                self.window(WindowEvent::FocusGained)
-            }
-            88..90 => {
-                let y = self.below(3) - 1;
-                self.push(Event::MouseWheel {
-                    timestamp: 0,
-                    window_id: self.window,
-                    which: 0,
-                    x: 0,
-                    y,
-                    direction: MouseWheelDirection::Normal,
-                    precise_x: 0.,
-                    precise_y: y as f32,
-                    mouse_x: self.mouse.0,
-                    mouse_y: self.mouse.1,
-                })
-            }
-            90..95 => {
-                let all = [K::V, K::T, K::A, K::J, K::F4, K::D, K::F, K::Right, K::Down];
-                let k = all[self.below(all.len() as i32) as usize];
-                self.key(k)
-            }
-            _ => {
-                self.window(WindowEvent::Leave);
-                self.window(WindowEvent::FocusLost);
-                self.rest(60);
-                self.window(WindowEvent::FocusGained);
-                self.window(WindowEvent::Exposed)
-            }
-        }
-        let ms = [0, 5, 20, 40][self.below(4) as usize];
-        self.rest(ms)
-    }
-    /// Close what is open. Then the film has to go on.
-    fn back(&mut self, film: &str) {
-        self.window(WindowEvent::FocusGained);
-        self.go(700, 300, false);
-        self.settle();
-        self.settle();
+
+    fn close_menus(&mut self) {
         for _ in 0..8 {
             if self.look().menu.is_some() {
                 self.key(K::Escape);
@@ -397,6 +345,14 @@ impl Hand {
         if self.look().menu.is_some() && self.fault.is_none() {
             self.fault = Some(format!("A menu stays open, {}", self.look().about))
         }
+    }
+    /// Close what is open. Then the film has to go on.
+    fn back(&mut self, film: &str) {
+        self.window(WindowEvent::FocusGained);
+        self.go(700, 300, false);
+        self.settle();
+        self.settle();
+        self.close_menus();
         if self.look().pip {
             self.key(K::Y);
             self.settle()
@@ -422,6 +378,41 @@ fn number(name: &str, default: u64) -> u64 {
     text.map_or(default, |v| v.parse().unwrap())
 }
 
+fn stress(mut hand: Hand, film: &str, seconds: u64) {
+    hand.exercise_focus(film);
+    let (start, mut rounds) = (Instant::now(), 0);
+    while hand.fault.is_none() && start.elapsed() < Duration::from_secs(seconds) {
+        hand.trail.clear();
+        for _ in 0..hand.below(60) + 5 {
+            if hand.fault.is_none() {
+                hand.step()
+            }
+        }
+        if hand.fault.is_none() {
+            hand.back(film)
+        }
+        rounds += 1
+    }
+    report(hand, rounds);
+}
+
+fn report(mut hand: Hand, rounds: usize) {
+    if let Some(fault) = &hand.fault {
+        let last = hand.trail.len().saturating_sub(12);
+        println!("fault: {fault}\n{}", hand.trail[last..].join("\n"));
+        // The loop may never look at an event again.
+        std::process::exit(3)
+    }
+    hand.finish();
+    let seen = SEEN.lock().unwrap();
+    println!(
+        "{rounds} rounds, {} menus, {} file dialogs, longest pause {:?}",
+        seen.0.len(),
+        seen.1,
+        hand.worst
+    );
+}
+
 #[test]
 #[ignore = "takes minutes, see tests/restless.py"]
 fn restless() {
@@ -431,7 +422,7 @@ fn restless() {
     p.ingest(vec![film.clone().into()], true);
     p.drain_storage().unwrap();
     let events = ctx.event().unwrap();
-    let mut hand = Hand {
+    let hand = Hand {
         send: events.event_sender(),
         window: c.window().id(),
         seed: seed.wrapping_mul(0x9e3779b97f4a7c15) | 1,
@@ -447,36 +438,7 @@ fn restless() {
         // Or the loop would go on without anybody who ends it.
         std::process::exit(4)
     }));
-    let work = std::thread::spawn(move || {
-        hand.exercise_focus(&film);
-        let (start, mut rounds) = (Instant::now(), 0);
-        while hand.fault.is_none() && start.elapsed() < Duration::from_secs(seconds) {
-            hand.trail.clear();
-            for _ in 0..hand.below(60) + 5 {
-                if hand.fault.is_none() {
-                    hand.step()
-                }
-            }
-            if hand.fault.is_none() {
-                hand.back(&film)
-            }
-            rounds += 1
-        }
-        if let Some(fault) = &hand.fault {
-            let last = hand.trail.len().saturating_sub(12);
-            println!("fault: {fault}\n{}", hand.trail[last..].join("\n"));
-            // The loop may never look at an event again.
-            std::process::exit(3)
-        }
-        hand.finish();
-        let seen = SEEN.lock().unwrap();
-        println!(
-            "{rounds} rounds, {} menus, {} file dialogs, longest pause {:?}",
-            seen.0.len(),
-            seen.1,
-            hand.worst
-        );
-    });
+    let work = std::thread::spawn(move || stress(hand, &film, seconds));
     let end = run(p, c, ctx, font);
     OVER.store(true, Ordering::Relaxed);
     end.unwrap();

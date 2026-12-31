@@ -9,6 +9,50 @@ import subprocess as sp
 STEREO = ["-af", "aresample=rematrix_maxval=1", "-ac", "2"]
 
 
+def rgb420(raw, width, height):
+    """Apply the player's limited-range BT.601 rounding to 8-bit YUV."""
+    size = width * height
+    stride = (width + 1) // 2
+    uv = stride * ((height + 1) // 2)
+    frame_size = size + 2 * uv
+    assert len(raw) % frame_size == 0
+    expected = bytearray()
+    for start in range(0, len(raw), frame_size):
+        for i in range(size):
+            j = start + size + (i // width // 2) * stride + i % width // 2
+            y = 298 * (raw[start + i] - 16) + 128
+            u, v = raw[j] - 128, raw[j + uv] - 128
+            for value in (y + 409 * v, y - 100 * u - 208 * v, y + 516 * u):
+                expected.append(max(0, min(255, value >> 8)))
+    return expected
+
+
+def _compare_idct(name, actual, expected):
+    # The MPEG IDCT permits rounding differences. Bound both individual
+    # channel errors and drift in each predicted picture.
+    assert len(actual) == len(expected)
+    for k in range(0, len(actual), 57600):
+        delta = [
+            abs(x - y)
+            for x, y in zip(actual[k : k + 57600], expected[k : k + 57600])
+        ]
+        assert max(delta) <= 8 and sum(delta) < 5760, (
+            name,
+            k,
+            max(delta),
+            sum(delta),
+        )
+
+
+_NATIVE_DEPTH = {
+    "ten.h264": 10,
+    "twelve.h264": 12,
+    "ten.hevc": 10,
+    "av1-10bit.ivf": 10,
+    "av1-12bit.ivf": 12,
+}
+
+
 class Reference:
     def __init__(self, root, examples):
         self.root = root
@@ -55,72 +99,34 @@ class Reference:
         self.example("conform", name, self.root / "samples.raw")
         return (self.root / "samples.raw").read_bytes()
 
+    def _decode_video(self, name, pixel_format):
+        return self.ff(
+            "-i",
+            name,
+            "-vsync",
+            "0",
+            "-pix_fmt",
+            pixel_format,
+            "-f",
+            "rawvideo",
+            "-",
+        )
+
     def compare_video(self, name, frames=13, lossy_idct=False):
-        if name in (
-            "ten.h264",
-            "twelve.h264",
-            "ten.hevc",
-            "av1-10bit.ivf",
-            "av1-12bit.ivf",
-        ):
-            depth = 12 if name in ("twelve.h264", "av1-12bit.ivf") else 10
-            full = self.ff(
-                "-i",
-                name,
-                "-vsync",
-                "0",
-                "-pix_fmt",
-                f"yuv420p{depth}le",
-                "-f",
-                "rawvideo",
-                "-",
-            )
+        if name in _NATIVE_DEPTH:
+            depth = _NATIVE_DEPTH[name]
+            full = self._decode_video(name, f"yuv420p{depth}le")
             assert len(full) == frames * 57600 and self.native(name) == full, (
                 name
             )
             print(name, frames, "matching pictures at", depth, "bits")
             return
-        else:
-            raw = self.ff(
-                "-i",
-                name,
-                "-vsync",
-                "0",
-                "-pix_fmt",
-                "yuv420p",
-                "-f",
-                "rawvideo",
-                "-",
-            )
+        raw = self._decode_video(name, "yuv420p")
         assert len(raw) == frames * 28800, name
-        # Apply the player's documented limited-range BT.601 rounding to
-        # the reference decoder's YUV, isolating errors in the AVC decoder.
-        expected = bytearray()
-        for pos in range(0, len(raw), 28800):
-            for i in range(19200):
-                y = 298 * (raw[pos + i] - 16)
-                j = pos + 19200 + (i // 320) * 80 + i % 160 // 2
-                u, v = raw[j] - 128, raw[j + 4800] - 128
-                for c in (y + 409 * v, y - 100 * u - 208 * v, y + 516 * u):
-                    expected.append(max(0, min(255, (c + 128) >> 8)))
+        expected = rgb420(raw, 160, 120)
         actual = self.example("rgb", name)
         if lossy_idct:
-            # The MPEG IDCT permits rounding differences. Bound both individual
-            # channel errors and drift in each predicted picture.
-            assert len(actual) == len(expected)
-            for k in range(0, len(actual), 57600):
-                delta = [
-                    abs(x - y)
-                    for x, y in zip(
-                        actual[k : k + 57600], expected[k : k + 57600]
-                    )
-                ]
-                assert max(delta) <= 8 and sum(delta) < 5760, (
-                    name,
-                    k,
-                    max(delta),
-                    sum(delta),
-                )
+            _compare_idct(name, actual, expected)
             print(name, frames, "frames within MPEG IDCT tolerance")
             return
         assert actual == expected, (

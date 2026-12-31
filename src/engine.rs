@@ -7,6 +7,7 @@ pub(crate) use crate::playback_failure::Failure;
 pub(crate) mod isolated;
 mod metadata;
 mod pictures;
+mod playback;
 mod producer;
 mod slides;
 mod startup;
@@ -23,7 +24,7 @@ use bear_player::{
 };
 use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
 pub(crate) use metadata::{for_export, for_preview};
-use producer::{planes, produce};
+use producer::planes;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
@@ -258,128 +259,6 @@ impl Description {
     }
 }
 impl Playback {
-    fn channel(
-        m: Description,
-        timeline: bear_player::Timeline,
-        fonts: Vec<Arc<Font>>,
-    ) -> PlaybackChannel {
-        let (tx, commands) = mpsc::channel::<Seek>();
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Self {
-            metadata: metadata::Pending::new(fonts.len(), m.streamed),
-            fresh: false,
-            _stop: Stop(stop.clone()),
-            tx,
-            rx: mpsc::channel().1,
-            capacity: m.queue_capacity(),
-            origin: 0,
-            queue: VecDeque::new(),
-            live: m.live,
-            duration: m.duration,
-            tracks: m.tracks,
-            captions: m.captions,
-            shown: None,
-            info: None,
-            dropped: 0,
-            recovered: 0,
-            end: false,
-            failure: None,
-            video: m.video,
-            still: m.still,
-            photo_info: m.photo_info,
-            pages: m.pages,
-            photo_source: m.photo_source,
-            photo: None,
-            art: None,
-            replay: 0.,
-            delay: 0,
-            audio: m.audio,
-            rate: m.rate,
-            w: m.w,
-            h: m.h,
-            fps: m.fps,
-            timeline,
-            chapters: m.chapters,
-            languages: m.languages,
-            fonts,
-            first_field: None,
-            samples: Pcm::default(),
-            wide: false,
-            frames: vec![],
-            #[cfg(any(windows, target_os = "linux"))]
-            direct: None,
-            planes: None,
-            wish: Arc::default(),
-            missing: m.missing,
-            notice: m.notice,
-            turns: m.turns,
-            pixel: m.pixel,
-            decode_ms: 0.,
-            stalls: 0,
-            waiting: true,
-        };
-        (state, commands, stop)
-    }
-
-    fn local_channel(media: &mut Media) -> PlaybackChannel {
-        let timeline = if media.is_hls_live() {
-            Default::default()
-        } else {
-            media.timeline.clone()
-        };
-        let fonts = media
-            .take_fonts()
-            .into_iter()
-            .filter_map(Font::from_bytes)
-            .map(Arc::new)
-            .collect();
-        let desc = Description::new(media, false);
-        let channel = Self::channel(desc, timeline, fonts);
-        #[cfg(any(windows, target_os = "linux"))]
-        if channel.0.video && !channel.0.live && media.photo.is_none() {
-            channel.0.wish.lock().unwrap().slots = Some(Arc::default());
-        }
-        channel
-    }
-
-    pub fn new(mut media: Media) -> OpenResult {
-        media.enable_recovery();
-        let size = (media.w, media.h);
-        let (mut state, commands, stop) = Self::local_channel(&mut media);
-        let soon = media.partly();
-        state.metadata.facts = media.read_rest(stop.clone());
-        let (video, audio, duration) = (state.video, state.audio, state.duration);
-        let wish = state.wish.clone();
-        let working = Working::new();
-        std::thread::Builder::new()
-            .name("bear-decode".into())
-            .stack_size(8 << 20)
-            .spawn(move || {
-                // The file is closed before the count goes down.
-                let _working = working;
-                let mut media = media;
-                let mut span = Span { duration, soon };
-                while let Ok(mut job) = commands.recv() {
-                    while let Ok(newer) = commands.try_recv() {
-                        job = newer
-                    }
-                    let has = (video, audio);
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        produce(&mut media, &job, (has, size), &mut span, &stop, &wish)
-                    }));
-                    let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
-                    if let Err(e) = result {
-                        let _ = job.output.send(Err(e.into()));
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        let live = state.live;
-        state.live = false;
-        state.seek(0.);
-        state.live = live;
-        Ok(state)
-    }
     pub fn duration(&self) -> f64 {
         self.duration
     }
@@ -505,15 +384,19 @@ impl Playback {
     pub(crate) fn frame_ready(&mut self, time: f64) -> Result<bool, Failure> {
         self.poll_frames(time, time)
     }
+    fn ready_for(&self, target: usize, played: usize) -> bool {
+        // A picture that is a little ahead of the time stays. It does not come
+        // again, so waiting for the one before it would never end.
+        (!self.video || self.shown >= Some(target) || self.end && self.shown.is_some())
+            && (!self.audio || self.sample(played).is_some() || self.end)
+    }
+
     fn poll_frames(&mut self, time: f64, audible: f64) -> Result<bool, Failure> {
         let played = (time * self.rate as f64) as usize;
         self.receive_pending(played)?;
         let target = self.timeline.frame(time, self.fps);
         self.show_through(target);
-        // A picture that is a little ahead of the time stays. It does not come
-        // again, so waiting for the one before it would never end.
-        let ready = (!self.video || self.shown >= Some(target) || self.end && self.shown.is_some())
-            && (!self.audio || self.sample(played).is_some() || self.end);
+        let ready = self.ready_for(target, played);
         if !ready && let Some(e) = self.failure.take() {
             return Err(e);
         }
@@ -555,24 +438,22 @@ impl Playback {
         Ok(())
     }
 
+    fn timeline_update(&mut self, known: Known) {
+        (self.timeline, self.fps) = (known.timeline, known.fps);
+        // Prefer the captions of the whole file when available.
+        if let Some(new) = known.captions.filter(|_| !self.metadata.learned) {
+            self.captions = new;
+            self.fresh = true
+        }
+        let queued = self.queue.iter_mut().map(|image| &mut image.index);
+        for i in queued.chain(&mut self.shown) {
+            *i = i.saturating_add_signed(known.moved)
+        }
+    }
+
     fn accept(&mut self, mut chunk: Chunk) {
-        if let Some(Known {
-            timeline,
-            fps,
-            moved,
-            captions,
-        }) = chunk.known
-        {
-            (self.timeline, self.fps) = (timeline, fps);
-            // Those of the whole file are better.
-            if let Some(new) = captions.filter(|_| !self.metadata.learned) {
-                self.captions = new;
-                self.fresh = true
-            }
-            let queued = self.queue.iter_mut().map(|image| &mut image.index);
-            for i in queued.chain(&mut self.shown) {
-                *i = i.saturating_add_signed(moved)
-            }
+        if let Some(known) = chunk.known {
+            self.timeline_update(known);
         }
         self.wide |= chunk.pcm.wide();
         self.samples.append(&mut chunk.pcm);

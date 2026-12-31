@@ -5,6 +5,8 @@ import math
 import random
 from struct import pack
 
+from .wma_wave import wave_bytes
+
 
 def _voice_format(rate):
     private=bytearray(46)
@@ -76,8 +78,7 @@ def _adaptive_data(rate,mode,sustained):
 
 def _write_voice(rig,stem,rate,data):
     fmt=_voice_format(rate)
-    body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
-    (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+    (rig.root / (stem + ".wav")).write_bytes(wave_bytes(fmt, data))
 
 
 def _verify_voice(rig,stem,frames,convert):

@@ -1,6 +1,7 @@
 """Windows Media timing, DVD, Vorbis and Opus comparisons."""
 
 import array
+
 from .reference import STEREO
 
 
@@ -241,7 +242,18 @@ def _silk(rig):
     print("Opus SILK speech, stereo, Ogg and WebM seek OK")
 
 
-def opus(rig):
+def _opus_waveform(actual, reference, layout, name):
+    channels, samples, limit = layout
+    assert len(actual) == samples * 2
+    assert len(reference) == samples * channels
+    for c in range(2):
+        x, y = actual[c::2], reference[c % channels::channels]
+        assert sum((i - j) ** 2 for i, j in zip(x, y)) < limit * sum(
+            j * j for j in y
+        ), name
+
+
+def _celt(rig):
     # CELT-only packets, including independent left and right channels.
     for ms,br,channels in [(2.5,64,1),(5,96,1),(10,48,1),(20,64,1),(20,128,2)]:
         source="anoisesrc=seed=9:d=0.72:r=48000:a=0.2"
@@ -256,16 +268,14 @@ def opus(rig):
            "-b:a",f"{br}k","-frame_duration",str(ms),name)
         a=array.array("f",rig.example("pcm",name))
         b=array.array("f",rig.ff("-i",name,"-f","f32le","-"))
-        assert len(a)==69120 and len(b)==34560*channels
-        for c in range(2):
-            x,y=a[c::2],b[c%channels::channels]
-            assert sum((i - j) ** 2 for i, j in zip(x, y)) < 0.04 * sum(
-                j * j for j in y
-            ), name
+        _opus_waveform(a, b, (channels, 34560, 0.04), name)
         rig.ff("-i",name,"-c","copy",name+".webm")
         assert rig.example("pcm",name+".webm")==a.tobytes()
         rig.example("seek",name,name+".webm")
     print("Opus CELT waveform, container trim and seeking OK")
+
+
+def _hybrid(rig):
     # Full-band speech and mode changes under the voice encoder.
     for ms,br,channels in [(10,24,1),(20,18,1),(20,32,2)]:
         source="anoisesrc=seed=10:d=0.9:r=48000:a=0.25"
@@ -278,14 +288,12 @@ def opus(rig):
            "-b:a",f"{br}k","-frame_duration",str(ms),name)
         a=array.array("f",rig.example("pcm",name))
         b=array.array("f",rig.ff("-i",name,"-f","f32le","-"))
-        assert len(a)==86400 and len(b)==43200*channels
-        for c in range(2):
-            x,y=a[c::2],b[c%channels::channels]
-            assert sum((i - j) ** 2 for i, j in zip(x, y)) < 0.05 * sum(
-                j * j for j in y
-            ), name
+        _opus_waveform(a, b, (channels, 43200, 0.05), name)
         rig.example("seek",name)
     print("Opus hybrid waveform and seeking OK")
+
+
+def _surround(rig):
     # Compare the family 1 stereo mix, with the center and surrounds
     # 3 dB lower and all weights scaled so that they cannot overflow.
     for layout, ch in [
@@ -313,3 +321,9 @@ def opus(rig):
         rig.ff("-i",name,"-c","copy",name+".webm")
         assert rig.example("pcm",name+".webm")==a.tobytes()
         rig.example("seek",name,name+".webm")
+
+
+def opus(rig):
+    _celt(rig)
+    _hybrid(rig)
+    _surround(rig)

@@ -30,6 +30,33 @@ def predicted(prefix,i):
     return motion,residual,cubic
 
 
+def _compare_avi(rig, name, movie, count):
+    (rig.root / (name + ".avi")).write_bytes(movie)
+    rig.ff("-i", name + ".avi", "-c", "copy", "-packet_size", "512",
+           name + ".wmv")
+    rig.compare_video(name + ".wmv", count)
+    rig.example("seek", name + ".wmv")
+
+
+def _anchor(i, q):
+    high = q <= 8
+    picture = "0" * 10 + f"{q:05b}" + ("0000" if high else "11110")
+    # Every block carries AC. Only the very first luma coded flag
+    # differs from its predictor. Escape widths persist per picture.
+    for mb in range(80):
+        picture += ("011100" if mb == 0 else "00101") + "0"
+        for j in range(6):
+            escape = ("1111010" if j < 4 else "1110011") if high else "0000011"
+            picture += ("1" if j < 4 else "00") + escape + "001"
+            if mb == j == 0:
+                picture += ("101" if q < 8 else "0001") + "11"
+            picture += (
+                f"{(mb + 5 * j + i) % 63:06b}"
+                f"{(mb + i + j) % 2}{3 + (mb + j) % 12:05b}"
+            )
+    return picture
+
+
 def profiles(rig):
     # Supply our own VC-1 payloads. Use an AVI header as a muxing template
     # since the test encoder does not produce WMV3.
@@ -48,22 +75,7 @@ def profiles(rig):
         movie=bytearray(header)
         anchors=[]
         for i,q in enumerate([3,6,8,9,12,19]):
-            high=q<=8
-            picture="0"*10+f"{q:05b}"+("0000" if high else "11110")
-            # Every block carries AC. Only the very first luma coded flag
-            # differs from its predictor. Escape widths persist per picture.
-            for mb in range(80):
-                picture+=("011100" if mb==0 else "00101")+"0"
-                for j in range(6):
-                    escape = (
-                        ("1111010" if j < 4 else "1110011")
-                        if high
-                        else "0000011"
-                    )
-                    picture+=("1" if j<4 else "00")+escape+"001"
-                    if mb==j==0:
-                        picture+=("101" if q<8 else "0001")+"11"
-                    picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+            picture = _anchor(i, q)
             anchors.append(picture)
             movie+=chunk(picture)
             for packet in predicted("001",i):
@@ -72,10 +84,7 @@ def profiles(rig):
             movie+=chunk("0010011001"+"1010"+"0"*8+"0000110")
             movie+=chunk("0010011001"+"00000"+"0000110"+"1"*80)
         name=f"vc1-{tag}"
-        (rig.root/(name+".avi")).write_bytes(movie)
-        rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        rig.compare_video(name+".wmv",36)
-        rig.example("seek",name+".wmv")
+        _compare_avi(rig, name, movie, 36)
     return header, extra, anchors
 
 
@@ -101,10 +110,13 @@ def reordering(rig, header, extra, anchors):
                     +"00000"*2+"0000110"+mode*80
                 )
         name=f"bidirectional-{case}"
-        (rig.root/(name+".avi")).write_bytes(movie)
-        rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        rig.compare_video(name+".wmv",11 if choice is None else 18)
-        rig.example("seek",name+".wmv")
+        _compare_avi(rig, name, movie, 11 if choice is None else 18)
+    _fractions(rig, header, anchors)
+    _explicit_motion(rig, header, anchors)
+    _mixed_predictions(rig, header, extra, anchors)
+
+
+def _fractions(rig, header, anchors):
     # All 21 BFRACTION codes with a moving anchor in both motion precisions.
     for precision in (0,1):
         movie=bytearray(header)
@@ -118,10 +130,10 @@ def reordering(rig, header, extra, anchors):
                 +"00000"*2+"0000110"+"11"*80
             )
         name=f"fractions-{precision}"
-        (rig.root/(name+".avi")).write_bytes(movie)
-        rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        rig.compare_video(name+".wmv",63)
-        rig.example("seek",name+".wmv")
+        _compare_avi(rig, name, movie, 63)
+
+
+def _explicit_motion(rig, header, anchors):
     # First macroblock has explicit forward, backward or dual motion.
     # Direct and one-vector residuals carry an escaped coefficient.
     motion=["00"+"000000"+"00"+mode+("01"+mode)*79 for mode in ("0","10","11")]
@@ -135,10 +147,10 @@ def reordering(rig, header, extra, anchors):
             movie+=chunk(predicted("001",i)[1])
             movie+=chunk("0000000"+"001100"+"1"+"00000"*2+"0000110"+blocks)
         name=f"bidirectional-explicit-{case}"
-        (rig.root/(name+".avi")).write_bytes(movie)
-        rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        rig.compare_video(name+".wmv",18)
-        rig.example("seek",name+".wmv")
+        _compare_avi(rig, name, movie, 18)
+
+
+def _mixed_predictions(rig, header, extra, anchors):
     # Switch prediction directions between neighbours. A previous
     # one-direction block contributes to both motion predictor planes.
     header[extra:extra+4]=bytes.fromhex("46a1801d")
@@ -165,10 +177,7 @@ def reordering(rig, header, extra, anchors):
                     bits+="00"+"000000"+f"{(mb+i)%4:02b}"+mode
             movie+=chunk(bits)
         name=f"bidirectional-mix{case}"
-        (rig.root/(name+".avi")).write_bytes(movie)
-        rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        rig.compare_video(name+".wmv",18)
-        rig.example("seek",name+".wmv")
+        _compare_avi(rig, name, movie, 18)
 
 
 def prediction_bits(tag, kind, overlap, i):
@@ -228,10 +237,7 @@ def prediction(rig, header, extra, anchors):
             bits = prediction_bits(tag, kind, overlap, i)
             movie+=chunk(bits)
         name=f"bidirectional-{tag}"
-        (rig.root/(name+".avi")).write_bytes(movie)
-        rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        rig.compare_video(name+".wmv",11)
-        rig.example("seek",name+".wmv")
+        _compare_avi(rig, name, movie, 11)
 
 
 def quantizers(rig, header, extra, anchors):

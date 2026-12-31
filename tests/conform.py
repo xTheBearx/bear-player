@@ -61,6 +61,31 @@ def probe_video(path, entry, output):
     ).stdout.split()
 
 
+def _ffmpeg_frames(path, exact):
+    # Alpha is not decoded here.
+    form = probe_video(path, "stream=pix_fmt", "csv=p=0")
+    form = form[0].strip(",") if form else ""
+    plain = form.replace("yuva", "yuv").replace("gbrap", "gbrp")
+    # Without the flag FFmpeg rounds odd cropping to aligned addresses.
+    out = subprocess.run(
+        [
+            FFMPEG, "-nostdin", "-v", "error", "-threads", "1",
+            "-flags", "unaligned" + "+bitexact" * exact,
+            "-noautorotate", "-i", path, "-map", "0:v:0",
+            *(["-pix_fmt", plain] if plain != form else []),
+            "-fps_mode", "passthrough", "-noautoscale",
+            "-f", "framehash", "-hash", "sha256", "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return [
+        line.split(",")[-1].strip()[:16]
+        for line in out.stdout.splitlines()
+        if line and line[0] != "#"
+    ]
+
+
 def reference(path):
     codec = probe_video(path, "stream=codec_name", "default=nw=1:nk=1")
     exact = bool(LOOSE & set(codec))
@@ -73,47 +98,52 @@ def reference(path):
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
-    # Alpha is not decoded here.
-    form = probe_video(path, "stream=pix_fmt", "csv=p=0")
-    form = form[0].strip(",") if form else ""
-    plain = form.replace("yuva", "yuv").replace("gbrap", "gbrp")
-    # Without the flag FFmpeg rounds odd cropping to aligned addresses.
-    out = subprocess.run(
-        [
-            FFMPEG,
-            "-nostdin",
-            "-v",
-            "error",
-            "-threads",
-            "1",
-            "-flags",
-            "unaligned" + "+bitexact" * exact,
-            "-noautorotate",
-            "-i",
-            path,
-            "-map",
-            "0:v:0",
-            *(["-pix_fmt", plain] if plain != form else []),
-            "-fps_mode",
-            "passthrough",
-            "-noautoscale",
-            "-f",
-            "framehash",
-            "-hash",
-            "sha256",
-            "-",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    rows = [
-        l.split(",")[-1].strip()[:16]
-        for l in out.stdout.splitlines()
-        if l and l[0] != "#"
-    ]
+    rows = _ffmpeg_frames(path, exact)
     CACHE.mkdir(parents=True, exist_ok=True)
     saved.write_text("\n".join(rows))
     return rows
+
+
+def _comparison(want, have, error):
+    same = sum(a == b for a, b in zip(want, have))
+    if error or want == have:
+        return error, same
+    # Players may show pictures marked for discard at random access.
+    # Consuming the iterator matches duplicates in playback order only.
+    rest = iter(have)
+    if want and all(digest in rest for digest in want):
+        return None, len(want)
+    first = next(
+        (i for i, (a, b) in enumerate(zip(want, have)) if a != b),
+        min(len(want), len(have)),
+    )
+    extra = sum(
+        (collections.Counter(want) & collections.Counter(have)).values()
+    )
+    error = (
+        f"{len(have)} pictures, first difference {first}, "
+        f"{extra} match in any order"
+    )
+    return error, same
+
+
+def _decoder_output(run):
+    lines = run.stdout.splitlines()
+    error = next((line for line in lines if line.startswith("error")), None)
+    if run.returncode:
+        detail = run.stderr.strip().splitlines()
+        reason = detail[0][:160] if detail else f"exit status {run.returncode}"
+        error = "crash: " + reason
+    have = []
+    for line in lines:
+        if line.startswith("error"):
+            continue
+        parts = line.split()
+        if not parts:
+            error = error or "missing picture digest"
+        else:
+            have.append(parts[0])
+    return have, error
 
 
 def check(path):
@@ -124,30 +154,8 @@ def check(path):
         )
     except subprocess.TimeoutExpired:
         return path, "timeout", 0, len(want)
-    lines = run.stdout.splitlines()
-    error = next((l for l in lines if l.startswith("error")), None)
-    if run.returncode:
-        error = "crash: " + run.stderr.strip().splitlines()[0][:160]
-    have = [l.split()[0] for l in lines if not l.startswith("error")]
-    same = sum(a == b for a, b in zip(want, have))
-    if not error and want == have:
-        return path, None, same, len(want)
-    # Players may show pictures marked for discard at random access.
-    rest = iter(have)
-    if not error and want and all(any(a == b for b in rest) for a in want):
-        return path, None, len(want), len(want)
-    if not error:
-        first = next(
-            (i for i, (a, b) in enumerate(zip(want, have)) if a != b),
-            min(len(want), len(have)),
-        )
-        extra = sum(
-            (collections.Counter(want) & collections.Counter(have)).values()
-        )
-        error = (
-            f"{len(have)} pictures, first difference {first}, "
-            f"{extra} match in any order"
-        )
+    have, error = _decoder_output(run)
+    error, same = _comparison(want, have, error)
     return path, error, same, len(want)
 
 

@@ -2,6 +2,7 @@
 
 use super::*;
 mod guard;
+mod playback;
 mod routing;
 
 type Done = Result<(), String>;
@@ -116,46 +117,6 @@ impl Player {
         }
     }
 
-    fn network_action(&mut self, a: Action) {
-        match a {
-            Action::AddAddress => {
-                self.ui.append = true;
-                self.ui.menu = Some(Menu::Network)
-            }
-            Action::Browse(i) => {
-                if let Some(url) = self.ui.servers.open(i) {
-                    self.ingest(vec![url.into()], true)
-                } else {
-                    self.ui.menu = Some(Menu::Servers)
-                }
-            }
-            Action::Back => {
-                self.ui.servers.up();
-                self.ui.menu = Some(Menu::Servers)
-            }
-            Action::Connect(radio) => {
-                let replace = !self.ui.append;
-                let url = std::mem::take(&mut self.ui.url);
-                let url = url.trim();
-                if url.starts_with("rtp://") || url.starts_with("rtsp://") {
-                    self.ingest(vec![url.into()], replace)
-                } else if url.starts_with("http://") || url.starts_with("https://") {
-                    self.ingest(
-                        vec![PathBuf::from(if radio {
-                            format!("radio+{url}")
-                        } else {
-                            url.to_owned()
-                        })],
-                        replace,
-                    )
-                } else {
-                    self.msg = "Enter HTTP, HTTPS, RTP or RTSP".into()
-                }
-            }
-            _ => unreachable!("wrong network_action action"),
-        }
-    }
-
     fn audio_action(&mut self, a: Action, page: usize) {
         match a {
             Action::Sound(control) => {
@@ -205,135 +166,9 @@ impl Player {
             _ => unreachable!("wrong video_action action"),
         }
     }
-
-    fn caption_action(&mut self, a: Action) {
-        match a {
-            Action::ResetTiming => {
-                self.delay = 0.;
-                self.ui.sub.reset_timing();
-            }
-            Action::Second(n) => {
-                self.keep_caption();
-                self.ui.sub.second = n;
-                self.cc = true;
-            }
-            Action::Jump(i) => {
-                if let Some((a, _, _)) = self.cues.get(i) {
-                    self.seek(a * self.ui.sub.rate() + self.delay);
-                }
-            }
-            Action::Sync(i) => {
-                if let Some((a, _, _)) = self.cues.get(i) {
-                    self.msg = self.ui.sub.align(*a, self.pos, &mut self.delay);
-                }
-            }
-            Action::Key(K::F5 | K::F6) => {
-                let t = (self.pos - self.delay) / self.ui.sub.rate();
-                let index = if matches!(a, Action::Key(K::F5)) {
-                    self.cues
-                        .partition_point(|c| c.0 < t - 0.1)
-                        .saturating_sub(1)
-                } else {
-                    self.cues.partition_point(|c| c.0 <= t + 0.001)
-                };
-                if let Some(cue) = self.cues.get(index) {
-                    self.seek(cue.0 * self.ui.sub.rate() + self.delay);
-                }
-            }
-            Action::Subtitle(i) => {
-                if let Some((_, v)) = self.ui.captions.get(i) {
-                    self.cc = true;
-                    self.ui.caption = i;
-                    self.cues = v.clone();
-                    self.keep_caption();
-                }
-            }
-
-            _ => unreachable!("wrong caption_action action"),
-        }
-    }
 }
 
 impl Player {
-    fn window_action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
-        match a {
-            Action::Key(K::Y) => {
-                use sdl2::video::WindowPos::Positioned;
-                let window = c.window_mut();
-                if let Some(((w, h), (x, y), pin)) = self.ui.pip.take() {
-                    self.ui.fit.update(c, self.ui.history.size, false);
-                    let window = c.window_mut();
-                    window.set_size(w, h).map_err(|e| e.to_string())?;
-                    window.set_position(Positioned(x), Positioned(y));
-                    window.set_always_on_top(pin);
-                } else {
-                    window.set_fullscreen(FullscreenType::Off)?;
-                    self.ui.pip =
-                        Some((window.size(), window.position(), window.is_always_on_top()));
-                    self.ui.fit.update(c, self.ui.history.size, true);
-                    let window = c.window_mut();
-                    let (w, h) = zoom::mini();
-                    window.set_size(w, h).map_err(|e| e.to_string())?;
-                    window.set_always_on_top(true);
-                }
-                self.ui.hidden = self.ui.pip.is_some();
-            }
-            Action::Key(K::U) => {
-                let pin = !c.window().is_always_on_top();
-                c.window_mut().set_always_on_top(pin);
-            }
-            Action::Key(K::F) => {
-                let full = c.window().fullscreen_state() == FullscreenType::Off;
-                c.window_mut().set_fullscreen(if full {
-                    FullscreenType::Desktop
-                } else {
-                    FullscreenType::Off
-                })?
-            }
-
-            _ => unreachable!("wrong window_action action"),
-        }
-        Ok(())
-    }
-
-    fn play_key(&mut self, a: Action) {
-        match a {
-            Action::Key(K::Z) => {
-                self.fade = match self.fade {
-                    0 => 1,
-                    1 => 3,
-                    3 => 5,
-                    _ => 0,
-                };
-                self.seek(self.pos);
-                self.msg = format!("Audio crossfade · {} s", self.fade);
-            }
-            Action::Key(K::I) => self.cycle_interval(),
-            Action::Key(K::F10) => {
-                self.ui.inspector = (self.ui.inspector + 1) % 4;
-            }
-            Action::Key(K::F7) => {
-                if self.ui.compare.active() {
-                    self.ui.compare.close();
-                    self.msg = "Comparison closed".into()
-                } else if self.media.as_ref().is_some_and(|m| m.video) {
-                    self.dialog(Dialog::Compare)
-                } else {
-                    self.msg = "Play a video before comparing".into()
-                }
-            }
-            Action::Key(K::F8) => self.export(false),
-            Action::Key(K::F9) => self.export(true),
-            Action::Key(K::X) => {
-                self.ui.shuffle = !self.ui.shuffle;
-                self.reset_order()
-            }
-            Action::Key(k) => self.key(k),
-
-            _ => unreachable!("wrong play_key action"),
-        }
-    }
-
     fn settings_action(&mut self, a: Action, old: Option<Menu>) {
         match a {
             Action::Group(group) if old == Some(Menu::Defaults) => {
@@ -428,15 +263,17 @@ impl Player {
         };
     }
 
+    fn open_disc_button(&mut self, i: usize) {
+        if let Some((_, path, t)) = self.ui.disc.get(i).cloned() {
+            self.ui.navigation.activate(i);
+            self.open_destination(path, t);
+        }
+    }
+
     fn queue_action(&mut self, a: Action) {
         match a {
             Action::Drop(i) if i < self.list.len() => self.drop_file(i),
-            Action::DiscButton(i) => {
-                if let Some((_, path, t)) = self.ui.disc.get(i).cloned() {
-                    self.ui.navigation.activate(i);
-                    self.open_destination(path, t);
-                }
-            }
+            Action::DiscButton(i) => self.open_disc_button(i),
             Action::Dialog(d) => self.dialog(d),
             Action::Recent(i) => {
                 if let Some((p, _)) = self.ui.history.recent.get(i) {

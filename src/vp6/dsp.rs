@@ -6,34 +6,41 @@ use crate::simd::vectorized;
 fn by(a: i32, b: i32) -> i32 {
     a.wrapping_mul(b) >> 16
 }
+
+/// One column of the integer transform.
+#[inline(always)]
+fn column(t: [i32; 8], round: i32) -> [i32; 8] {
+    let a = by(t[1], 64277) + by(t[7], 12785);
+    let b = by(t[1], 12785) - by(t[7], 64277);
+    let c = by(t[3], 54491) + by(t[5], 36410);
+    let d = by(t[5], 54491) - by(t[3], 36410);
+    let (ad, bd) = (by(a - c, 46341), by(b - d, 46341));
+    let (cd, dd) = (a + c, b + d);
+    let e = by(t[0] + t[4], 46341) + round;
+    let f = by(t[0] - t[4], 46341) + round;
+    let g = by(t[2], 60547) + by(t[6], 25080);
+    let h = by(t[2], 25080) - by(t[6], 60547);
+    let (ed, gd) = (e - g, e + g);
+    let (add, bdd) = (f + ad, bd - h);
+    let (fd, hd) = (f - ad, bd + h);
+    [
+        gd + cd,
+        add + hd,
+        add - hd,
+        ed + dd,
+        ed - dd,
+        fd + bdd,
+        fd - bdd,
+        gd - cd,
+    ]
+}
+
 /// Eight transforms side by side.
 #[inline(always)]
 fn pass(v: &mut [[i32; 8]; 8], round: i32) {
     for i in 0..8 {
         let t: [i32; 8] = std::array::from_fn(|k| v[k][i]);
-        let a = by(t[1], 64277) + by(t[7], 12785);
-        let b = by(t[1], 12785) - by(t[7], 64277);
-        let c = by(t[3], 54491) + by(t[5], 36410);
-        let d = by(t[5], 54491) - by(t[3], 36410);
-        let (ad, bd) = (by(a - c, 46341), by(b - d, 46341));
-        let (cd, dd) = (a + c, b + d);
-        let e = by(t[0] + t[4], 46341) + round;
-        let f = by(t[0] - t[4], 46341) + round;
-        let g = by(t[2], 60547) + by(t[6], 25080);
-        let h = by(t[2], 25080) - by(t[6], 60547);
-        let (ed, gd) = (e - g, e + g);
-        let (add, bdd) = (f + ad, bd - h);
-        let (fd, hd) = (f - ad, bd + h);
-        let out = [
-            gd + cd,
-            add + hd,
-            add - hd,
-            ed + dd,
-            ed - dd,
-            fd + bdd,
-            fd - bdd,
-            gd - cd,
-        ];
+        let out = column(t, round);
         for (v, o) in v.iter_mut().zip(out) {
             v[i] = o
         }

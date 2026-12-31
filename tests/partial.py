@@ -362,10 +362,8 @@ def damage(data):
     yield "noise", r.randbytes(n * 3 // 10) + data[n * 3 // 10 :]
 
 
-def check(job):
-    name, folder = job
-    path = folder / name
-    p = sp.run(
+def _record(name, path):
+    return sp.run(
         [
             FFMPEG,
             "-nostdin",
@@ -387,6 +385,12 @@ def check(job):
         capture_output=True,
         text=True,
     )
+
+
+def check(job):
+    name, folder = job
+    path = folder / name
+    p = _record(name, path)
     if p.returncode:
         return name, None, p.stderr[-200:]
     parts = []
@@ -401,32 +405,48 @@ def check(job):
     return name, list(zip([k for k, _ in parts], rows)), p.stderr[-300:]
 
 
+def _loose_timing(name, kind):
+    return (
+        name in CLOCKLESS
+        or (name, kind) in MUTE
+        or (name in ADRIFT and kind == "start")
+        or kind == "noise"
+    )
+
+
+def _duration_error(name, kind, r, loose):
+    if kind in ("cut", "noise") or (name, kind) in SHORT:
+        return False
+    limit = 3 if loose or kind == "end" else 1.5
+    return abs(r["duration"] - r["whole"]) > limit
+
+
 def playback_errors(name, kind, r):
     if r["error"]:
         return [r["error"]]
     silent = name.endswith((".h264", ".vvc")) or (name, kind) in MUTE
     sound = name.rsplit(".")[-1] in ("mp3", "flac", "opus", "wav", "dts")
     bad = []
-    loose = (
-        name in CLOCKLESS
-        or (name, kind) in MUTE
-        or name in ADRIFT
-        and kind == "start"
-        or kind == "noise"
-    )
+    loose = _loose_timing(name, kind)
     if not sound and r["kept" if loose else "video"] < LIMITS[kind]:
         bad.append("pictures")
-    if not silent and not loose and r["audio"] < LIMITS[kind]:
-        bad.append("sound")
-    if (
-        kind not in ("cut", "noise")
-        and (name, kind) not in SHORT
-        and not silent
-        and abs(r["duration"] - r["whole"])
-        > (3 if loose or kind == "end" else 1.5)
-    ):
-        bad.append(f"duration {r['duration']:.1f}")
+    if not silent:
+        if not loose and r["audio"] < LIMITS[kind]:
+            bad.append("sound")
+        if _duration_error(name, kind, r, loose):
+            bad.append(f"duration {r['duration']:.1f}")
     return bad
+
+
+def _playback_details(r):
+    if r["error"]:
+        return "", ""
+    text = (
+        f"video {r['video']:.2f} ({r['kept']:.2f}) "
+        f"audio {r['audio']:.2f} {r['duration']:.1f}s"
+    )
+    gaps = " ".join(f"{a:.1f}-{b:.1f}" for a, b in r["missing"][:5])
+    return text, gaps
 
 
 def report(name, kind, r):
@@ -435,19 +455,7 @@ def report(name, kind, r):
         (name, kind) in INDEX or kind == "noise" and name not in NOISE
     )
     state = "note" if expected else "FAIL" if bad else "ok  "
-    text = (
-        ""
-        if r["error"]
-        else (
-            f"video {r['video']:.2f} ({r['kept']:.2f}) "
-            f"audio {r['audio']:.2f} {r['duration']:.1f}s"
-        )
-    )
-    gaps = (
-        ""
-        if r["error"]
-        else " ".join(f"{a:.1f}-{b:.1f}" for a, b in r["missing"][:5])
-    )
+    text, gaps = _playback_details(r)
     print(state, f"{name:20} {kind:7}", text, "; ".join(bad), gaps)
     if bad and not r["error"]:
         print("     ", r["map"])

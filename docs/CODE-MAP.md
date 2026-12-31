@@ -110,11 +110,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/ac3/spectral.rs`](../src/ac3/spectral.rs) | ETSI TS 102 366 E.1.2.4 and E.2.6. |
 | [`src/ac3/tests.rs`](../src/ac3/tests.rs) | AC-3 allocation, coupling and E-AC-3 metadata boundary cases. |
 | [`src/ac3/transient.rs`](../src/ac3/transient.rs) | E-AC-3 transient correction on original samples before mixing. |
-| [`src/ac3/vectors.rs`](../src/ac3/vectors.rs) | ETSI TS 102 366 V1.4.1, Annex E.3. |
+| [`src/ac3/vectors/high.rs`](../src/ac3/vectors/high.rs) | ETSI TS 102 366, Annex E.3. |
+| [`src/ac3/vectors/low.rs`](../src/ac3/vectors/low.rs) | ETSI TS 102 366, Annex E.3. |
+| [`src/ac3/vectors.rs`](../src/ac3/vectors.rs) | ETSI TS 102 366, Annex E.3. |
 | [`src/ac3.rs`](../src/ac3.rs) | ETSI TS 102 366, sections 4-7. |
 | [`src/alac.rs`](../src/alac.rs) | Apple Lossless. |
 | [`src/antivirus.rs`](../src/antivirus.rs) | Session-only, optional local scanning. |
 | [`src/asf/packet.rs`](../src/asf/packet.rs) | Reassemble selected ASF objects from full, partial and compressed payloads. |
+| [`src/asf/quick/alignment.rs`](../src/asf/quick/alignment.rs) | Align the indexed audio stream with its partial view. |
 | [`src/asf/quick.rs`](../src/asf/quick.rs) | Start of an ASF film without reading all of the file first, like the start of other films in movie/quick.rs. |
 | [`src/asf.rs`](../src/asf.rs) | Map ASF payloads to a seekable elementary stream. |
 | [`src/av1/block/inter.rs`](../src/av1/block/inter.rs) | Inter prediction modes, reference frames and motion vectors. |
@@ -244,6 +247,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/codec.rs`](../src/codec.rs) | One interface to all decoders. |
 | [`src/codec_tests.rs`](../src/codec_tests.rs) | Tests of the VP8, VP9 and AV1 decoders with small streams. |
 | [`src/coeff.rs`](../src/coeff.rs) | MPEG audio synthesis window and decoder coefficients. |
+| [`src/color/conversion.rs`](../src/color/conversion.rs) | Convert planar signals and tone map HDR for an SDR display. |
 | [`src/color/parallel.rs`](../src/color/parallel.rs) | Process independent output rows without nesting decoder thread pools. |
 | [`src/color.rs`](../src/color.rs) | Planar 4:2:0, limited-range BT.601. |
 | [`src/com.rs`](../src/com.rs) | What the interfaces of Direct3D have in common. |
@@ -294,6 +298,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/access.rs`](../src/desktop/access.rs) | Deliver platform accessibility requests on the SDL event thread. |
 | [`src/desktop/analysis/meter.rs`](../src/desktop/analysis/meter.rs) | Bounded analysis of local media using the playback worker. |
 | [`src/desktop/analysis.rs`](../src/desktop/analysis.rs) | Explicit local timeline analysis. |
+| [`src/desktop/associations/linux.rs`](../src/desktop/associations/linux.rs) | Install local desktop entries and refresh requested MIME associations. |
 | [`src/desktop/associations.rs`](../src/desktop/associations.rs) | Keep folder ingestion and the default-app picker on one extension list. |
 | [`src/desktop/awake.rs`](../src/desktop/awake.rs) | Whether the computer may turn off the screen or sleep. |
 | [`src/desktop/bindings.rs`](../src/desktop/bindings.rs) | Parse the keyboard and wheel commands allowed in bindings.txt. |
@@ -314,6 +319,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/cascade.rs`](../src/desktop/cascade.rs) | Navigation shared by menu titles and one level of direct choices. |
 | [`src/desktop/choices.rs`](../src/desktop/choices.rs) | Give each value a stable action and show which one is in effect. |
 | [`src/desktop/commands/guard.rs`](../src/desktop/commands/guard.rs) | Ignore old hits after a keyboard shortcut or drop has changed menus. |
+| [`src/desktop/commands/playback.rs`](../src/desktop/commands/playback.rs) | Network, caption, window and transport commands. |
 | [`src/desktop/commands/routing.rs`](../src/desktop/commands/routing.rs) | Route desktop commands and keep popup selection in sync. |
 | [`src/desktop/commands.rs`](../src/desktop/commands.rs) | Apply a desktop action and keep menu state in sync. |
 | [`src/desktop/compare.rs`](../src/desktop/compare.rs) | A second worker shares the primary media clock. |
@@ -323,6 +329,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/diagnostics/log.rs`](../src/desktop/diagnostics/log.rs) | Send only allow-listed operation and phase names to a bounded local log. |
 | [`src/desktop/diagnostics.rs`](../src/desktop/diagnostics.rs) | Open a local folder without blocking playback on a file manager. |
 | [`src/desktop/dials/pill.rs`](../src/desktop/dials/pill.rs) | Animate only a deliberate pointer choice. |
+| [`src/desktop/dials/tests.rs`](../src/desktop/dials/tests.rs) | Menu hit areas, dial focus and equalizer interactions. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/editor.rs`](../src/desktop/editor.rs) | Single-line UTF-8 editing shared by addresses, search and save dialogs. |
 | [`src/desktop/events/driver.rs`](../src/desktop/events/driver.rs) | Pace the SDL loop and recover the active surface after display resets. |
@@ -369,6 +376,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/modal.rs`](../src/desktop/modal.rs) | Windows runs a nested message loop while a window is being moved or sized. |
 | [`src/desktop/mpris_tests.rs`](../src/desktop/mpris_tests.rs) | Exercise MPRIS and tray callbacks without a desktop bus. |
 | [`src/desktop/picker.rs`](../src/desktop/picker.rs) | Capture dialog intent and apply its asynchronous reply once. |
+| [`src/desktop/picture/parity.rs`](../src/desktop/picture/parity.rs) | Compare the graphics card and CPU on identical blocks, layouts and transforms. |
 | [`src/desktop/picture/photo.rs`](../src/desktop/picture/photo.rs) | Magnify image files in the viewport and blend their alpha for display. |
 | [`src/desktop/picture/pixels.rs`](../src/desktop/picture/pixels.rs) | Prepare RGB display frames with rotation, tone and transparency. |
 | [`src/desktop/picture.rs`](../src/desktop/picture.rs) | Apply picture geometry, tone controls and display conversions. |
@@ -384,6 +392,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/preferences.rs`](../src/desktop/preferences.rs) | One staged preferences model. |
 | [`src/desktop/preload.rs`](../src/desktop/preload.rs) | Warm the two neighbouring local photographs after navigation settles. |
 | [`src/desktop/restless/focus.rs`](../src/desktop/restless/focus.rs) | Regain focus after menu clicks and regular display and audio changes. |
+| [`src/desktop/restless/gestures.rs`](../src/desktop/restless/gestures.rs) | Seeded mouse, menu, keyboard and focus-switching exercises. |
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
 | [`src/desktop/scroll.rs`](../src/desktop/scroll.rs) | Move queue, details and popup scroll thumbs using the painted geometry. |
 | [`src/desktop/segment/avi.rs`](../src/desktop/segment/avi.rs) | Mux uncompressed 24-bit DIB pictures with interleaved 16-bit PCM. |
@@ -399,6 +408,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/sidecars.rs`](../src/desktop/sidecars.rs) | A slow directory should not stop the event loop, or a manually opened track. |
 | [`src/desktop/signature.rs`](../src/desktop/signature.rs) | The signed list of the installers of a release. |
 | [`src/desktop/slideshow.rs`](../src/desktop/slideshow.rs) | Map still-image controls to the slideshow clock on the event thread. |
+| [`src/desktop/soak/dense.rs`](../src/desktop/soak/dense.rs) | Write and verify dense, moving Y4M files with per-frame index markers. |
 | [`src/desktop/soak/mixed.rs`](../src/desktop/soak/mixed.rs) | Exercise rapid replacement, sound changes and mixed playback over time. |
 | [`src/desktop/soak.rs`](../src/desktop/soak.rs) | Optional long-running playback, display and large-file checks with SDL. |
 | [`src/desktop/sound.rs`](../src/desktop/sound.rs) | Audition audio changes during playback and roll them back on dismissal. |
@@ -410,6 +420,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/updates/manifest.rs`](../src/desktop/updates/manifest.rs) | The public checksum file, signed update list and GitHub metadata must all refer to the same installer and the same release. |
 | [`src/desktop/updates/transfer.rs`](../src/desktop/updates/transfer.rs) | A request has its own channel, cancellation flag and transfer counter. |
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
+| [`src/desktop/upnp/fixture.rs`](../src/desktop/upnp/fixture.rs) | Loopback media server for the desktop browser integration test. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls/details.rs`](../src/desktop/view/controls/details.rs) | File detail rows, headings, scrolling and empty states. |
 | [`src/desktop/view/controls/transport.rs`](../src/desktop/view/controls/transport.rs) | Seek and volume tracks and the fullscreen transport controls. |
@@ -426,6 +437,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
 | [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
+| [`src/desktop/view/menus/tracks.rs`](../src/desktop/view/menus/tracks.rs) | Audio and caption tracks, output devices and disc chapters. |
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/navigator.rs`](../src/desktop/view/navigator.rs) | Overview of the visible region during still-image magnification. |
 | [`src/desktop/view/panel/graph.rs`](../src/desktop/view/panel/graph.rs) | Draw the equalizer axes, live levels, curve and band markers. |
@@ -434,6 +446,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/preferences_dialog.rs`](../src/desktop/view/preferences_dialog.rs) | Search and edit one draft. |
 | [`src/desktop/view/present/facts.rs`](../src/desktop/view/present/facts.rs) | Give mutable status facts destinations and keep version last. |
 | [`src/desktop/view/present/film.rs`](../src/desktop/view/present/film.rs) | Draw the viewport, thumbnails and interactive DVD menus. |
+| [`src/desktop/view/present/header.rs`](../src/desktop/view/present/header.rs) | Window and fullscreen menu headings and their click targets. |
 | [`src/desktop/view/present/tests.rs`](../src/desktop/view/present/tests.rs) | Validate panel sizing, build identification and modal visibility. |
 | [`src/desktop/view/present.rs`](../src/desktop/view/present.rs) | Compose the frame and publish the hit targets for the next input pass. |
 | [`src/desktop/view/preview.rs`](../src/desktop/view/preview.rs) | Place both decodes of the same HEVC frame at equal scale. |
@@ -463,6 +476,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/details.rs`](../src/details.rs) | What a file is and what made it, for display. |
 | [`src/dsp/ear.rs`](../src/dsp/ear.rs) | How loud the sound is around each frequency, for the equalizer. |
 | [`src/dsp/settings.rs`](../src/dsp/settings.rs) | Save the adjustable audio controls independently of decoder and meter state. |
+| [`src/dsp/tests.rs`](../src/dsp/tests.rs) | Verify routing, filter response, loudness and time stretching. |
 | [`src/dsp.rs`](../src/dsp.rs) | Process each channel independently at the output sample rate. |
 | [`src/dts/bits.rs`](../src/dts/bits.rs) | Prefix codes and number formats of DTS on top of the shared bit reader. |
 | [`src/dts/core/extension.rs`](../src/dts/core/extension.rs) | Add rear and extension speakers or residual sample precision to a core. |
@@ -479,6 +493,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/dts/substream.rs`](../src/dts/substream.rs) | The extension substream of DTS-HD: which components a frame has and where. |
 | [`src/dts/synth.rs`](../src/dts/synth.rs) | Filter banks of the core. |
 | [`src/dts/tables.rs`](../src/dts/tables.rs) | Numeric tables of ETSI TS 102 114. |
+| [`src/dts/tests.rs`](../src/dts/tests.rs) | DTS stream layout, differential checks and extension tests. |
 | [`src/dvd/buttons.rs`](../src/dvd/buttons.rs) | Resolve DVD menu commands and highlight regions without activating them. |
 | [`src/dvd/disc.rs`](../src/dvd/disc.rs) | Read title VOB files as a single seekable sequence of selected sectors. |
 | [`src/dvd/registers.rs`](../src/dvd/registers.rs) | Evaluate bounded DVD virtual machine commands against trial registers. |
@@ -497,6 +512,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/engine/isolated.rs`](../src/engine/isolated.rs) | Local file playback. |
 | [`src/engine/metadata.rs`](../src/engine/metadata.rs) | Load covers, slides and sidecar metadata for playback and previews. |
 | [`src/engine/pictures.rs`](../src/engine/pictures.rs) | Budget decoded pictures and advance their colour data together. |
+| [`src/engine/playback.rs`](../src/engine/playback.rs) | Set up playback and run the local decoder on a single worker thread. |
 | [`src/engine/producer.rs`](../src/engine/producer.rs) | Produce pictures and PCM for local playback and worker requests. |
 | [`src/engine/slides.rs`](../src/engine/slides.rs) | Keep still-image timing independent of the decoder and video speed. |
 | [`src/engine/startup.rs`](../src/engine/startup.rs) | Coalesce foreground opens and prepare adjacent stills off the SDL thread. |
@@ -506,6 +522,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/ffv1/slice.rs`](../src/ffv1/slice.rs) | Decode the entropy-coded rows and reconstruct each independent FFV1 slice. |
 | [`src/ffv1/tests.rs`](../src/ffv1/tests.rs) | FFV1 Golomb runs, context resets and checked slice recovery. |
 | [`src/ffv1.rs`](../src/ffv1.rs) | FFV1 versions 0, 1 and 3, RFC 9043. |
+| [`src/flac/stream.rs`](../src/flac/stream.rs) | Read indexed FLAC files, including length discovery and seeking. |
 | [`src/flac.rs`](../src/flac.rs) | RFC 9639. |
 | [`src/font/charstrings.rs`](../src/font/charstrings.rs) | CFF Type 2 charstring interpreter for the caption rasterizer. |
 | [`src/font/coverage.rs`](../src/font/coverage.rs) | Accumulate glyph edge coverage for one row of pixels. |
@@ -539,6 +556,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/params.rs`](../src/hevc/params.rs) | Sequence and picture parameter sets and slice segment headers, H.265 7.3. |
 | [`src/hevc/predict.rs`](../src/hevc/predict.rs) | Inter sample prediction, H.265 8.5.3.3. |
 | [`src/hevc/probe/profile.rs`](../src/hevc/probe/profile.rs) | Emit Main, Main 10 and range-extension profiles for recovered settings. |
+| [`src/hevc/probe/tests.rs`](../src/hevc/probe/tests.rs) | Check the reconstructed HEVC parameter sets. |
 | [`src/hevc/probe.rs`](../src/hevc/probe.rs) | Decode slices with parameters that are only assumed, to find the ones that a stream was made with after its parameter sets were lost. |
 | [`src/hevc/residual.rs`](../src/hevc/residual.rs) | Transform coefficient syntax and scaling, H.265 7.3.8.11 and 8.6.3. |
 | [`src/hevc/slices.rs`](../src/hevc/slices.rs) | Start a picture and bind slice references before direct or queued decoding. |
@@ -570,6 +588,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/jpeg/tests.rs`](../src/jpeg/tests.rs) | JPEG progressive scans and restart marker regressions. |
 | [`src/jpeg.rs`](../src/jpeg.rs) | ITU T.81 sequential and progressive DCT with Huffman codes, and the Motion JPEG arrangements of AVI and QuickTime. |
 | [`src/lib.rs`](../src/lib.rs) | Local media decoding, playback, repair and inspection for Bear Player. |
+| [`src/main/shortcuts.rs`](../src/main/shortcuts.rs) | Playback, queue navigation and audio shortcuts. |
 | [`src/main/tests.rs`](../src/main/tests.rs) | Exercise transport commands and audio devices through dummy SDL drivers. |
 | [`src/main/transport.rs`](../src/main/transport.rs) | Drive the audio queue, position and input controls on the SDL thread. |
 | [`src/main/video.rs`](../src/main/video.rs) | Match video delivery to the current renderer and picture effects. |
@@ -640,7 +659,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/opus/tables/lsf.rs`](../src/opus/tables/lsf.rs) | SILK line spectral frequency codebooks and prediction weights. |
 | [`src/opus/tables.rs`](../src/opus/tables.rs) | RFC 6716, section 4.2.7, numeric SILK codebooks and probability masses. |
 | [`src/output.rs`](../src/output.rs) | Where the sound goes: a device, or nowhere at the same pace. |
+| [`src/packets/tests.rs`](../src/packets/tests.rs) | Packet resynchronization, metadata and tag boundaries. |
 | [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
+| [`src/pcm/container.rs`](../src/pcm/container.rs) | Parse RIFF, Wave64, AIFF and Sun audio containers. |
 | [`src/pcm.rs`](../src/pcm.rs) | Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun audio. |
 | [`src/photos/animation.rs`](../src/photos/animation.rs) | Play large animations from a single frame window and a timing index. |
 | [`src/photos/colors.rs`](../src/photos/colors.rs) | Embedded RGB profiles and camera exposure data for still photographs. |
@@ -657,14 +678,18 @@ changing an opening description. Edit the source for changes below.
 | [`src/planar.rs`](../src/planar.rs) | Decoded pictures held as planes of 16 bit samples, and their delivery. |
 | [`src/playback_failure.rs`](../src/playback_failure.rs) | Keep retry policy independent of decoder and operating system wording. |
 | [`src/png.rs`](../src/png.rs) | Verify PNG chunks and save RGB, transparent and high-precision frames. |
+| [`src/pool/tests.rs`](../src/pool/tests.rs) | Check worker lifetimes, cancellation and row buffer ownership. |
+| [`src/pool/tools.rs`](../src/pool/tools.rs) | Reuse scratch storage between jobs without sharing it while in use. |
 | [`src/pool.rs`](../src/pool.rs) | Threads that decode pictures side by side. |
-| [`src/qmf/noise.rs`](../src/qmf/noise.rs) | ISO/IEC 14496-3 SBR complex noise sequence. |
+| [`src/qmf/noise/second.rs`](../src/qmf/noise/second.rs) | ISO/IEC 14496-3 SBR complex noise sequence, indices 256 through 511. |
+| [`src/qmf/noise.rs`](../src/qmf/noise.rs) | ISO/IEC 14496-3 SBR complex noise sequence in decoder traversal order. |
 | [`src/qmf.rs`](../src/qmf.rs) | Synthesis window and offset tables for quadrature mirror filtering. |
 | [`src/range.rs`](../src/range.rs) | Boolean decoder of VP8 (RFC 6386 section 7) and VP9 (section 9.2). |
 | [`src/repair/avc/pictures.rs`](../src/repair/avc/pictures.rs) | Refine reference counts, weighting, quantizers and crop from decoded AVC pictures. |
 | [`src/repair/avc/trials.rs`](../src/repair/avc/trials.rs) | Size H.264 repair workspaces and keep parallel trials in priority order. |
 | [`src/repair/avc.rs`](../src/repair/avc.rs) | Find the parameters of H.264 pictures from the pictures alone. |
 | [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
+| [`src/repair/clips/alignment.rs`](../src/repair/clips/alignment.rs) | Estimate the audio offset from packet order and timestamps. |
 | [`src/repair/clips.rs`](../src/repair/clips.rs) | The new movie: every stretch without gaps becomes a clip which begins with a picture that needs no other, and whose sound keeps in step with it. |
 | [`src/repair/depth/evidence.rs`](../src/repair/depth/evidence.rs) | Resolve depth using key-frame evidence, surviving headers and trial decodes. |
 | [`src/repair/depth/output/tests.rs`](../src/repair/depth/output/tests.rs) | Exercise the staging, cancellation and verification boundaries without relying on a particular system disk capacity or filesystem permissions. |
@@ -697,6 +722,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/scan.rs`](../src/repair/scan.rs) | A map of the parts of a file that hold media data, whatever its name or its first bytes say. |
 | [`src/repair/settings.rs`](../src/repair/settings.rs) | Choose matching track descriptions before collecting movie packets. |
 | [`src/repair/sound.rs`](../src/repair/sound.rs) | Recognise sound between pictures, or in a file of its own. |
+| [`src/repair/tests.rs`](../src/repair/tests.rs) | Rebuild media indexes and reject noise without leaving partial files. |
 | [`src/repair/wrap/assemble.rs`](../src/repair/wrap/assemble.rs) | Interleave recovered stretches once and feed packets to both files. |
 | [`src/repair/wrap/bare.rs`](../src/repair/wrap/bare.rs) | Check the staged bytes of repairs without a container before publishing. |
 | [`src/repair/wrap/invent.rs`](../src/repair/wrap/invent.rs) | Infer missing track descriptions and rebuild the corresponding container headers. |
@@ -757,9 +783,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/vorbis/tests.rs`](../src/vorbis/tests.rs) | Vorbis codebook budgets, residue channel ordering and Ogg recovery. |
 | [`src/vorbis/track.rs`](../src/vorbis/track.rs) | Index chained Vorbis streams and reconstruct packet ranges on demand. |
 | [`src/vorbis.rs`](../src/vorbis.rs) | Xiph Vorbis I. |
+| [`src/vp6/coefficients.rs`](../src/vp6/coefficients.rs) | VP6 arithmetic and Huffman coefficient readers and zero-run contexts. |
 | [`src/vp6/dsp.rs`](../src/vp6/dsp.rs) | Transform, interpolation and edge filter. |
 | [`src/vp6/mod.rs`](../src/vp6/mod.rs) | On2 VP6 of Flash and AVI files: 8 by 8 transforms with adaptive models, coded by a boolean decoder or by Huffman codes made from the same models. |
+| [`src/vp6/models.rs`](../src/vp6/models.rs) | VP6 probability updates and coefficient scan order. |
+| [`src/vp6/motion.rs`](../src/vp6/motion.rs) | VP6 motion vector candidates, differences and four-vector prediction. |
 | [`src/vp6/packet.rs`](../src/vp6/packet.rs) | VP6 frame headers, coefficient partitions and filter signaling. |
+| [`src/vp6/reconstruct.rs`](../src/vp6/reconstruct.rs) | VP6 reference interpolation, deblocking and residual reconstruction. |
+| [`src/vp6/tables/types.rs`](../src/vp6/tables/types.rs) | VP6 macroblock type weights by context and preset. |
 | [`src/vp6/tables.rs`](../src/vp6/tables.rs) | Numbers prescribed by the format. |
 | [`src/vp6/tests.rs`](../src/vp6/tests.rs) | VP6 playback, framing and damaged packet checks. |
 | [`src/vp8/filter.rs`](../src/vp8/filter.rs) | Loop filter (RFC 6386 section 15). |
@@ -894,7 +925,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
 | [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | WMA Voice adaptive excitation, offsets and postfilters. |
 | [`tests/codec_cases/voice_modes.py`](../tests/codec_cases/voice_modes.py) | WMA Voice interpolation, enhancement, switching and comfort noise. |
-| [`tests/codec_cases/wma_wave.py`](../tests/codec_cases/wma_wave.py) | Generate WMA packet streams for Professional and Lossless tests. |
+| [`tests/codec_cases/wma_wave.py`](../tests/codec_cases/wma_wave.py) | Generate WMA packet streams and compare PCM samples across profiles. |
 | [`tests/codec_parity.py`](../tests/codec_parity.py) | Check byte-for-byte parity with a previous build across codec changes. |
 | [`tests/codecs.py`](../tests/codecs.py) | Compare synthetic streams with independent decoders in a temp folder. |
 | [`tests/compat.py`](../tests/compat.py) | Compatibility survey for every claimed codec. |
@@ -942,11 +973,12 @@ changing an opening description. Edit the source for changes below.
 | [`tests/surround.rs`](../tests/surround.rs) | Films with more than two channels keep them all, next to the stereo mix. |
 | [`tests/sync.py`](../tests/sync.py) | Compare flash and pulse timing in the indexed player and test oracle. |
 | [`tests/test_codec_parity.py`](../tests/test_codec_parity.py) | Prove the old and new decoder comparison catches output and error changes. |
+| [`tests/test_codec_vectors.py`](../tests/test_codec_vectors.py) | Verify bit-level boundaries used by the independent codec fixtures. |
 | [`tests/test_coverage.py`](../tests/test_coverage.py) | Guard line counting, Git diff selection and missing coverage inputs. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
 | [`tests/test_installed.py`](../tests/test_installed.py) | Verify the files and desktop tools available to an installed README. |
-| [`tests/test_media_harness.py`](../tests/test_media_harness.py) | Keep repair comparisons and prebuilt survey routing strict. |
+| [`tests/test_media_harness.py`](../tests/test_media_harness.py) | Keep media comparisons and prebuilt survey routing strict. |
 | [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, lint failures and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |

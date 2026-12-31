@@ -1,4 +1,4 @@
-"""Generate WMA packet streams for Professional and Lossless tests."""
+"""Generate WMA packet streams and compare PCM samples across profiles."""
 
 from struct import pack
 
@@ -52,3 +52,36 @@ def write_frames(rig,stem,fmt,frames,stride):
         data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
     wave = wave_bytes(fmt, data)
     (rig.root/f"{stem}.wav").write_bytes(wave)
+
+
+def mux_wma(rig, stem, wave, packet_size="512"):
+    """Send identical encoded frames to the WAV and ASF readers."""
+    (rig.root / (stem + ".wav")).write_bytes(wave)
+    rig.ff(
+        "-i", stem + ".wav", "-c", "copy",
+        "-packet_size", packet_size, stem + ".wma",
+    )
+
+
+def peak_error(samples, reference, channels):
+    """Expand mono to stereo when comparing the player's PCM."""
+    return max(
+        abs(x - reference[i // 2 * channels + i % channels])
+        for i, x in enumerate(samples)
+    )
+
+
+def spectral_frames(rate, ch, bands, stride):
+    """Use identical LSP indices and noise bands for WMA1 and WMA2."""
+    frames = bytearray()
+    for j in range(10):
+        packet = ("1" if ch == 1 else "010") + "0111100"
+        if bands:
+            packet += "1" + "0" * (bands - 1) + "0101111"
+        packet += "".join(
+            format((j * (2 * k + 1) + k * k) % (1 << width), f"0{width}b")
+            for k, width in enumerate([3] + [4] * 7 + [3] * 2)
+        )
+        packet += "000" * 5 + ("011110" if rate < 32000 else "111101")
+        frames += int(packet.ljust(8 * stride, "0"), 2).to_bytes(stride, "big")
+    return frames

@@ -358,3 +358,25 @@ fn unescape(data: &[u8]) -> Vec<u8> {
     }
     unit
 }
+
+#[test]
+fn field_neighbours_stop_at_slice_boundaries_and_scale_by_distance() {
+    let d = Decoder::new(&[0x46, 0xa1, 0x80, 0x0d], 48, 64).unwrap();
+    let mut frame = Frame::new(48, 64, true);
+    let p = Params {
+        kind: P,
+        pair: Some([P, P]),
+        fraction: 128,
+        ..Default::default()
+    };
+    let mut w = d.start_picture(&p, &mut frame, None);
+    assert_eq!(w.neighbours(5, 0, false), [Some(10), Some(17), Some(6)]);
+    assert_eq!(w.neighbours(5, 0, true), [Some(10), Some(17), Some(7)]);
+    w.top = 1;
+    assert_eq!(w.neighbours(5, 0, true), [None, Some(17), None]);
+    assert_eq!(w.scale(31, 0, true, 0), 62);
+    assert_eq!(w.scale(32, 0, true, 0), 64);
+    assert_eq!(w.scale(300, 0, true, 0), 255);
+    assert_eq!(w.scale(-31, 0, false, 0), -16);
+    assert_eq!([w.direct(3, 0), w.direct(3, 1)], [2, -1]);
+}

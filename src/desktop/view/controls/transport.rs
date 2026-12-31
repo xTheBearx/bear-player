@@ -210,7 +210,7 @@ impl Bar<'_> {
             if facts {
                 scroll = self.details((r.x(), r.y()), (320, r.height() as i32), p)
             } else {
-                self.queue(r.x(), r.y(), 319, r.bottom() - 6, p)
+                self.queue((r.x(), r.y()), 319, r.bottom() - 6, p)
             }
         }
         self.floating_title(width, p);

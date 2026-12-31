@@ -68,6 +68,27 @@ struct Style {
     outline: Option<usize>,
     bold: bool,
 }
+
+impl Style {
+    fn apply_tag(&mut self, tag: &str) {
+        if let Some(v) = tag.strip_prefix("an") {
+            self.align = v.parse::<usize>().unwrap_or(0).min(9)
+        } else if let Some(v) = tag.strip_prefix("fs") {
+            self.size = v.parse::<f32>().ok().filter(|v| v.is_finite())
+        } else if let Some(v) = tag.strip_prefix("fn") {
+            self.face = v.into()
+        } else if let Some(v) = tag.strip_prefix("bord") {
+            self.outline = v.parse::<f32>().ok().map(|n| (n as usize).min(4))
+        } else if let Some(v) = tag.strip_prefix("b") {
+            self.bold = v == "1" || v == "-1"
+        } else if let Some(v) = tag.strip_prefix("1c&H").or_else(|| tag.strip_prefix("c&H"))
+            && let Ok(n) = u32::from_str_radix(v.trim_end_matches('&'), 16)
+        {
+            self.color = Some(Color::RGB(n as u8, (n >> 8) as u8, (n >> 16) as u8));
+        }
+    }
+}
+
 fn dialogue(s: &str) -> (Style, String) {
     let mut style = Style::default();
     let mut text = String::new();
@@ -79,21 +100,7 @@ fn dialogue(s: &str) -> (Style, String) {
         text.push_str(before);
         rest = tail;
         for tag in block.split('\\').skip(1) {
-            if let Some(v) = tag.strip_prefix("an") {
-                style.align = v.parse::<usize>().unwrap_or(0).min(9)
-            } else if let Some(v) = tag.strip_prefix("fs") {
-                style.size = v.parse::<f32>().ok().filter(|v| v.is_finite())
-            } else if let Some(v) = tag.strip_prefix("fn") {
-                style.face = v.into()
-            } else if let Some(v) = tag.strip_prefix("bord") {
-                style.outline = v.parse::<f32>().ok().map(|n| (n as usize).min(4))
-            } else if let Some(v) = tag.strip_prefix("b") {
-                style.bold = v == "1" || v == "-1"
-            } else if let Some(v) = tag.strip_prefix("1c&H").or_else(|| tag.strip_prefix("c&H"))
-                && let Ok(n) = u32::from_str_radix(v.trim_end_matches('&'), 16)
-            {
-                style.color = Some(Color::RGB(n as u8, (n >> 8) as u8, (n >> 16) as u8));
-            }
+            style.apply_tag(tag);
         }
     }
     text.push_str(rest);
@@ -102,35 +109,32 @@ fn dialogue(s: &str) -> (Style, String) {
 pub fn plain(s: &str) -> String {
     dialogue(s).1
 }
-pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32, lift: i32) {
-    // The part of the picture that no control covers.
-    let h = full - lift;
+
+fn track(p: &Player, secondary: bool) -> Option<(usize, &[Cue])> {
+    if !secondary {
+        return Some((p.ui.caption, &p.cues));
+    }
+    let n = p.ui.sub.second.filter(|&n| n != p.ui.caption)?;
+    let (_, cues) = p.ui.captions.get(n)?;
+    Some((n, cues))
+}
+
+type Viewport = (i32, i32, i32);
+
+pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, viewport: Viewport) {
     let cc = &p.ui.sub;
     let now = (p.pos - p.delay) / cc.rate();
-    let mut rows = [0; 3];
+    let mut text = TextRows::new(cc, default, viewport);
     for secondary in [false, true] {
-        let cues = if secondary {
-            let Some(n) = cc.second.filter(|&n| n != p.ui.caption) else {
-                continue;
-            };
-            let Some((_, cues)) = p.ui.captions.get(n) else {
-                continue;
-            };
-            cues
-        } else {
-            &p.cues
-        };
-        let index = if secondary {
-            cc.second.unwrap()
-        } else {
-            p.ui.caption
+        let Some((index, cues)) = track(p, secondary) else {
+            continue;
         };
         if let Some(frames) =
             p.ui.captions
                 .get(index)
                 .and_then(|(name, _)| p.ui.bitmaps.get(name))
         {
-            bitmap_rows(c, frames, (w, full), lift, now);
+            bitmap_rows(c, frames, viewport, now);
             continue;
         }
         for (_, _, s) in cues
@@ -138,7 +142,7 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
             .filter(|(a, b, _)| *a <= now && now < *b)
             .take(5)
         {
-            draw_text(c, cc, default, (w, h), secondary, s, &mut rows);
+            text.draw(c, secondary, s);
         }
     }
 }
@@ -146,11 +150,9 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
 fn bitmap_rows(
     c: &mut WindowCanvas,
     frames: &[bear_player::bitmap::Bitmap],
-    (w, full): (i32, i32),
-    lift: i32,
+    viewport: Viewport,
     now: f64,
 ) {
-    let h = full - lift;
     for f in frames
         .iter()
         .filter(|f| f.start <= now && now < f.end)
@@ -161,21 +163,32 @@ fn bitmap_rows(
             creator.create_texture_streaming(PixelFormatEnum::RGBA32, f.w as u32, f.h as u32)
         {
             tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
-            let scale = (w as f64 / f.canvas.0 as f64).min(full as f64 / f.canvas.1 as f64);
-            let mut dest = Rect::new(
-                (w - (f.canvas.0 as f64 * scale) as i32) / 2 + (f.x as f64 * scale) as i32,
-                (full - (f.canvas.1 as f64 * scale) as i32) / 2 + (f.y as f64 * scale) as i32,
-                ((f.w as f64 * scale) as u32).max(1),
-                ((f.h as f64 * scale) as u32).max(1),
-            );
-            if lift > 0 && dest.bottom() > h && dest.top() > h / 2 {
-                dest.set_bottom(h - 4)
-            }
+            let dest = bitmap_destination(viewport, f.canvas, (f.x, f.y, f.w, f.h));
             if upload(&mut tex, &f.rgba(), f.w * 4).is_ok() {
                 let _ = c.copy(&tex, None, zoom::area(dest));
             }
         }
     }
+}
+
+fn bitmap_destination(
+    (w, full, lift): Viewport,
+    (cw, ch): (usize, usize),
+    (x, y, width, height): (usize, usize, usize, usize),
+) -> Rect {
+    let h = full - lift;
+    let scale = (w as f64 / cw as f64).min(full as f64 / ch as f64);
+    let mut dest = Rect::new(
+        (w - (cw as f64 * scale) as i32) / 2 + (x as f64 * scale) as i32,
+        (full - (ch as f64 * scale) as i32) / 2 + (y as f64 * scale) as i32,
+        ((width as f64 * scale) as u32).max(1),
+        ((height as f64 * scale) as u32).max(1),
+    );
+    if lift > 0 && dest.bottom() > h && dest.top() > h / 2 {
+        dest.set_bottom(h - 4)
+    }
+
+    dest
 }
 
 struct Text<'a> {
@@ -289,31 +302,45 @@ impl Text<'_> {
     }
 }
 
-fn draw_text(
-    c: &mut WindowCanvas,
-    cc: &Captions,
-    default: &Font,
-    (w, h): (i32, i32),
-    secondary: bool,
-    s: &str,
-    rows: &mut [i32; 3],
-) {
-    let (st, txt) = dialogue(s);
-    let style = cc.applied.text(cc, default, &st, secondary);
-    let place = cc.applied.place(st.align, secondary);
-    let lines = txt.lines().take(5).collect::<Vec<_>>();
-    let line = style.height();
-    let height = line * lines.len() as i32;
-    let base = match place {
-        0 => h - rows[0] - height - 8,
-        1 => h / 2 + rows[1] - height / 2,
-        _ => rows[2] + 6,
-    };
-    rows[place] += height;
-    for (i, s) in lines.into_iter().enumerate() {
-        let y = base + line * i as i32;
-        let area = Rect::new(0, y, w.max(1) as u32, line as u32);
-        style.paint(c, s, area, st.align);
+struct TextRows<'a> {
+    cc: &'a Captions,
+    default: &'a Font,
+    size: (i32, i32),
+    rows: [i32; 3],
+}
+
+impl<'a> TextRows<'a> {
+    fn new(cc: &'a Captions, default: &'a Font, (w, full, lift): Viewport) -> Self {
+        // Keep text inside the part of the picture that no control covers.
+        Self {
+            cc,
+            default,
+            size: (w, full - lift),
+            rows: [0; 3],
+        }
+    }
+
+    fn draw(&mut self, c: &mut WindowCanvas, secondary: bool, s: &str) {
+        let (w, h) = self.size;
+        let rows = &mut self.rows;
+        let cc = self.cc;
+        let (st, txt) = dialogue(s);
+        let style = cc.applied.text(cc, self.default, &st, secondary);
+        let place = cc.applied.place(st.align, secondary);
+        let lines = txt.lines().take(5).collect::<Vec<_>>();
+        let line = style.height();
+        let height = line * lines.len() as i32;
+        let base = match place {
+            0 => h - rows[0] - height - 8,
+            1 => h / 2 + rows[1] - height / 2,
+            _ => rows[2] + 6,
+        };
+        rows[place] += height;
+        for (i, s) in lines.into_iter().enumerate() {
+            let y = base + line * i as i32;
+            let area = Rect::new(0, y, w.max(1) as u32, line as u32);
+            style.paint(c, s, area, st.align);
+        }
     }
 }
 
@@ -351,6 +378,25 @@ fn dialogue_and_timing() {
     cc.align(110., 113., &mut delay);
     assert!((cc.rate() - 1.02).abs() < 1e-8);
     assert!((delay - 0.8).abs() < 1e-8);
+}
+
+#[test]
+fn bitmap_captions_use_full_picture_scale_and_clear_controls() {
+    let canvas = (400, 300);
+    let lower = (20, 270, 100, 25);
+    let frame = (1000, 600, 60);
+    assert_eq!(
+        bitmap_destination((1000, 600, 0), canvas, lower),
+        Rect::new(140, 540, 200, 50)
+    );
+    assert_eq!(
+        bitmap_destination(frame, canvas, lower),
+        Rect::new(140, 486, 200, 50)
+    );
+    assert_eq!(
+        bitmap_destination(frame, canvas, (20, 10, 100, 25)),
+        Rect::new(140, 20, 200, 50)
+    );
 }
 
 #[cfg(test)]

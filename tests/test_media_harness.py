@@ -1,4 +1,4 @@
-"""Keep repair comparisons and prebuilt survey routing strict."""
+"""Keep media comparisons and prebuilt survey routing strict."""
 
 from contextlib import redirect_stdout
 import io
@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 import compat
+import conform
+import partial
 import repair
 from repair_cases import islands, media
 
@@ -156,3 +158,53 @@ class IslandTests(unittest.TestCase):
         self.assertEqual(
             args[i : i + 3], ("-copyts", "-enc_time_base", "1:90000")
         )
+
+
+class ConformanceTests(unittest.TestCase):
+    def check_results(self, run):
+        with (
+            patch.object(conform, "reference", return_value=["a", "b", "b"]),
+            patch.object(conform.subprocess, "run", return_value=run),
+        ):
+            return conform.check("sample")
+
+    def test_discarded_frames_allow_only_ordered_complete_sequences(self):
+        extra = CompletedProcess([], 0, "d\na\nb\nc\nb\n", "")
+        self.assertEqual(self.check_results(extra), ("sample", None, 3, 3))
+        for frames in ("a\nb\n", "b\na\nb\n", "a\nb\nb\nerror: decode\n"):
+            outcome = self.check_results(CompletedProcess([], 0, frames, ""))
+            self.assertTrue(outcome[1], outcome)
+
+    def test_crash_without_stderr_and_empty_digest_fail_the_stream(self):
+        crash = CompletedProcess([], 9, "a\nb\nb\n", "")
+        self.assertEqual(
+            self.check_results(crash), ("sample", "crash: exit status 9", 3, 3)
+        )
+        gap = CompletedProcess([], 0, "a\n\nb\nb\n", "")
+        self.assertEqual(self.check_results(gap)[1], "missing picture digest")
+
+
+class PartialTests(unittest.TestCase):
+    def test_missing_start_and_clocked_middle_use_distinct_thresholds(self):
+        row = dict(error=None, video=0, kept=1, audio=0, duration=9, whole=12)
+        self.assertEqual(partial.playback_errors("h264.ts", "start", row), [])
+        self.assertEqual(
+            partial.playback_errors("h264.ts", "middle", row),
+            ["pictures", "sound", "duration 9.0"],
+        )
+        row["duration"] = 8.9
+        self.assertEqual(
+            partial.playback_errors("h264.ts", "start", row), ["duration 8.9"]
+        )
+
+    def test_known_missing_index_is_a_note_only_for_its_damage_kind(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(
+                partial.report("xvid.avi", "start", {"error": "no index"})
+            )
+            self.assertTrue(
+                partial.report("xvid.avi", "middle", {"error": "no index"})
+            )
+        first, second = output.getvalue().splitlines()
+        self.assertTrue(first.startswith("note"))
+        self.assertTrue(second.startswith("FAIL"))

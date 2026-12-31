@@ -141,3 +141,43 @@ fn signed_quarter_sample_filters_and_paired_borders() {
         assert_eq!(fetch_fixture(v, mode, paired, true), averaged);
     }
 }
+
+#[test]
+fn field_motion_reads_only_the_signalled_light_change() {
+    let mut p = Params {
+        kind: P,
+        pair: Some([P, P]),
+        q: 12,
+        ..Default::default()
+    };
+    // Escape, mode 2, bottom field only, intensity (+7, -1).
+    let mut b = Bits::new(&[0x12, 0x8f, 0xf8]);
+    assert_eq!(p.mode(&mut b), Some([None, Some((7, -1))]));
+    assert_eq!(b.pos, 21);
+    assert!(p.cubic && p.halfpel && !p.mixed);
+    let mut short = Bits::new(&[0x12, 0x8f, 0xf8]);
+    short.end = 20;
+    assert_eq!(p.mode(&mut short), None);
+    assert_eq!(short.pos, 15);
+    // For B pictures the three-bit escape selects a mode directly.
+    p.kind = B;
+    let mut b = Bits::new(&[0]);
+    assert_eq!(p.mode(&mut b), Some([None; 2]));
+    assert_eq!(b.pos, 3);
+    assert!(!p.cubic && p.halfpel && !p.mixed);
+}
+
+#[test]
+fn quantizer_profiles_consume_only_their_own_bits() {
+    for (map, expected, width) in [
+        (QuantMap::Fixed, 8, 0),
+        (QuantMap::Binary(13), 13, 1),
+        (QuantMap::Explicit, 13, 3),
+        (QuantMap::Implicit(22), 22, 0),
+        (QuantMap::Boundary(4, 16), 16, 0),
+    ] {
+        let mut b = Bits::new(&[0xa0]);
+        assert_eq!(map.block(&mut b, 8, 2, 1, 3, 3), Some(expected));
+        assert_eq!(b.pos, width);
+    }
+}

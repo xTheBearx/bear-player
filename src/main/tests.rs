@@ -20,35 +20,17 @@ fn transport() {
 }
 
 pub(crate) fn player(ctx: &sdl2::Sdl) -> Player {
-    Player {
-        ui: Default::default(),
-        loader: Default::default(),
-        diagnostics: false,
-        next: Default::default(),
-        fade: 0,
-        sound: Default::default(),
-        boost: Default::default(),
-        stretch: Default::default(),
-        device: None,
-        list: vec![],
-        idx: 0,
-        media: Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb")
-            .map(|m| Playback::new(m).unwrap()),
-        cues: vec![],
-        playing: true,
-        stopped: false,
-        repeat: false,
-        marks: [None; 2],
-        cc: true,
-        volume: 0.8,
-        speed: 1.,
-        delay: 0.,
-        pos: 0.,
-        head: 0.,
-        msg: String::new(),
-        audio: output::Output::start(ctx),
-    }
+    let mut p = Player::idle(output::Output::start(ctx));
+    assert!(p.stopped && !p.playing && p.media.is_none());
+    assert_eq!((p.pos, p.head, p.volume, p.speed), (0., 0., 0.8, 1.));
+    assert!(p.list.is_empty() && p.cc && !p.repeat);
+    p.media = Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb")
+        .map(|m| Playback::new(m).unwrap());
+    p.playing = true;
+    p.stopped = false;
+    p
 }
+
 fn basic_transport(p: &mut Player) {
     p.wait_ready();
     p.tick(0.25).unwrap();
@@ -73,6 +55,19 @@ fn basic_transport(p: &mut Player) {
     p.key(K::S);
     assert!(!p.playing);
 }
+
+fn check_deinterlace(p: &mut Player) {
+    p.wait_ready();
+    p.prepare_video().unwrap();
+    let pixels = |p: &Player| p.ui.adaptive.pixels(&p.media.as_ref().unwrap().frames[0])[6];
+    assert_eq!(pixels(p), 0);
+    p.key(K::D);
+    p.wait_ready();
+    p.prepare_video().unwrap();
+    assert_eq!(pixels(p), 255);
+    p.key(K::D);
+}
+
 fn drain_video_backlog(p: &mut Player) {
     // Drain a four-frame delay without jumping over a picture.
     let mut clip = b"YUV4MPEG2 W2 H4 F25:1 It Cmono\n".to_vec();
@@ -84,15 +79,7 @@ fn drain_video_backlog(p: &mut Player) {
     p.playing = true;
     p.repeat = false;
     p.seek(0.);
-    p.wait_ready();
-    p.prepare_video().unwrap();
-    let pixels = |p: &Player| p.ui.adaptive.pixels(&p.media.as_ref().unwrap().frames[0])[6];
-    assert_eq!(pixels(p), 0);
-    p.key(K::D);
-    p.wait_ready();
-    p.prepare_video().unwrap();
-    assert_eq!(pixels(p), 255);
-    p.key(K::D);
+    check_deinterlace(p);
     let start = Instant::now();
     while p.media.as_ref().unwrap().buffered() < 4 {
         assert!(start.elapsed() < Duration::from_secs(5));

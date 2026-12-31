@@ -211,3 +211,32 @@ pub(crate) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     m.frames = frames;
     Some(())
 }
+
+#[test]
+fn start_codes_keep_leading_headers_with_the_next_picture() {
+    let mut d = Decoder::default();
+    d.s.advanced = true;
+    let bytes = [
+        0, 0, 1, 15, 42, 0, 0, 1, 13, 0xc0, 8, 9, 0, 0, 1, 14, 15, 0, 0, 1, 13, 0, 0, 0, 1, 13,
+        0x80,
+    ];
+    let mut entries = Vec::new();
+    Indexed::codes(&mut &bytes[..], &d, &mut entries).unwrap();
+    assert_eq!(entries, [(0, 12, I), (12, 10, P), (22, 5, B)]);
+}
+
+#[test]
+fn rcv_index_drops_leading_predictions_and_clamps_the_final_packet() {
+    let mut data = vec![3, 0, 0, 0xc5, 4, 0, 0, 0, 0x46, 0xa1, 0x80, 0x0d];
+    for n in [16u32, 16, 12, 0, 0, 30] {
+        data.extend(n.to_le_bytes());
+    }
+    for (size, byte) in [(1, 0x20), (1, 0), (5, 0x20)] {
+        data.extend([size, 0, 0, 0, 0, 0, 0, 0, byte]);
+    }
+    let mut input = std::io::Cursor::new(data);
+    let index = Indexed::scan(&mut input).unwrap();
+    assert_eq!(index.entries, [(53, 1, I), (62, 1, P)]);
+    assert_eq!(index.fps, 30.);
+    assert_eq!(index.count(), 2);
+}

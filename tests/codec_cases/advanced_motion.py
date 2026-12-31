@@ -129,3 +129,119 @@ def refresh(rig, inter_sequence, inter_anchors):
             stream+=unit(13,bits)
         name=f"interrefresh{variant}"
         compare_stream(rig, name, stream, 16 if case<4 else 15)
+
+
+def _direct_pair(i):
+    pred = "10010" + "10011" + "00" + "00000" + "0" * 9 + "110"
+    for mb in range(80):
+        pred += "000" + ("101", "00")[i % 2] + str((i + mb) % 2)
+    bits = (
+        "101010"
+        + "10011"
+        + "000"
+        + "0"
+        + ("1010" + "0" * 8) * 2
+        + "0" * 11
+        + "110"
+    )
+    return unit(13, pred) + unit(13, bits)
+
+
+def _paired_header():
+    return "101010" + "10011" + "000" + "0" + "0010" + "0" * 8 + "00000"
+
+
+def _explicit_pair(i, mode):
+    bits = _paired_header() + "0" * 11 + "110"
+    for mb in range(80):
+        skip = mb % 5 == 2
+        bits += ("1" if skip else "000") + ("0" if mode == "backward" else "10")
+        if not skip:
+            bits += ("101", "00")[(mb + i) % 2] + str(int((mb + i) % 4 >= 2))
+    return unit(13, bits)
+
+
+def _field_motion(i, book, patterns):
+    bits = _paired_header() + "0" * 7 + f"{book:02b}" + "00110"
+    for mb in range(80):
+        mask = (mb + i) % 4
+        bits += "00011" + patterns[mask]
+        if mask & 2:
+            bits += "101" + str(i % 2)
+        if mask & 1:
+            bits += "00" + str((mb // 3) % 2)
+    return unit(13, bits)
+
+
+def differences(rig, entry, inter_sequence, inter_anchors):
+    # Interlaced B pictures with explicit differences or vectors scaled
+    # from the subsequent motion-compensated P picture.
+    for mode in ("forward", "backward", "direct"):
+        stream = inter_sequence + entry
+        for i, packet in enumerate(inter_anchors):
+            stream += unit(13, packet)
+            if mode == "direct":
+                stream += _direct_pair(i)
+            elif i:
+                stream += _explicit_pair(i, mode)
+        name = "ibmv-" + mode
+        compare_stream(rig, name, stream, 24 if mode == "direct" else 15)
+        # Reuse the exact motion stream with the interlaced loop filter.
+        # The last eight luma rows fall outside the visible 120 lines.
+        filtered = (
+            inter_sequence
+            + unit(14, "0100110000011000")
+            + stream[len(inter_sequence + entry) :]
+        )
+        name += "-filter"
+        compare_stream(rig, name, filtered, 24 if mode == "direct" else 15)
+    _motion_tables(rig, entry, inter_sequence, inter_anchors)
+
+
+def _motion_tables(rig, entry, inter_sequence, inter_anchors):
+    # All four 2MVBP tables. Section 10.7.3.7 ignores FASTUVMC
+    # for interlaced frame motion, including the second prediction.
+    for book, patterns in enumerate(
+        [
+            ("10", "01", "00", "11"),
+            ("1", "00", "010", "011"),
+            ("010", "00", "011", "1"),
+            ("1", "011", "010", "00"),
+        ]
+    ):
+        stream = inter_sequence + unit(14, "0100000000011000")
+        for i, packet in enumerate(inter_anchors):
+            stream += unit(13, packet)
+            if i:
+                stream += _field_motion(i, book, patterns)
+        name = f"ipair{book}"
+        compare_stream(rig, name, stream, 15)
+        if book == 0:
+            _fast_pair(
+                rig,
+                name,
+                alt=inter_sequence
+                + entry
+                + stream[len(inter_sequence + entry) :],
+            )
+
+
+def _fast_pair(rig, name, alt):
+    (rig.root / "fast-pair.vc1").write_bytes(alt)
+    rig.ff(
+        "-r",
+        "25",
+        "-f",
+        "vc1",
+        "-i",
+        "fast-pair.vc1",
+        "-c",
+        "copy",
+        "-packet_size",
+        "512",
+        "fast-pair.wmv",
+    )
+    assert rig.example("rgb", "fast-pair.wmv") == rig.example(
+        "rgb", name + ".wmv"
+    )
+    rig.example("seek", "fast-pair.wmv")

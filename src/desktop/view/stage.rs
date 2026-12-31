@@ -25,7 +25,7 @@ pub(super) fn stage(
         view.draw(surface, c, theme)?;
         if p.cc {
             // Controls over the picture push the captions up.
-            captions::draw(p, c, f, w, h, lift);
+            captions::draw(p, c, f, (w, h, lift));
         }
     } else {
         empty(c, f, p, ((w, h), theme));

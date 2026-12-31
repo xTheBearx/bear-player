@@ -38,6 +38,20 @@ fn live_segments() {
     assert!(m.is_hls_live());
     let mut p = Playback::new(m).unwrap();
     let start = Instant::now();
+
+    compare_segments(&mut p, &mut expected, start);
+    while !p.end {
+        p.poll(1.999).unwrap();
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(Duration::from_millis(2))
+    }
+    assert_eq!(p.dropped, 0);
+    assert!((p.duration() - 2.).abs() < 0.001);
+    drop(p);
+    settle()
+}
+
+fn compare_segments(p: &mut Playback, expected: &mut Media, start: Instant) {
     for i in 0..50 {
         let time = i as f64 / 25.;
         while !p.poll(time).unwrap() {
@@ -54,16 +68,8 @@ fn live_segments() {
             assert_eq!(p.shown, Some(i))
         }
     }
-    while !p.end {
-        p.poll(1.999).unwrap();
-        assert!(start.elapsed().as_secs() < 20);
-        std::thread::sleep(Duration::from_millis(2))
-    }
-    assert_eq!(p.dropped, 0);
-    assert!((p.duration() - 2.).abs() < 0.001);
-    drop(p);
-    settle()
 }
+
 #[test]
 #[ignore = "local network server"]
 fn cancel_hls() {
@@ -118,18 +124,23 @@ fn video_rtp() {
         assert_eq!(p.shown, Some(i));
         assert!(p.frames[0] == *frame, "RTP picture {i}");
         if dual {
-            assert_eq!(p.rate, 8000);
-            for j in 0..320 {
-                let value = (i + usize::from(j >= 160) + usize::from(offset < 0)) as f32 / 8.;
-                assert_eq!(
-                    p.sample(i * 320 + j),
-                    Some([value; 2]),
-                    "audio at frame {i}, sample {j}"
-                )
-            }
+            compare_rtp_audio(&p, i, offset);
         }
     }
     assert_eq!(p.dropped, 0);
+}
+
+fn compare_rtp_audio(p: &Playback, i: usize, offset: i32) {
+    assert_eq!(p.rate, 8000);
+    for j in 0..320 {
+        let at = i + usize::from(j >= 160) + usize::from(offset < 0);
+        let value = at as f32 / 8.;
+        assert_eq!(
+            p.sample(i * 320 + j),
+            Some([value; 2]),
+            "audio at frame {i}, sample {j}"
+        )
+    }
 }
 
 /// The clock goes back a little when the sound at a new time is not there
@@ -179,53 +190,60 @@ pub fn exercise(p: &mut Player) {
     p.wait_ready();
     p.seek(5.);
     retry_decoder(p);
-    let run = |p: &mut Player, until: f64| {
-        let start = Instant::now();
-        while p.playing && p.pos < until {
-            p.go_on(0.02);
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "{} {}",
-                p.pos,
-                p.msg
-            );
-            std::thread::sleep(Duration::from_millis(1))
-        }
-    };
-    let fail = |p: &mut Player| {
-        let m = p.media.as_mut().unwrap();
-        m.seek(p.pos);
-        m.end = false;
-        (m.shown, m.failure) = (None, Some("Broken".into()));
-        m.queue.clear();
-        m.samples.clear();
-        p.go_on(0.)
-    };
-    run(p, 5.5);
-    fail(p);
+    run_until(p, 5.5);
+    fail_decoder(p);
     assert!(p.playing && p.msg.contains("damaged part"), "{}", p.msg);
     assert!((6.5..6.7).contains(&p.pos), "{}", p.pos);
-    run(p, 8.);
+    run_until(p, 8.);
     assert!(p.playing && p.pos >= 8.);
+
+    exhaust_retries(p);
+    p.list.clear();
+    p.start(0, false)
+}
+
+fn run_until(p: &mut Player, until: f64) {
+    let start = Instant::now();
+    while p.playing && p.pos < until {
+        p.go_on(0.02);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{} {}",
+            p.pos,
+            p.msg
+        );
+        std::thread::sleep(Duration::from_millis(1))
+    }
+}
+
+fn fail_decoder(p: &mut Player) {
+    let m = p.media.as_mut().unwrap();
+    m.seek(p.pos);
+    m.end = false;
+    (m.shown, m.failure) = (None, Some("Broken".into()));
+    m.queue.clear();
+    m.samples.clear();
+    p.go_on(0.)
+}
+
+fn exhaust_retries(p: &mut Player) {
     // Nothing but failures from here on. The steps get longer, then it ends.
     let mut tries = 0;
     while p.playing {
         tries += 1;
         assert!(tries < 10);
         p.wait_ready();
-        fail(p)
+        fail_decoder(p)
     }
     assert_eq!(
         (tries, p.msg.as_str(), p.media.is_some()),
         (6, "Decoder · Broken", false)
     );
-    p.list.clear();
-    p.start(0, false)
 }
 
 /// Plays a file in real time while the program stumbles again and again, as
 /// it does on a busy machine. Later the file comes late as well, as from a
-/// disk that wakes up or over a network. The time has to go on whatever happens.
+/// disk that wakes up or over a network. The clock must keep running.
 #[test]
 #[ignore = "a file named by BEAR_PLAY, from tests/stumble.py"]
 fn keeps_playing() {
@@ -237,30 +255,22 @@ fn keeps_playing() {
     let end = p.media.as_ref().unwrap().duration();
     p.repeat = true;
     let start = Instant::now();
-    let (mut last, mut moved, mut seed) = (Instant::now(), Instant::now(), 7u32);
+
+    let (rounds, worst) = run_stalls(&mut p, start, end);
+    println!(
+        "{rounds} rounds of {end:.2} s, longest pause {worst:?} {}",
+        p.msg
+    )
+}
+
+fn run_stalls(p: &mut Player, start: Instant, end: f64) -> (u32, Duration) {
+    let (mut last, mut moved) = (Instant::now(), Instant::now());
+    let mut seed = 7u32;
     let (mut pos, mut worst) = (0., Duration::ZERO);
     let mut rounds = 0;
     let mut generation = None;
     while start.elapsed() < Duration::from_secs(14) {
-        if generation != Some(p.ui.generation)
-            && let Some(m) = &mut p.media
-        {
-            generation = Some(p.ui.generation);
-            let (tx, late) = std::sync::mpsc::sync_channel(1);
-            let rx = std::mem::replace(&mut m.rx, late);
-            std::thread::spawn(move || {
-                let mut seed = 1u32;
-                for chunk in rx {
-                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                    if start.elapsed() > Duration::from_secs(5) && seed >> 24 < 24 {
-                        std::thread::sleep(Duration::from_millis(400))
-                    }
-                    if tx.send(chunk).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
+        delay_stream(p, &mut generation, start);
         let now = Instant::now();
         p.go_on((now - last).as_secs_f64().min(0.1));
         assert!(p.playing, "stopped at {pos}: {}", p.msg);
@@ -276,18 +286,42 @@ fn keeps_playing() {
             "stands still at {pos} of {end}, shows {:?}",
             p.media.as_ref().and_then(|m| m.shown)
         );
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let wait = match seed >> 24 {
-            0..12 => 90 + (seed >> 8 & 255) as u64,
-            12..40 => 40,
-            _ => 4,
-        };
-        std::thread::sleep(Duration::from_millis(wait))
+
+        delay_player(&mut seed);
     }
-    println!(
-        "{rounds} rounds of {end:.2} s, longest pause {worst:?} {}",
-        p.msg
-    )
+    (rounds, worst)
+}
+
+fn delay_stream(p: &mut Player, generation: &mut Option<u64>, start: Instant) {
+    if *generation != Some(p.ui.generation)
+        && let Some(m) = &mut p.media
+    {
+        *generation = Some(p.ui.generation);
+        let (tx, late) = std::sync::mpsc::sync_channel(1);
+        let rx = std::mem::replace(&mut m.rx, late);
+        std::thread::spawn(move || {
+            let mut seed = 1u32;
+            for chunk in rx {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                if start.elapsed() > Duration::from_secs(5) && seed >> 24 < 24 {
+                    std::thread::sleep(Duration::from_millis(400))
+                }
+                if tx.send(chunk).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+fn delay_player(seed: &mut u32) {
+    *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+    let wait = match *seed >> 24 {
+        0..12 => 90 + (*seed >> 8 & 255) as u64,
+        12..40 => 40,
+        _ => 4,
+    };
+    std::thread::sleep(Duration::from_millis(wait))
 }
 
 fn retry_decoder(p: &mut Player) {

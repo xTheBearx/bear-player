@@ -4,7 +4,9 @@ import array
 import base64
 import math
 from pathlib import Path
+
 from hybrid import checksum
+
 from .reference import STEREO
 
 
@@ -106,78 +108,106 @@ def channels(rig):
     )
 
 
-def coupling(rig):
+def _check_spectral_energy(a, ref):
+    # The independently seeded noise differs. Compare energy in
+    # the full signal and after two first differences.
+    for order in range(3):
+        ratio = sum(x * x for x in a) / sum(x * x for x in ref)
+        assert 0.8 < ratio < 1.2, (order, ratio)
+        a = [x - y for x, y in zip(a, a[1:])]
+        ref = [x - y for x, y in zip(ref, ref[1:])]
+
+
+def _spectral(rig):
     # Single mono E-AC-3 interval built from a 6600 Hz tone. SPX copies
     # bins starting at 61 into 133..229 and crosses one source wrap.
     spectral = base64.decodebytes(
-        (Path(__file__).parents[1]
-            / "fixtures" / "spectral.eac3.b64").read_bytes()
+        (
+            Path(__file__).parents[1] / "fixtures" / "spectral.eac3.b64"
+        ).read_bytes()
     )
-    for noisy in (False,True):
-        name=f"spectral-{noisy}.eac3"
-        data=bytearray(spectral)
+    for noisy in (False, True):
+        name = f"spectral-{noisy}.eac3"
+        data = bytearray(spectral)
         if noisy:
             # Change the five-bit blend field from 31 to zero.
-            assert data[13]>>3==31
-            data[13]&=7
-            data=checksum(data)
-        (rig.root/name).write_bytes(data*8)
-        output=rig.example("pcm",name)
-        assert output==rig.example("pcm",name)
-        a=array.array("f",output)[::2]
-        ref=array.array("f",rig.ff("-i",name,"-f","f32le","-"))
-        assert len(a)==len(ref)==12288
+            assert data[13] >> 3 == 31
+            data[13] &= 7
+            data = checksum(data)
+        (rig.root / name).write_bytes(data * 8)
+        output = rig.example("pcm", name)
+        assert output == rig.example("pcm", name)
+        a = array.array("f", output)[::2]
+        ref = array.array("f", rig.ff("-i", name, "-f", "f32le", "-"))
+        assert len(a) == len(ref) == 12288
         if noisy:
-            # The independently seeded noise differs. Compare energy in
-            # the full signal and after two first differences.
-            for order in range(3):
-                ratio=sum(x*x for x in a)/sum(x*x for x in ref)
-                assert 0.8<ratio<1.2,(order,ratio)
-                a=[x-y for x,y in zip(a,a[1:])]
-                ref=[x-y for x,y in zip(ref,ref[1:])]
+            _check_spectral_energy(a, ref)
         else:
-            assert math.sqrt(sum((x-y)**2 for x,y in zip(a,ref))/len(a))<0.0001
-        rig.example("seek",name)
+            assert (
+                math.sqrt(sum((x - y) ** 2 for x, y in zip(a, ref)) / len(a))
+                < 0.0001
+            )
+        rig.example("seek", name)
     print("E-AC-3 spectral extension, attenuation, noise energy and seeking OK")
+
+
+def _coupled_frame(bits, gain):
+    # Table E.2.8, sub-bands 12 through 18. Custom band edges
+    # at bins 133, 145, 181 and 217 match the conventional frame.
+    header = "1" + "1010" + "1100" + "1" + "011011" + "0"
+    params = "00100" * 3 + f"{gain:05b}" * 3 + "0" * 19
+    encoded = bits[:110] + header + params + bits[173:-18]
+    encoded = encoded[:21] + f"{385:011b}" + encoded[32:]
+    packet = checksum(
+        bytearray(int(encoded.ljust(772 * 8, "0"), 2).to_bytes(772, "big"))
+    )
+    return packet
+
+
+def _coupled_samples(samples, reference, gain, ratio):
+    assert len(samples) == len(reference) == 24576
+    for channel in (0, 1):
+        actual = samples[channel::2]
+        expected = reference[channel::2]
+        if channel == 0 or gain == 4:
+            assert (
+                math.sqrt(
+                    sum((a - b) ** 2 for a, b in zip(actual, expected))
+                    / len(actual)
+                )
+                < 0.0001
+            )
+        measured = math.sqrt(
+            sum(a * a for a in actual) / sum(a * a for a in expected)
+        )
+        assert abs(measured - (ratio if channel else 1)) < 0.02
+
+
+def coupling(rig):
+    _spectral(rig)
     # Recode the coupling parameters of one 15.1 kHz stereo frame
     # without changing the exponents, allocation or quantized audio.
-    core=base64.decodebytes(
-        (Path(__file__).parents[1]/"fixtures"/"coupling.eac3.b64").read_bytes()
+    core = base64.decodebytes(
+        (
+            Path(__file__).parents[1] / "fixtures" / "coupling.eac3.b64"
+        ).read_bytes()
     )
-    (rig.root/"conventional.eac3").write_bytes(core*8)
-    reference=array.array("f",rig.ff("-i","conventional.eac3","-f","f32le","-"))
-    bits="".join(f"{x:08b}" for x in core)
+    (rig.root / "conventional.eac3").write_bytes(core * 8)
+    reference = array.array(
+        "f", rig.ff("-i", "conventional.eac3", "-f", "f32le", "-")
+    )
+    bits = "".join(f"{x:08b}" for x in core)
     # Coordinate reuse and reserved fields in blocks 1 through 5.
-    for offset in (5567,5031,4495,3959,2595):
-        assert bits[offset:offset+2]=="00"
-        bits=bits[:offset]+"00000"+bits[offset+2:]
-    for gain,ratio in [(4,1),(8,0.5),(31,0)]:
-        # Table E.2.8, sub-bands 12 through 18. Custom band edges
-        # at bins 133, 145, 181 and 217 match the conventional frame.
-        header="1"+"1010"+"1100"+"1"+"011011"+"0"
-        params="00100"*3+f"{gain:05b}"*3+"0"*19
-        encoded=bits[:110]+header+params+bits[173:-18]
-        encoded=encoded[:21]+f"{385:011b}"+encoded[32:]
-        packet = checksum(
-            bytearray(int(encoded.ljust(772 * 8, "0"), 2).to_bytes(772, "big"))
-        )
-        name=f"ecpl-{gain}.eac3"
-        (rig.root/name).write_bytes(packet*8)
-        samples=array.array("f",rig.example("pcm",name))
-        assert len(samples)==len(reference)==24576
-        for channel in (0,1):
-            actual=samples[channel::2]
-            expected=reference[channel::2]
-            if channel==0 or gain==4:
-                assert math.sqrt(
-                    sum((a-b)**2 for a,b in zip(actual,expected))
-                    /len(actual)
-                )<0.0001
-            measured=math.sqrt(
-                sum(a*a for a in actual)/sum(a*a for a in expected)
-            )
-            assert abs(measured-(ratio if channel else 1))<0.02
-        rig.example("seek",name)
+    for offset in (5567, 5031, 4495, 3959, 2595):
+        assert bits[offset : offset + 2] == "00"
+        bits = bits[:offset] + "00000" + bits[offset + 2 :]
+    for gain, ratio in [(4, 1), (8, 0.5), (31, 0)]:
+        packet = _coupled_frame(bits, gain)
+        name = f"ecpl-{gain}.eac3"
+        (rig.root / name).write_bytes(packet * 8)
+        samples = array.array("f", rig.example("pcm", name))
+        _coupled_samples(samples, reference, gain, ratio)
+        rig.example("seek", name)
     print("Enhanced coupling, gain ratios and coordinate reuse OK")
 
 

@@ -4,6 +4,8 @@ import array
 import math
 from pathlib import Path
 
+from .wma_wave import mux_wma
+
 
 def band(rig):
     # WMA1 uses single-bin band boundaries. Check the first boundary
@@ -59,49 +61,92 @@ def band(rig):
     print("WMA1 variable VLC blocks and direct IMDCT comparison OK")
 
 
+def _transition_frames(sizes, stride):
+    frames = bytearray()
+    indices = ["01" if n == 1024 else "10" for n in sizes]
+    split_frames = []
+    for i in range(132):
+        packet = indices[-1] + indices[0] if i == 0 else ""
+        for j in range(3):
+            packet += indices[(j + 1) % 3] + "10111011"
+            packet += ("1010101010" + "0" * 23) if j == 0 and i == 0 else "0"
+            packet += "000" * 6 + "011110"
+        split_frames.append((indices[-1] + indices[0] if i else "") + packet)
+        frames += int(packet.ljust(8 * stride, "0"), 2).to_bytes(stride, "big")
+    return frames, split_frames
+
+
+def _period(sizes):
+    period = [0.0] * 2048
+    for j, n in enumerate(sizes):
+        edge = (5 if sizes[0] == 1024 else 2) * n / sizes[0]
+        center = 1024 + sum(sizes[:j]) + n // 2
+        for t in range(-n, n):
+            width = min(n, sizes[j - 1 if t < 0 else (j + 1) % 3])
+            ramp = max(
+                0.0, min(1.0, (n + width - abs(2 * t + 1)) / (2 * width))
+            )
+            phase = math.pi * (1.5 + (t + 0.5) / n)
+            value = sum(
+                (10 ** (-1 / 16) if k < edge else 1)
+                * math.cos(phase * (k + 3.5))
+                for k in range(6)
+            )
+            period[(center + t) % 2048] += (
+                value
+                * math.sin(math.pi * ramp / 2)
+                * 1000
+                * math.sqrt(2 / n)
+                / 32768
+            )
+    return period
+
+
+def _check_seams(rig, stem, pcm, frames):
+    wave, split_frames = frames
+    start = wave.index(b"data") + 8
+    stride = int.from_bytes(wave[32:34], "little")
+    # Split inside each of the three size indices, the gain, the
+    # first exponent and the coefficient payload. Checkpoint 128
+    # must still use the envelope from the very first packet.
+    wave[40] = 7
+    for prefix in (1, 3, 5, 13, 18, 52):
+        carry = 8 * stride - 22 - prefix
+        output = bytearray()
+        tail = "0" * carry
+        for i, frame in enumerate(split_frames + ["0" * prefix]):
+            packet = f"{i % 16:04b}0001{carry:014b}" + tail + frame[:prefix]
+            output += int(packet, 2).to_bytes(stride, "big")
+            tail = frame[prefix:].ljust(carry, "0")
+        wave[start:] = output + bytes(len(output) % 2)
+        wave[start - 4 : start] = len(output).to_bytes(4, "little")
+        wave[4:8] = (len(wave) - 8).to_bytes(4, "little")
+        name = f"{stem}-split-{prefix}"
+        mux_wma(rig, name, wave)
+        assert (
+            pcm.tobytes()
+            == rig.example("pcm", name + ".wav")
+            == rig.example("pcm", name + ".wma")
+        )
+        rig.example("seek", name + ".wav", name + ".wma")
+
+
 def transitions(rig):
     # Change size twice within a packet, reusing the first envelope across
     # both transitions. The first band covers 5/1024 or 2/512 of the grid.
-    for sizes in ((1024,512,512),(512,1024,512)):
-        stem=f"v1-transition-{sizes[0]}"
-        wave=bytearray((rig.root/"lsp-1-44100-base.wav").read_bytes())
-        start=wave.index(b"data")+8
-        stride=int.from_bytes(wave[32:34],"little")
-        wave[40]=5
-        frames=bytearray()
-        indices=["01" if n==1024 else "10" for n in sizes]
-        split_frames=[]
-        for i in range(132):
-            packet=indices[-1]+indices[0] if i==0 else ""
-            for j in range(3):
-                packet+=indices[(j+1)%3]+"10111011"
-                packet+=("1010101010"+"0"*23) if j==0 and i==0 else "0"
-                packet+="000"*6+"011110"
-            split_frames.append((indices[-1]+indices[0] if i else "")+packet)
-            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-        wave[start:]=frames
-        wave[start-4:start]=len(frames).to_bytes(4,"little")
-        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
-        (rig.root/(stem+".wav")).write_bytes(wave)
-        rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
-        period=[0.]*2048
-        for j,n in enumerate(sizes):
-            edge=(5 if sizes[0]==1024 else 2)*n/sizes[0]
-            center=1024+sum(sizes[:j])+n//2
-            for t in range(-n,n):
-                width=min(n,sizes[j-1 if t<0 else (j+1)%3])
-                ramp=max(0.,min(1.,(n+width-abs(2*t+1))/(2*width)))
-                phase=math.pi*(1.5+(t+0.5)/n)
-                value=sum((10**(-1/16) if k<edge else 1)*math.cos(phase*(k+3.5))
-                          for k in range(6))
-                period[(center + t) % 2048] += (
-                    value
-                    * math.sin(math.pi * ramp / 2)
-                    * 1000
-                    * math.sqrt(2 / n)
-                    / 32768
-                )
-        pcm=array.array("f",rig.example("pcm",stem+".wav"))
+    for sizes in ((1024, 512, 512), (512, 1024, 512)):
+        stem = f"v1-transition-{sizes[0]}"
+        wave = bytearray((rig.root / "lsp-1-44100-base.wav").read_bytes())
+        start = wave.index(b"data") + 8
+        stride = int.from_bytes(wave[32:34], "little")
+        wave[40] = 5
+        frames, split_frames = _transition_frames(sizes, stride)
+        wave[start:] = frames
+        wave[start - 4 : start] = len(frames).to_bytes(4, "little")
+        wave[4:8] = (len(wave) - 8).to_bytes(4, "little")
+        mux_wma(rig, stem, wave)
+        period = _period(sizes)
+        pcm = array.array("f", rig.example("pcm", stem + ".wav"))
         assert len(pcm) == 131 * 2048 * 2 and pcm.tobytes() == rig.example(
             "pcm", stem + ".wma"
         )
@@ -112,32 +157,8 @@ def transitions(rig):
             )
             < 1e-7
         )
-        rig.example("seek",stem+".wav",stem+".wma")
-        # Split inside each of the three size indices, the gain, the
-        # first exponent and the coefficient payload. Checkpoint 128
-        # must still use the envelope from the very first packet.
-        wave[40]=7
-        for prefix in (1,3,5,13,18,52):
-            carry=8*stride-22-prefix
-            output=bytearray()
-            tail="0"*carry
-            for i,frame in enumerate(split_frames+["0"*prefix]):
-                packet=f"{i%16:04b}0001{carry:014b}"+tail+frame[:prefix]
-                output+=int(packet,2).to_bytes(stride,"big")
-                tail=frame[prefix:].ljust(carry,"0")
-            wave[start:]=output+bytes(len(output)%2)
-            wave[start-4:start]=len(output).to_bytes(4,"little")
-            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
-            name=f"{stem}-split-{prefix}"
-            (rig.root/(name+".wav")).write_bytes(wave)
-            rig.ff("-i",name+".wav","-c","copy",
-                "-packet_size","512",name+".wma")
-            assert (
-                pcm.tobytes()
-                == rig.example("pcm", name + ".wav")
-                == rig.example("pcm", name + ".wma")
-            )
-            rig.example("seek",name+".wav",name+".wma")
+        rig.example("seek", stem + ".wav", stem + ".wma")
+        _check_seams(rig, stem, pcm, (wave, split_frames))
     print("WMA1 mixed windows across split packets and checkpoint seeks OK")
 
 

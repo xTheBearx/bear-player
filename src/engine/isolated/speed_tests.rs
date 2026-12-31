@@ -17,21 +17,27 @@ fn pictures_per_second() {
             };
             m.keep_planes(card);
             m.seek(0.);
-            let start = Instant::now();
-            let mut n = 0;
-            while start.elapsed() < Duration::from_secs(5) {
-                let time = m.timeline.start(n, m.fps) + 1e-4;
-                if time >= m.duration() {
-                    break;
-                }
-                if m.poll(time).unwrap() {
-                    n += 1
-                } else {
-                    std::thread::sleep(Duration::from_micros(200))
-                }
-            }
-            let speed = n as f64 / start.elapsed().as_secs_f64();
+
+            let speed = measure(&mut m);
             println!("{card:?} worker {worker}: {speed:.0} pictures/s");
         }
     }
+}
+
+fn measure(m: &mut Playback) -> f64 {
+    let start = Instant::now();
+    let mut n = 0;
+    while start.elapsed() < Duration::from_secs(5) {
+        let time = m.timeline.start(n, m.fps) + 1e-4;
+        if time >= m.duration() {
+            break;
+        }
+        if m.poll(time).unwrap() {
+            n += 1
+        } else {
+            std::thread::sleep(Duration::from_micros(200))
+        }
+    }
+
+    n as f64 / start.elapsed().as_secs_f64()
 }

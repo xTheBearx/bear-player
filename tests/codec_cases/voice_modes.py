@@ -5,6 +5,8 @@ import math
 import random
 from struct import pack
 
+from .wma_wave import mux_wma, wave_bytes
+
 
 def interpolation(rig):
     _interpolated_voice(rig)
@@ -36,16 +38,7 @@ def _interpolated_voice(rig):
                 for k in (i*6+j*2,i*6+j*2+1):
                     bits+=f"{k*37%256:08b}{k*11%41:06b}"
             data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-        body = (
-            b"WAVEfmt "
-            + pack("<I", len(fmt))
-            + fmt
-            + b"data"
-            + pack("<I", len(data))
-            + data
-        )
-        (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
-        rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        mux_wma(rig, stem, wave_bytes(fmt, data), "1024")
         raw=rig.example("pcm",stem+".wav")
         assert raw==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
@@ -88,16 +81,7 @@ def _fixed_voice(rig):
                 for k in (i*6+j*2,i*6+j*2+1):
                     bits+=f"{k*37%256:08b}{k*11%64:06b}"
             data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-        body = (
-            b"WAVEfmt "
-            + pack("<I", len(fmt))
-            + fmt
-            + b"data"
-            + pack("<I", len(data))
-            + data
-        )
-        (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
-        rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        mux_wma(rig, stem, wave_bytes(fmt, data), "1024")
         raw=rig.example("pcm",stem+".wav")
         assert raw==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
@@ -147,15 +131,7 @@ def enhancement(rig):
                             f"{rng.randrange(12,40):06b}"
                         )
                 data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-            body = (
-                b"WAVEfmt "
-                + pack("<I", len(fmt))
-                + fmt
-                + b"data"
-                + pack("<I", len(data))
-                + data
-            )
-            wave=bytearray(b"RIFF"+pack("<I",len(body))+body)
+            wave = bytearray(wave_bytes(fmt, data))
             (rig.root/(stem+".wav")).write_bytes(wave)
             raw=rig.example("pcm",stem+".wav")
             rig.ff("-i",stem+".wav","-c","copy",
@@ -202,10 +178,7 @@ def switches(rig):
     for i in range(75):
         bits=f"{i%16:04b}0000010"+"0"*9+"10"+noise+2*speech+"010"+3*speech
         data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-    body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
-    (rig.root/"mixed-voice.wav").write_bytes(b"RIFF"+pack("<I",len(body))+body)
-    rig.ff("-i","mixed-voice.wav","-c","copy",
-        "-packet_size","1024","mixed-voice.wma")
+    mux_wma(rig, "mixed-voice", wave_bytes(fmt, data), "1024")
     raw=rig.example("pcm","mixed-voice.wav")
     assert raw==rig.example("pcm","mixed-voice.wma")
     rig.example("seek","mixed-voice.wav","mixed-voice.wma")
@@ -217,94 +190,125 @@ def switches(rig):
     assert error<0.00001
 
 
-def comfort(rig):
+def _comfort_packet(group, settings):
+    idx, gain, flags, keep = settings
+    private = bytearray(46)
+    private[18:22] = pack("<I", flags)
+    mapping = [j // 3 for j in range(17)]
+    mapping[0], mapping[3 * group] = group, 0
+    groups = "".join(f"{v:03b}" for v in mapping)
+    private[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
+    rate = 16000 if flags & 4096 else 8000
+    fmt = pack("<HHIIHHH", 10, 1, rate, rate // 8, 60, 16, 46) + private
+    header = "10" if keep == 480 else f"11{keep:012b}"
+    width = 34 if flags & 4096 else 24
+    noise_code = "11" * group + "00"
+    payload = header + 3 * f"{idx:0{width}b}{noise_code}{gain:08b}"
+    data = b"".join(
+        int(
+            (f"{i % 16:04b}0000001" + "0" * 9 + payload).ljust(480, "0"), 2
+        ).to_bytes(60, "big")
+        for i in range(135)
+    )
+    return wave_bytes(fmt, data)
 
+
+def _check_presets(rig, stem, flags):
+    # The same noise excitation should be independent of speech
+    # strength and tilt, including with the high-pass stage active.
+    wave = bytearray((rig.root / (stem + ".wav")).read_bytes())
+    for hp in (0, 9 << 7):
+        for preset in (1, 109):
+            wave[56:60] = pack("<I", (flags & 4096) | hp | preset)
+            (rig.root / "noise-preset.wav").write_bytes(wave)
+            pair = (
+                rig.example("pcm", "noise-preset.wav"),
+                rig.ff("-i", "noise-preset.wav", "-f", "f32le", "-"),
+            )
+            if preset == 1:
+                baseline = pair
+            else:
+                assert pair == baseline
+        if hp == 0:
+            plain = baseline
+        else:
+            assert all(a != b for a, b in zip(plain, baseline))
+
+
+def spectrum(x):
+    energy = sum(a * a for a in x)
+    return math.sqrt(energy / len(x)), [
+        sum(a * b for a, b in zip(x, x[k:])) / energy
+        for k in (1, 2, 3, 5, 10, 20, 46, 56, 78, 119)
+    ]
+
+
+def variation(signal, rms):
+    levels = [
+        math.sqrt(sum(a * a for a in signal[i : i + 160]) / 160) / rms
+        for i in range(0, len(signal), 160)
+    ]
+    mean = sum(levels) / len(levels)
+    return math.sqrt(sum((v - mean) ** 2 for v in levels) / len(levels))
+
+
+def _compare_noise(stem, actual, ref, keep):
+    delta = sum((a - b) ** 2 for a, b in zip(actual[::2], ref, strict=True))
+    relative = math.sqrt(delta / sum(x * x for x in ref))
+    print(stem, "noise waveform relative error", relative)
+    assert relative < 0.0001
+    level, corr = spectrum(actual[::2])
+    expected, shape = spectrum(ref)
+    error = max(abs(a - b) for a, b in zip(corr, shape))
+    print(stem, "level ratio", level / expected, "correlation error", error)
+    assert abs(level / expected - 1) < 0.05 and error < 0.065
+    if keep == 480:
+        # A fresh position is selected every 160 samples. Compare
+        # frame-to-frame variation independently of overall level.
+        difference = abs(
+            variation(actual[::2], level) - variation(ref, expected)
+        )
+        print(stem, "frame RMS variation error", difference)
+        assert difference < 0.035
+
+
+def _compare_comfort(rig, stem, flags, keep):
+    rig.ff(
+        "-i", stem + ".wav", "-c", "copy", "-packet_size", "1024", stem + ".wma"
+    )
+    raw = rig.example("pcm", stem + ".wav")
+    assert raw == rig.example("pcm", stem + ".wma")
+    rig.example("seek", stem + ".wav", stem + ".wma")
+    actual = array.array("f", raw)
+    ref = array.array("f", rig.ff("-i", stem + ".wav", "-f", "f32le", "-"))
+    assert len(actual) == 270 * keep and len(ref) == 135 * keep
+    assert actual[::2] == actual[1::2]
+    if flags & 1:
+        _check_presets(rig, stem, flags)
+    _compare_noise(stem, actual, ref, keep)
+
+
+def comfort(rig):
     # WMA Voice comfort noise. Compare the actual excitation sequence
     # with and without enhancement, plus energy and autocorrelation.
-    for vi,(idx,gain,flags,keep) in enumerate([
-            (0,0,0,480),(0x555555,64,0,480),(0xabcdef,100,16384,480),
-            (0x201030,180,0,480),(0x040305,230,0,480),(101,101,0,479),
-            (0,64,4096,480),(0x355555555,114,4096,480),
-            (0x123456789,134,20480,480),(0xabcdef12,73,4096,321),
-            (0x3b4567890,100,4096,480),
-            (0x555555,64,109,480),(0x355555555,114,4096|109,480)]):
-        stem="comfort"+str(vi)
-        private=bytearray(46)
-        private[18:22]=pack("<I",flags)
-        group=vi%6
-        mapping=[j//3 for j in range(17)]
-        mapping[0],mapping[3*group]=group,0
-        groups="".join(f"{v:03b}" for v in mapping)
-        private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
-        rate=16000 if flags&4096 else 8000
-        fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
-        header="10" if keep==480 else f"11{keep:012b}"
-        width=34 if flags&4096 else 24
-        noise_code="11"*group+"00"
-        payload=header+3*f"{idx:0{width}b}{noise_code}{gain:08b}"
-        data=b"".join(int((f"{i%16:04b}0000001"+"0"*9+payload).ljust(480,"0"),2)
-                      .to_bytes(60,"big") for i in range(135))
-        body = (
-            b"WAVEfmt "
-            + pack("<I", len(fmt))
-            + fmt
-            + b"data"
-            + pack("<I", len(data))
-            + data
-        )
-        (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
-        rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
-        raw=rig.example("pcm",stem+".wav")
-        assert raw==rig.example("pcm",stem+".wma")
-        rig.example("seek",stem+".wav",stem+".wma")
-        actual=array.array("f",raw)
-        ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
-        assert len(actual)==270*keep and len(ref)==135*keep
-        assert actual[::2]==actual[1::2]
-        if flags&1:
-            # The same noise excitation should be independent of speech
-            # strength and tilt, including with the high-pass stage active.
-            wave=bytearray((rig.root/(stem+".wav")).read_bytes())
-            for hp in (0,9<<7):
-                for preset in (1,109):
-                    wave[56:60]=pack("<I",(flags&4096)|hp|preset)
-                    (rig.root/"noise-preset.wav").write_bytes(wave)
-                    pair=(rig.example("pcm","noise-preset.wav"),
-                          rig.ff("-i","noise-preset.wav","-f","f32le","-"))
-                    if preset==1:
-                        baseline=pair
-                    else:
-                        assert pair==baseline
-                if hp==0:
-                    plain=baseline
-                else:
-                    assert all(a!=b for a,b in zip(plain,baseline))
-        delta=sum((a-b)**2 for a,b in zip(actual[::2],ref,strict=True))
-        relative=math.sqrt(delta/sum(x*x for x in ref))
-        print(stem,"noise waveform relative error",relative)
-        assert relative<0.0001
-        def spectrum(x):
-            energy=sum(a*a for a in x)
-            return math.sqrt(energy / len(x)), [
-                sum(a * b for a, b in zip(x, x[k:])) / energy
-                for k in (1, 2, 3, 5, 10, 20, 46, 56, 78, 119)
-            ]
-
-        level,corr=spectrum(actual[::2])
-        expected,shape=spectrum(ref)
-        error=max(abs(a-b) for a,b in zip(corr,shape))
-        print(stem,"level ratio",level/expected,"correlation error",error)
-        assert abs(level/expected-1)<0.05 and error<0.065
-        if keep==480:
-            # A fresh position is selected every 160 samples. Compare
-            # frame-to-frame variation independently of overall level.
-            def variation(signal,rms):
-                levels=[math.sqrt(sum(a*a for a in signal[i:i+160])/160)/rms
-                        for i in range(0,len(signal),160)]
-                mean=sum(levels)/len(levels)
-                return math.sqrt(sum((v-mean)**2 for v in levels)/len(levels))
-            difference=abs(variation(actual[::2],level)-variation(ref,expected))
-            print(stem,"frame RMS variation error",difference)
-            assert difference<0.035
-
+    cases = [
+        (0, 0, 0, 480),
+        (0x555555, 64, 0, 480),
+        (0xABCDEF, 100, 16384, 480),
+        (0x201030, 180, 0, 480),
+        (0x040305, 230, 0, 480),
+        (101, 101, 0, 479),
+        (0, 64, 4096, 480),
+        (0x355555555, 114, 4096, 480),
+        (0x123456789, 134, 20480, 480),
+        (0xABCDEF12, 73, 4096, 321),
+        (0x3B4567890, 100, 4096, 480),
+        (0x555555, 64, 109, 480),
+        (0x355555555, 114, 4096 | 109, 480),
+    ]
+    for i, settings in enumerate(cases):
+        stem = f"comfort{i}"
+        data = _comfort_packet(i % 6, settings)
+        (rig.root / (stem + ".wav")).write_bytes(data)
+        _compare_comfort(rig, stem, settings[2], settings[3])
     rig.check_modes("comfort0.wma", "voice-noise")
