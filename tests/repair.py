@@ -48,7 +48,9 @@ CASES = {
         "-ac",
         "6",
     ],
-    "avc-fields.mp4": [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1", *AAC],
+    "avc-fields.mp4": [
+        *X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1", *AAC,
+    ],
     "avc-pcm.mov": [*X264, "-bf", "0", "-c:a", "pcm_s16le"],
     "avc-pcm24.mov": [*X264, "-c:a", "pcm_s24be", "-ac", "2"],
     "avc-alac.mov": [*X264, "-c:a", "alac"],
@@ -69,8 +71,13 @@ CASES = {
         "-c:a",
         "pcm_s16le",
     ],
-    "prores-pcm.mov": ["-c:v", "prores_ks", "-profile:v", "1", "-c:a", "pcm_s16le"],
-    "jpeg-pcm.mov": ["-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"],
+    "prores-pcm.mov": [
+        "-c:v", "prores_ks", "-profile:v", "1", "-c:a", "pcm_s16le",
+    ],
+    "jpeg-pcm.mov": [
+        "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+        "-c:a", "pcm_s16le",
+    ],
     "aac.m4a": ["-vn", *AAC],
     "alac.m4a": ["-vn", "-c:a", "alac"],
 }
@@ -83,43 +90,73 @@ SEARCH = {
         "1920x1080",
         "30000/1001",
         48000,
-        ["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", *BARE, *AAC],
+        [
+            "-c:v", "libx264", "-preset", "medium",
+            "-pix_fmt", "yuv420p", *BARE, *AAC,
+        ],
     ),
     "avc-720p60-44k": ("1280x720", 60, 44100, [*X264, *BARE, *AAC]),
     "avc-2160p24": (
         "3840x2160",
         24,
         48000,
-        ["-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p", *BARE, *AAC],
+        [
+            "-c:v", "libx264", "-preset", "superfast",
+            "-pix_fmt", "yuv420p", *BARE, *AAC,
+        ],
     ),
-    "avc-portrait-main": ("1080x1920", 30, 44100, [*X264, "-profile:v", "main", *BARE, *AAC]),
-    "avc-480p-baseline": ("640x480", 25, 48000, [*X264, "-profile:v", "baseline", *BARE, *AAC]),
-    "avc-480p-cavlc-high": ("640x480", 30, 48000, [*X264, "-x264-params", "cabac=0", *BARE, *AAC]),
-    "avc-720p-nob-bitrate": ("1280x720", 30, 48000, [*X264, "-bf", "0", "-b:v", "3M", *BARE, *AAC]),
+    "avc-portrait-main": (
+        "1080x1920", 30, 44100,
+        [*X264, "-profile:v", "main", *BARE, *AAC],
+    ),
+    "avc-480p-baseline": (
+        "640x480", 25, 48000,
+        [*X264, "-profile:v", "baseline", *BARE, *AAC],
+    ),
+    "avc-480p-cavlc-high": (
+        "640x480", 30, 48000,
+        [*X264, "-x264-params", "cabac=0", *BARE, *AAC],
+    ),
+    "avc-720p-nob-bitrate": (
+        "1280x720", 30, 48000,
+        [*X264, "-bf", "0", "-b:v", "3M", *BARE, *AAC],
+    ),
     "avc-720p-slow": (
         "1280x720",
         25,
         48000,
-        ["-c:v", "libx264", "-preset", "slow", "-pix_fmt", "yuv420p", *BARE, *AAC],
+        [
+            "-c:v", "libx264", "-preset", "slow",
+            "-pix_fmt", "yuv420p", *BARE, *AAC,
+        ],
     ),
     "avc-1080i": (
         "1920x1080",
         25,
         48000,
-        [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1", *BARE, *AAC],
+        [
+            *X264, "-flags", "+ildct+ilme",
+            "-x264-params", "interlaced=1", *BARE, *AAC,
+        ],
     ),
     "avc-576i-slices": (
         "720x576",
         25,
         48000,
-        [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:slices=4", *BARE, *AAC],
+        [
+            *X264, "-flags", "+ildct+ilme",
+            "-x264-params", "interlaced=1:slices=4", *BARE, *AAC,
+        ],
     ),
     "avc-odd-size": ("854x480", 30, 48000, [*X264, *BARE, *AAC]),
     "openh264-720p": (
         "1280x720",
         30,
         48000,
-        ["-c:v", "libopenh264", "-pix_fmt", "yuv420p", "-b:v", "3M", *BARE, *AAC],
+        [
+            "-c:v", "libopenh264", "-pix_fmt", "yuv420p",
+            "-b:v", "3M", *BARE, *AAC,
+        ],
     ),
     "openh264-1080p-cabac": (
         "1920x1080",
@@ -298,8 +335,12 @@ ISLANDS = {
         *AAC,
     ],
     "avc-aac.ts": [*X264, "-g", "30", *AAC],
-    "mpeg2-ac3.ts": ["-c:v", "mpeg2video", "-q:v", "4", "-g", "15", "-c:a", "ac3"],
-    "mpeg2-mp2.mpg": ["-c:v", "mpeg2video", "-q:v", "4", "-g", "15", "-c:a", "mp2"],
+    "mpeg2-ac3.ts": [
+        "-c:v", "mpeg2video", "-q:v", "4", "-g", "15", "-c:a", "ac3",
+    ],
+    "mpeg2-mp2.mpg": [
+        "-c:v", "mpeg2video", "-q:v", "4", "-g", "15", "-c:a", "mp2",
+    ],
     "avc-aac.mkv": [*X264, "-g", "30", *AAC],
     "vp9-opus.webm": [
         "-c:v",
@@ -315,7 +356,10 @@ ISLANDS = {
         "-c:a",
         "libopus",
     ],
-    "jpeg-pcm.avi": ["-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"],
+    "jpeg-pcm.avi": [
+        "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+        "-c:a", "pcm_s16le",
+    ],
     "avc-mp3.avi": [*X264, "-g", "30", "-bf", "0", "-c:a", "libmp3lame"],
     "xvid-mp3.avi": [*XVID, "-c:a", "libmp3lame"],
     "xvid-front.avi": [*XVID, "-c:a", "libmp3lame"],
@@ -350,11 +394,13 @@ def record(path, seed, seconds, options, size="640x360", fps=30, rate=48000):
         "-f",
         "lavfi",
         "-i",
-        f"testsrc2=s={size}:r={fps}:d={seconds},rotate={seed}*0.1,noise=alls=6:all_seed={seed}",
+        f"testsrc2=s={size}:r={fps}:d={seconds},"
+        f"rotate={seed}*0.1,noise=alls=6:all_seed={seed}",
         "-f",
         "lavfi",
         "-i",
-        f"anoisesrc=r={rate}:a=0.2:seed={seed}:d={seconds},aformat=channel_layouts=stereo",
+        f"anoisesrc=r={rate}:a=0.2:seed={seed}:d={seconds},"
+        "aformat=channel_layouts=stereo",
         *options,
         "-threads",
         "2",
@@ -427,7 +473,10 @@ def likeness(whole, out):
         "[0:v]settb=1/25,setpts=N,format=yuv420p[a];"
         "[1:v]settb=1/25,setpts=N,format=yuv420p[b];[a][b]psnr=shortest=1"
     )
-    r = run("ffmpeg", "-nostdin", "-i", whole, "-i", out, "-lavfi", form, "-f", "null", "-")
+    r = run(
+        "ffmpeg", "-nostdin", "-i", whole, "-i", out,
+        "-lavfi", form, "-f", "null", "-",
+    )
     found = re.findall(r"average:([0-9.inf]+)", r.stderr)
     return float(found[-1]) if found else 0
 
@@ -452,7 +501,8 @@ def compare(whole, out, keep, options, seconds, close=False):
             if not same and near < 25 or len(have) < n * 0.9 - 8:
                 equal = sum(a == b for a, b in zip(want, have))
                 faults.append(
-                    f"{keep} v: {len(have)} of {n} pictures, {equal} equal, {near:.0f} dB"
+                    f"{keep} v: {len(have)} of {n} pictures, "
+                    f"{equal} equal, {near:.0f} dB"
                 )
         elif "pcm" in str(options):
             found = seconds_of(out, "a")
@@ -714,7 +764,10 @@ def check_packets(out, sound, share, label):
     have = [p[4] for p in packets(out, "a")]
     wrong = sum(h not in sound for h in have)
     if wrong > 6 or not 0.9 < len(have) / len(sound) / share < 1.05:
-        return f"{label}: {len(have)} of {len(sound) * share:.0f} packets, {wrong} wrong"
+        return (
+            f"{label}: {len(have)} of {len(sound) * share:.0f} packets, "
+            f"{wrong} wrong"
+        )
     return None
 
 

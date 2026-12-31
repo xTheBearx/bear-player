@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Play difficult Matroska files on a player that stumbles, and see whether it
 ever stands still. Needs ffmpeg. Takes about a minute."""
-import concurrent.futures as cf, os, pathlib, random, re, subprocess, sys, tempfile
+import concurrent.futures as cf
+import os
+import pathlib
+import random
+import re
+import subprocess
+import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 X264 = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p"
@@ -23,7 +30,10 @@ JOBS = {
         f"{source(r=30)} -vf select='not(mod(n\\,7))+lt(mod(n\\,40)\\,6)' "
         f"-fps_mode vfr {X264} -bf 2 -c:a ac3"
     ),
-    "same-time": f"{source()} {X264} -bf 0 -bsf:v setts=ts=floor(N/2)*2/24/TB -c:a aac",
+    "same-time": (
+        f"{source()} {X264} -bf 0 "
+        "-bsf:v setts=ts=floor(N/2)*2/24/TB -c:a aac"
+    ),
     "sound-ends": f"{source(l=2)} {X264} -c:a libopus",
     "picture-ends": f"{source(d=2, l=6)} {X264} -c:a libopus",
     "sound-later": (
@@ -35,10 +45,19 @@ JOBS = {
         f"{source(s='3840x2160', r=60, d=3, a=96000)} -c:v libx265 "
         "-preset ultrafast -x265-params log-level=error -c:a flac"
     ),
-    "vp9": f"{source()} -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -c:a libopus",
-    "hevc": f"{source()} -c:v libx265 -preset ultrafast -x265-params log-level=error -c:a aac",
+    "vp9": (
+        f"{source()} -c:v libvpx-vp9 -deadline realtime "
+        "-cpu-used 8 -c:a libopus"
+    ),
+    "hevc": (
+        f"{source()} -c:v libx265 -preset ultrafast "
+        "-x265-params log-level=error -c:a aac"
+    ),
     "damaged": f"{source()} {X264} -g 12 -c:a aac",
-    "scrambled": f"{source()} -c:v libx265 -preset ultrafast -x265-params log-level=error -c:a ac3",
+    "scrambled": (
+        f"{source()} -c:v libx265 -preset ultrafast "
+        "-x265-params log-level=error -c:a ac3"
+    ),
     "cut-off": f"{source()} {X264} -c:a aac",
 }
 

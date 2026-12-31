@@ -379,7 +379,8 @@ def check(job):
             "-f",
             "lavfi",
             "-i",
-            "aevalsrc='0.4*sin(2*PI*(200+20*t)*t)|0.4*sin(2*PI*(200+20*t)*t)':d=12:s=48000",
+            "aevalsrc='0.4*sin(2*PI*(200+20*t)*t)|"
+            "0.4*sin(2*PI*(200+20*t)*t)':d=12:s=48000",
             *FILES[name],
             path,
         ],
@@ -437,7 +438,10 @@ def report(name, kind, r):
     text = (
         ""
         if r["error"]
-        else f"video {r['video']:.2f} ({r['kept']:.2f}) audio {r['audio']:.2f} {r['duration']:.1f}s"
+        else (
+            f"video {r['video']:.2f} ({r['kept']:.2f}) "
+            f"audio {r['audio']:.2f} {r['duration']:.1f}s"
+        )
     )
     gaps = (
         ""

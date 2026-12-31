@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare decoded pictures bit for bit with FFmpeg.
 
-Usage: python3 tests/conform.py [--json FILE] [--jobs N] [--ffmpeg PROGRAM] PATH...
+python3 tests/conform.py [--json FILE] [--jobs N] [--ffmpeg PROGRAM] PATH...
 
 Each PATH is a stream or a directory of streams, such as a local copy of the
 JVT, JCT-VC, libvpx or Argon conformance suites. Streams are never stored in
@@ -9,7 +9,15 @@ the repository. FFmpeg digests are cached beside the build output. H.266 needs
 FFmpeg 7.1 or later, which BEAR_FFMPEG can name as well.
 """
 
-import argparse, collections, concurrent.futures, hashlib, json, os, pathlib, subprocess, sys
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "target/release/examples/conform"
@@ -34,8 +42,8 @@ LOOSE = {
 }
 
 
-def reference(path):
-    codec = subprocess.run(
+def probe_video(path, entry, output):
+    return subprocess.run(
         [
             "ffprobe",
             "-v",
@@ -43,14 +51,18 @@ def reference(path):
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=codec_name",
+            entry,
             "-of",
-            "default=nw=1:nk=1",
+            output,
             path,
         ],
         capture_output=True,
         text=True,
     ).stdout.split()
+
+
+def reference(path):
+    codec = probe_video(path, "stream=codec_name", "default=nw=1:nk=1")
     exact = bool(LOOSE & set(codec))
     # Versions of FFmpeg differ in what they can decode.
     tool = "" if FFMPEG == "ffmpeg" else FFMPEG
@@ -62,22 +74,7 @@ def reference(path):
     if saved.exists():
         return saved.read_text().split()
     # Alpha is not decoded here.
-    form = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=pix_fmt",
-            "-of",
-            "csv=p=0",
-            path,
-        ],
-        capture_output=True,
-        text=True,
-    ).stdout.split()
+    form = probe_video(path, "stream=pix_fmt", "csv=p=0")
     form = form[0].strip(",") if form else ""
     plain = form.replace("yuva", "yuv").replace("gbrap", "gbrp")
     # Without the flag FFmpeg rounds odd cropping to aligned addresses.
@@ -135,7 +132,7 @@ def check(path):
     same = sum(a == b for a, b in zip(want, have))
     if not error and want == have:
         return path, None, same, len(want)
-    # Players may show pictures that a stream asks to discard at a random access.
+    # Players may show pictures marked for discard at random access.
     rest = iter(have)
     if not error and want and all(any(a == b for b in rest) for a in want):
         return path, None, len(want), len(want)
@@ -147,7 +144,10 @@ def check(path):
         extra = sum(
             (collections.Counter(want) & collections.Counter(have)).values()
         )
-        error = f"{len(have)} pictures, first difference {first}, {extra} match in any order"
+        error = (
+            f"{len(have)} pictures, first difference {first}, "
+            f"{extra} match in any order"
+        )
     return path, error, same, len(want)
 
 

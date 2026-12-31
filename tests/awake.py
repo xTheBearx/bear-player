@@ -1,4 +1,4 @@
-"""Check on the private bus of mpris.sh who is asked to keep the computer awake."""
+"""Identify the bus client keeping the computer awake during mpris.sh."""
 import os
 import subprocess
 import sys

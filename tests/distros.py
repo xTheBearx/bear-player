@@ -35,9 +35,13 @@ if [ "$ID" = debian ] && [ "${VERSION_ID%%.*}" -le 11 ]; then
     printf 'deb [trusted=yes] http://archive.debian.org/%s main\n' \
         "debian $name" "debian-security $safe" > /etc/apt/sources.list
 fi
-apt-get -o Acquire::Check-Valid-Until=false update >/tmp/log 2>&1 || { tail -5 /tmp/log; exit 3; }
+apt-get -o Acquire::Check-Valid-Until=false update >/tmp/log 2>&1 || {
+    tail -5 /tmp/log
+    exit 3
+}
 # The first apt that installs files came with 1.1.
-if ! apt-get install -qy --no-install-recommends /test/player.deb >/tmp/log 2>&1; then
+if ! apt-get install -qy --no-install-recommends /test/player.deb >/tmp/log 2>&1
+then
     dpkg -i /test/player.deb >>/tmp/log 2>&1
     apt-get install -qyf --no-install-recommends >>/tmp/log 2>&1
 fi
@@ -50,15 +54,23 @@ exit $((PIPESTATUS[0] == 124 ? 0 : 5))
 """
 
 
+def package_path():
+    version = re.search(
+        r'^version = "(.*)"', (ROOT / "Cargo.toml").read_text(), re.M
+    )[1]
+    arch = subprocess.check_output(
+        ["dpkg", "--print-architecture"], text=True
+    ).strip()
+    return ROOT / f"target/release/bear-player_{version}_{arch}.deb"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("systems", nargs="*", default=SYSTEMS)
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--screens", type=pathlib.Path)
     args = parser.parse_args()
-    version = re.search(r'^version = "(.*)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
-    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
-    package = ROOT / f"target/release/bear-player_{version}_{arch}.deb"
+    package = package_path()
     if args.screens:
         args.screens.mkdir(parents=True, exist_ok=True)
 
@@ -97,7 +109,10 @@ def main():
                 "SECONDS_TO_PLAY=6",
             ]
         process = subprocess.Popen(
-            [*command, system, "timeout", "-k", "5", "400", "bash", "-c", SCRIPT],
+            [
+                *command, system,
+                "timeout", "-k", "5", "400", "bash", "-c", SCRIPT,
+            ],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

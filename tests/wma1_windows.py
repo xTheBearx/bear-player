@@ -1,4 +1,4 @@
-"""Diagnose WMA1 window boundaries locally after building the release pcm example.
+"""Diagnose WMA1 window boundaries after building the release pcm example.
 
 Use the same six unit coefficients in each block. Only the number of zero
 exponent deltas between the initial exponent and the coefficients changes.

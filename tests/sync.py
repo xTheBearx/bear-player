@@ -1,4 +1,4 @@
-"""Check synchronized flashes and pulses through the indexed player and test oracle."""
+"""Compare flash and pulse timing in the indexed player and test oracle."""
 
 from dataclasses import dataclass
 from pathlib import Path

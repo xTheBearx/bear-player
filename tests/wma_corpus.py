@@ -1,6 +1,7 @@
 """Replay original Windows encoder test signals from a local WaxFlow checkout.
 
-Use codec/{wmapro,wmalossless}/testdata/corpus at 689f5a78b526cf996a783dae16ff93848e9cf969.
+Use codec/{wmapro,wmalossless}/testdata/corpus at
+689f5a78b526cf996a783dae16ff93848e9cf969.
 The test never downloads media. FFmpeg supplies decoded channels, independently
 mixed here to match Bear Player's stereo speaker routing.
 """
@@ -71,7 +72,8 @@ def split_frames(path, raw, stride):
     pending = ""
     saturated = False
     for offset in range(0, len(raw), stride):
-        packet = f"{int.from_bytes(raw[offset : offset + stride], 'big'):0{stride * 8}b}"
+        word = int.from_bytes(raw[offset : offset + stride], "big")
+        packet = f"{word:0{stride * 8}b}"
         carry = int(packet[6 : 6 + width], 2)
         payload = packet[6 + width :]
         if bool(carry) != bool(pending):
@@ -158,7 +160,7 @@ def reframe(path, size):
     )
     fmt = wav[20 : 20 + int.from_bytes(wav[16:20], "little")]
     if len(fmt) == 58 and fmt[:2] == b"\xfe\xff":
-        # WAV wraps multichannel and high-resolution formats in WAVEFORMATEXTENSIBLE.
+        # WAV uses WAVEFORMATEXTENSIBLE for high resolution or surround.
         fmt = fmt[24:26] + fmt[2:16] + pack("<H", 18) + fmt[40:]
     if len(fmt) != 36 or fmt[:2] != b"\x62\x01":
         raise ValueError("expected WMA Pro WAVEFORMATEX")
@@ -264,7 +266,8 @@ def check(path, examples, channels, frames):
                     timeout=60,
                 )
                 print(
-                    f"{path.name}{scope} repacked at {size} bytes, PCM and seeks OK",
+                    f"{path.name}{scope} repacked at "
+                    f"{size} bytes, PCM and seeks OK",
                     flush=True,
                 )
     print(

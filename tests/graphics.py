@@ -15,7 +15,17 @@ names of the system, the processor, the cards and their drivers. It does not
 hold names of users, computers or folders.
 """
 
-import argparse, datetime, json, os, pathlib, platform, re, shutil, subprocess as sp, sys, time
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess as sp
+import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VIDEOS = ROOT / "tests/graphics"
@@ -61,7 +71,7 @@ def clean(text):
 
 
 def run(args, limit, env=None):
-    """Status, output and errors. The status is text if the program did not end by itself."""
+    """Return output and errors with a text status if the program hung."""
     try:
         p = sp.run(
             [str(a) for a in args],
@@ -96,7 +106,8 @@ def windows_system(info):
             "powershell",
             "-NoProfile",
             "-Command",
-            f"@(Get-CimInstance {name} | Select-Object {fields}) | ConvertTo-Json",
+            f"@(Get-CimInstance {name} | "
+            f"Select-Object {fields}) | ConvertTo-Json",
         )
         try:
             found = json.loads(answer or "[]")
@@ -265,7 +276,7 @@ def colours(program, renderer):
 
 
 def decode(path, card):
-    """One process for each video, so that a crash of a driver spoils only one."""
+    """Use one process per video to isolate driver crashes."""
     status, out, errors = run([TOOL, path], 300, {"BEAR_CARD": str(card)})
     result = {}
     for line in out.splitlines():
@@ -396,7 +407,8 @@ def check_devices(result, files, card):
             videos.append(v)
             print(
                 f"{number}: {v['file']:32} {v['verdict']:32} "
-                f"{speed(v, 'card_ms'):>5} pictures/s, processor {speed(v, 'processor_ms')}",
+                f"{speed(v, 'card_ms'):>5} pictures/s, "
+                f"processor {speed(v, 'processor_ms')}",
                 flush=True,
             )
         result["decoding"].append({"device": device, "videos": videos})
@@ -425,7 +437,8 @@ def save_report(result, devices):
             clean(content), encoding="utf-8", newline="\n"
         )
         print(
-            f"Saved {(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}"
+            "Saved "
+            f"{(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}"
         )
     bad = [
         c["renderer"]

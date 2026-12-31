@@ -10,7 +10,8 @@ if ($LASTEXITCODE -ne 0) { throw "Cannot read Cargo metadata" }
 $packages = ($json | ConvertFrom-Json).packages
 $player = @($packages | Where-Object { $_.name -eq 'bear-player' })
 $version = $player[0].version
-if ($player.Count -ne 1 -or $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') {
+if ($player.Count -ne 1 -or
+    $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') {
     throw "Cargo.toml must provide a release version"
 }
 if ($env:GITHUB_EVENT_NAME -eq 'release' -and
@@ -24,8 +25,9 @@ $installer = 'target\release\bear-player-setup.exe'
 
 function Assert-Signer($path, $expected) {
     $signature = Get-AuthenticodeSignature -LiteralPath $path
-    # Self-signed chains may be untrusted. Still reject a bad file digest or a different signer.
-    if ($ReleaseSign -and ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate)) {
+    # Allow local self-signing but always check the digest and signer.
+    if ($ReleaseSign -and ($signature.Status -ne 'Valid' -or
+        !$signature.TimeStamperCertificate)) {
         throw "Missing valid timestamped release signature on $path"
     }
     if ($signature.Status -notin @('Valid','NotTrusted') -or
@@ -35,9 +37,10 @@ function Assert-Signer($path, $expected) {
 }
 
 if ($ReleaseSign -and ($SelfSign -or $env:GITHUB_ACTIONS -ne 'true' -or
-    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'release' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:GITHUB_EVENT_NAME -ne 'release' -or
     $env:GITHUB_REF -notin @("refs/tags/v$version","refs/tags/$version"))) {
-    throw 'Release signing requires the matching published release on a hosted runner'
+    throw 'Signing requires a matching published release on a hosted runner'
 }
 $signing = $SelfSign -or $ReleaseSign
 $timestamp = @()
@@ -45,28 +48,36 @@ $keyPath = $rootPath = $pfxPath = $null
 try {
     if ($signing) {
         if ($ReleaseSign) {
-            $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe"
+            $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+            $sdk = "$kits\10\bin\*\x64\signtool.exe"
             $tool = Get-ChildItem $sdk |
                 Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
                 Select-Object -First 1 -ExpandProperty FullName
             if (!$tool) { throw 'Windows SDK signing tool missing' }
             if (!$env:BEAR_PFX_BASE64 -or !$env:BEAR_PFX_PASSWORD -or
                 $env:BEAR_CERT_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
-                throw 'Missing release signing credentials or certificate fingerprint'
+                throw 'Missing signing credentials or certificate fingerprint'
             }
             $timestamp = @('/tr','http://timestamp.digicert.com','/td','SHA256')
-            $pfxPath = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString() + '.pfx')
-            $password = ConvertTo-SecureString $env:BEAR_PFX_PASSWORD -AsPlainText -Force
-            [IO.File]::WriteAllBytes($pfxPath,[Convert]::FromBase64String($env:BEAR_PFX_BASE64))
-            Remove-Item Env:BEAR_PFX_BASE64, Env:BEAR_PFX_PASSWORD
-            $cert = Import-PfxCertificate -FilePath $pfxPath -Password $password `
+            $file = [guid]::NewGuid().ToString() + '.pfx'
+            $pfxPath = Join-Path $env:RUNNER_TEMP $file
+            $password = ConvertTo-SecureString $env:BEAR_PFX_PASSWORD `
+                -AsPlainText -Force
+            [IO.File]::WriteAllBytes(
+                $pfxPath, [Convert]::FromBase64String($env:BEAR_PFX_BASE64)
+            )
+            Remove-Item -Path @('Env:BEAR_PFX_BASE64', 'Env:BEAR_PFX_PASSWORD')
+            $cert = Import-PfxCertificate -FilePath $pfxPath `
+                -Password $password `
                 -CertStoreLocation Cert:\CurrentUser\My
             $keyPath = "Cert:\CurrentUser\My\$($cert.Thumbprint)"
             Remove-Item $pfxPath -Force
             $password.Dispose()
             $pfxPath = $null
-            if (@($cert).Count -ne 1 -or !$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date) -or
-                $cert.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne
+            $sha = [Security.Cryptography.HashAlgorithmName]::SHA256
+            if (@($cert).Count -ne 1 -or !$cert.HasPrivateKey -or
+                $cert.NotAfter -le (Get-Date) -or
+                $cert.GetCertHashString($sha) -ne
                 $env:BEAR_CERT_SHA256) {
                 throw 'Incorrect or expired release signing certificate'
             }
@@ -74,23 +85,27 @@ try {
             $tool = (Get-Command signtool.exe -CommandType Application).Source
             $subject = 'CN=Bear Player (Self-Signed)'
             $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-                Where-Object { $_.Subject -eq $subject -and $_.Issuer -eq $subject -and
+                Where-Object { $_.Subject -eq $subject -and
+                    $_.Issuer -eq $subject -and
                     $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and
                     $_.NotAfter -gt (Get-Date) } |
                 Sort-Object NotAfter -Descending | Select-Object -First 1
             if (!$cert) {
-                $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject `
-                    -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable `
+                $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+                    -Subject $subject `
+                    -CertStoreLocation Cert:\CurrentUser\My `
+                    -KeyExportPolicy NonExportable `
                     -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 `
                     -NotAfter (Get-Date).AddYears(3)
             }
         }
         $id = $cert.Thumbprint
-        Export-Certificate -Cert $cert -FilePath target\release\Bear-Player.cer -Force | Out-Null
-        Get-FileHash target\release\Bear-Player.cer -Algorithm SHA256 | Format-List
+        $publicFile = 'target\release\Bear-Player.cer'
+        Export-Certificate -Cert $cert -FilePath $publicFile -Force | Out-Null
+        Get-FileHash $publicFile -Algorithm SHA256 | Format-List
         if ($ReleaseSign) {
-            # Trust only the pinned public leaf in this disposable runner for WinVerifyTrust.
-            $root = Import-Certificate -FilePath target\release\Bear-Player.cer `
+            # Trust the pinned leaf only on this disposable runner.
+            $root = Import-Certificate -FilePath $publicFile `
                 -CertStoreLocation Cert:\LocalMachine\Root
             $rootPath = "Cert:\LocalMachine\Root\$($root.Thumbprint)"
         }
@@ -121,21 +136,24 @@ try {
     [IO.File]::WriteAllText("$file.version", $stamp, [Text.Encoding]::ASCII)
     if ($ReleaseSign) {
         # The Linux packages lie beside the installer already.
-        & "$PSScriptRoot\update.ps1" -Certificate $cert -Version $version -Folder target\release
+        & "$PSScriptRoot\update.ps1" -Certificate $cert `
+            -Version $version -Folder target\release
         Remove-Item -LiteralPath $keyPath -DeleteKey -Force
         $keyPath = $null
     }
 
-    # An existing installation shares the AppId. Don't replace its uninstall registration.
+    # Preserve the uninstall registration of any existing installation.
     $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
     $registration += '\BearPlayer.xTheBearx_is1'
     if (Test-Path $registration) {
         if ($ReleaseSign) { throw "Release runner must be clean" }
-        Write-Warning 'Skipping installation test because Bear Player is already installed.'
+        Write-Warning 'Skipping install test. Bear Player is installed.'
         return
     }
-    $testDir = Join-Path $env:TEMP ("bear-check-" + [guid]::NewGuid().ToString())
-    $setupArgs = "/VERYSILENT /NOICONS /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDir`""
+    $folder = 'bear-check-' + [guid]::NewGuid().ToString()
+    $testDir = Join-Path $env:TEMP $folder
+    $silent = '/VERYSILENT /NOICONS /SUPPRESSMSGBOXES /NORESTART'
+    $setupArgs = "$silent /DIR=`"$testDir`""
     $setup = Start-Process $installer -ArgumentList $setupArgs -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Installation failed" }
     $installed = Get-ItemProperty -LiteralPath $registration

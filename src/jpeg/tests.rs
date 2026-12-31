@@ -100,15 +100,14 @@ fn progressive_scan_rejects_impossible_bands_and_duplicate_components() {
     );
 }
 
-#[test]
-fn named_rgb_picture_preserves_green_blue_red_plane_order() {
-    let frame = Frame {
+fn single_pixel(samples: &[u8]) -> Frame {
+    Frame {
         w: 1,
         h: 1,
         x: 1,
         y: 1,
         depth: 8,
-        parts: b"RGB"
+        parts: samples
             .iter()
             .map(|&id| Component {
                 id,
@@ -120,8 +119,26 @@ fn named_rgb_picture_preserves_green_blue_red_plane_order() {
             })
             .collect(),
         ..Default::default()
-    };
-    let result = frame.picture(&Decoder::new());
+    }
+}
+
+#[test]
+fn named_rgb_picture_preserves_green_blue_red_plane_order() {
+    let result = single_pixel(b"RGB").picture(&Decoder::new());
     assert_eq!(result.chroma, color::Chroma::Rgb);
     assert_eq!(result.planes, b"GBR");
+}
+
+#[test]
+fn adobe_ink_and_luma_transforms_apply_the_black_plane() {
+    let samples = [255, 0, 127, 255];
+    let mut decoder = Decoder::new();
+    decoder.adobe = Some(0);
+    let ink = single_pixel(&samples).picture(&decoder);
+    assert_eq!(ink.chroma, color::Chroma::Rgb);
+    assert_eq!(ink.planes, [0, 126, 254]);
+    decoder.adobe = Some(2);
+    let luma = single_pixel(&samples).picture(&decoder);
+    assert_eq!(luma.chroma, color::Chroma::C444);
+    assert_eq!(luma.planes, [0, 255, 128]);
 }

@@ -121,11 +121,15 @@ with tempfile.TemporaryDirectory() as tmp:
     # Start with just one chunk, then publish the second on a playlist reload.
     (serve / "adaptive.m3u8").write_text(
         (
-            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=160x120\nlow.m3u8\n"
+            "#EXTM3U\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=160x120\nlow.m3u8\n"
             "#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=160x120\nhigh.m3u8\n"
         )
     )
-    prefix = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:35\n#EXTINF:1,\nshow0.ts\n"
+    prefix = (
+        "#EXTM3U\n#EXT-X-TARGETDURATION:1\n"
+        "#EXT-X-MEDIA-SEQUENCE:35\n#EXTINF:1,\nshow0.ts\n"
+    )
     (serve / "low.m3u8").write_text(prefix)
     (serve / "high.m3u8").write_text(
         prefix + "#EXTINF:1,\nshow1.ts\n#EXT-X-ENDLIST\n"

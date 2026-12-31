@@ -1,4 +1,4 @@
-"""Serve H.264 over RTP/UDP and RTSP interleaved TCP on the loopback interface."""
+"""Serve H.264 on loopback over RTP/UDP or RTSP interleaved TCP."""
 
 import base64
 from functools import partial
@@ -76,15 +76,18 @@ def check_rtsp(test, packets, params):
                         request += data
                     sdp = (
                         (
-                            "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+                            "v=0\r\nm=video 0 RTP/AVP 96\r\n"
+                            "a=rtpmap:96 H264/90000\r\n"
                             "a=fmtp:96 packetization-mode=1;"
-                            f"sprop-parameter-sets={params}\r\na=control:video\r\n"
+                            f"sprop-parameter-sets={params}\r\n"
+                            "a=control:video\r\n"
                         )
                         if seq == 1
                         else ""
                     )
                     headers = (
-                        "Session: sample\r\nTransport: RTP/AVP/TCP;interleaved=0-1\r\n"
+                        "Session: sample\r\n"
+                        "Transport: RTP/AVP/TCP;interleaved=0-1\r\n"
                         if seq == 2
                         else ""
                     )
@@ -100,8 +103,27 @@ def check_rtsp(test, packets, params):
         thread.join()
 
 
+def check_reports(send, stream, offset):
+    for ch, src, stamp in [
+        (5, 19, 3584),
+        (7, 22, 260 - 160 * offset),
+    ]:
+        send(
+            ch,
+            struct.pack(
+                ">BBHIIIIII", 128, 200, 6, src, 123,
+                0, stamp, 0, 0,
+            ),
+        )
+        assert stream.read(4) == bytes([36, ch, 0, 56])
+        report = stream.read(56)
+        assert report[:4] == bytes([129, 201, 0, 7])
+        assert report[8:12] == struct.pack(">I", src)
+        assert report[32:36] == bytes([129, 202, 0, 5])
+
+
 def check_combined(test, packets, params):
-    # Two tracks, independent timestamps, sender reports and audio 20 ms early or late.
+    # Independent tracks, sender reports and audio 20 ms early or late.
     for offset in [1, -1]:
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))
@@ -133,9 +155,11 @@ def check_combined(test, packets, params):
                             sdp = (
                                 "v=0\r\nm=audio 0 RTP/AVP 97\r\n"
                                 "a=rtpmap:97 L16/8000/1\r\na=control:audio\r\n"
-                                "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+                                "m=video 0 RTP/AVP 96\r\n"
+                                "a=rtpmap:96 H264/90000\r\n"
                                 "a=fmtp:96 packetization-mode=1;"
-                                f"sprop-parameter-sets={params}\r\na=control:video\r\n"
+                                f"sprop-parameter-sets={params}\r\n"
+                                "a=control:video\r\n"
                             )
                         elif seq < 4:
                             assert (
@@ -143,7 +167,8 @@ def check_combined(test, packets, params):
                             ) in first
                             channels = "4-5" if seq == 2 else "6-7"
                             headers = (
-                                f"Transport: RTP/AVP/TCP;interleaved={channels}\r\n"
+                                "Transport: RTP/AVP/TCP;"
+                                f"interleaved={channels}\r\n"
                                 "Session: both\r\n"
                             )
                         conn.sendall(
@@ -153,16 +178,7 @@ def check_combined(test, packets, params):
 
                     send = partial(interleave, conn)
 
-                    for ch, src, stamp in [
-                        (5, 19, 3584),
-                        (7, 22, 260 - 160 * offset),
-                    ]:
-                        send(ch, struct.pack(">BBHIIIIII", 128, 200, 6, src, 123, 0, stamp, 0, 0))
-                        assert f.read(4) == bytes([36, ch, 0, 56])
-                        report = f.read(56)
-                        assert report[:4] == bytes([129, 201, 0, 7])
-                        assert report[8:12] == struct.pack(">I", src)
-                        assert report[32:36] == bytes([129, 202, 0, 5])
+                    check_reports(send, f, offset)
 
                     def combined(v):
                         send(4, v)

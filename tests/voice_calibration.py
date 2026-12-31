@@ -1,4 +1,4 @@
-"""Optional black-box calibration for the WMA Voice noise and fixed speech models.
+"""Optional calibration for the WMA Voice noise and fixed speech models.
 
 Requires FFmpeg on PATH, NumPy and SciPy. Run with OPENBLAS_NUM_THREADS=1
 and redirect stdout to a temporary file to inspect the Rust tables.
@@ -205,7 +205,8 @@ def tables(co,shift,gains,noise,wide,offset):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
 
     print(
-        "// Estimated from synthetic WMA Voice probes by tests/voice_calibration.py"
+        "// Estimated from synthetic WMA Voice probes by "
+        "tests/voice_calibration.py"
     )
     print("#[rustfmt::skip]\nstatic BOOK: [[f64; 10]; 384] = [")
     for r in co:

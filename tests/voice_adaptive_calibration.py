@@ -135,7 +135,8 @@ def phases(a):
 
 def emit(a,amp,hist,w,taps):
     print(
-        "// Estimated on synthetic speech by tests/voice_adaptive_calibration.py"
+        "// Estimated on synthetic speech by "
+        "tests/voice_adaptive_calibration.py"
     )
     for name, values in [
         ("PITCH_GAIN", a),

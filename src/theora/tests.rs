@@ -18,7 +18,7 @@ fn vp3_partial_superblock_preserves_coded_order() {
 fn quantization_interpolates_endpoints_with_distinct_dc_scales() {
     let bases = [[100; 64], [200; 64]];
     let ranges = [(vec![63], vec![0, 1])];
-    let set = matrices(&[[10; 64], [20; 64]], &bases, &ranges);
+    let set = setup::matrices(&[[10; 64], [20; 64]], &bases, &ranges);
     assert_eq!(set.len(), 64);
     assert_eq!(&set[0][..2], &[80, 40]);
     assert_eq!(&set[63][..2], &[160, 80]);

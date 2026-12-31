@@ -1,4 +1,4 @@
-"""Compare synthetic streams with independent decoders in a temporary directory."""
+"""Compare synthetic streams with independent decoders in a temp folder."""
 
 import subprocess as sp
 import tempfile

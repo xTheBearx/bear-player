@@ -170,7 +170,7 @@ def play(folder, channels, layout):
         "SDL_DISKAUDIOFILE": str(out),
         "XDG_CONFIG_HOME": str(settings.parent),
     }
-    # Two devices would write to one file, so the setting is there from the start.
+    # Choose the device first so two devices never write to the same file.
     player = subprocess.Popen(
         [ROOT / "target/release/bear-player", source],
         env=env,

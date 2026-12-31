@@ -15,7 +15,9 @@ PROPERTIES = "org.freedesktop.DBus.Properties"
 BUS = "org.freedesktop.DBus"
 INFO = Gio.DBusNodeInfo.new_for_xml(f"""<node>
   <interface name="{WATCHER}">
-    <method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
+    <method name="RegisterStatusNotifierItem">
+      <arg type="s" direction="in"/>
+    </method>
   </interface>
 </node>""")
 

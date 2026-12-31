@@ -1,4 +1,4 @@
-"""Generate a dense 4 GiB AVC I_PCM + AAC test movie. Requires NumPy and FFmpeg."""
+"""Generate a dense 4 GiB AVC I_PCM + AAC movie with NumPy and FFmpeg."""
 
 from pathlib import Path
 import subprocess as sp

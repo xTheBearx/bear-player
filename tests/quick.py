@@ -3,13 +3,23 @@
 and play the same sound as after a complete reading, from any place and
 whenever the rest becomes known. The last films are played by the restricted
 process of the desktop. Needs ffmpeg. Takes about three minutes."""
-import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, tempfile
+import concurrent.futures as cf
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILM = "-f lavfi -i testsrc2=s=320x180:r=24000/1001:d=60"
 # A rising tone, so that a wrong place is heard.
 TONE = "-f lavfi -i aevalsrc=0.4*sin(2*PI*(30+0.5*t)*t):d=60:s=48000"
-TEXT = "1\n00:00:01,000 --> 00:00:03,000\nOne\n\n2\n00:00:50,000 --> 00:00:52,000\nTwo\n"
+TEXT = (
+    "1\n00:00:01,000 --> 00:00:03,000\nOne\n\n"
+    "2\n00:00:50,000 --> 00:00:52,000\nTwo\n"
+)
 X264 = "-c:v libx264 -preset veryfast -pix_fmt yuv420p -bf 3"
 VPX = "-deadline realtime -cpu-used 8"
 JOBS = {
@@ -21,10 +31,16 @@ JOBS = {
     "vp9.webm": f"{FILM} {TONE} -c:v libvpx-vp9 {VPX} -g 120 -c:a libopus",
     "vp8.webm": f"{FILM} {TONE} -c:v libvpx {VPX} -g 90 -c:a libvorbis",
     "silent.mkv": f"{FILM} {X264} -x264-params open-gop=1:keyint=80",
-    "long-groups.mkv": f"{FILM} {TONE} {X264} -g 1500 -c:a flac -cluster_time_limit 1000",
+    "long-groups.mkv": (
+        f"{FILM} {TONE} {X264} -g 1500 "
+        "-c:a flac -cluster_time_limit 1000"
+    ),
     # Sound after the first seconds is found by a complete reading only.
     "late-sound.mkv": f"{FILM} -itsoffset 20 {TONE} {X264} -c:a aac",
-    "avc.ts": f"{FILM} {TONE} {X264} -x264-params open-gop=1:keyint=80 -c:a aac",
+    "avc.ts": (
+        f"{FILM} {TONE} {X264} "
+        "-x264-params open-gop=1:keyint=80 -c:a aac"
+    ),
     "hevc.m2ts": (
         f"{FILM} {TONE} -c:v libx265 -preset ultrafast "
         "-x265-params log-level=0:keyint=120 -c:a ac3"
@@ -36,15 +52,27 @@ JOBS = {
     ),
     # The same again behind it, so that the time stamps start anew.
     "joined.ts": f"{FILM} {TONE} {X264} -g 50 -c:a aac",
-    "dvd.vob": f"{FILM} {TONE} -c:v mpeg2video -b:v 3M -bf 2 -g 15 -c:a ac3 -f vob",
+    "dvd.vob": (
+        f"{FILM} {TONE} -c:v mpeg2video -b:v 3M "
+        "-bf 2 -g 15 -c:a ac3 -f vob"
+    ),
     "old.mpg": f"{FILM} {TONE} -c:v mpeg1video -b:v 2M -bf 2 -g 12 -c:a mp2",
     "avc.flv": f"{FILM} {TONE} {X264} -g 100 -c:a aac",
-    "sorenson.flv": f"{FILM} {TONE} -c:v flv1 -q:v 5 -g 60 -c:a libmp3lame -ar 44100",
+    "sorenson.flv": (
+        f"{FILM} {TONE} -c:v flv1 -q:v 5 -g 60 "
+        "-c:a libmp3lame -ar 44100"
+    ),
     "theora.ogv": f"{FILM} {TONE} -c:v libtheora -q:v 5 -g 64 -c:a libvorbis",
     "vp8.ogv": f"{FILM} {TONE} -c:v libvpx {VPX} -g 90 -c:a libopus",
-    "xvid.avi": f"{FILM} {TONE} -c:v mpeg4 -vtag XVID -bf 2 -q:v 4 -g 100 -c:a libmp3lame",
+    "xvid.avi": (
+        f"{FILM} {TONE} -c:v mpeg4 -vtag XVID "
+        "-bf 2 -q:v 4 -g 100 -c:a libmp3lame"
+    ),
     "avc.avi": f"{FILM} {TONE} {X264} -g 100 -c:a ac3",
-    "camera.avi": f"{FILM} {TONE} -c:v mjpeg -q:v 5 -pix_fmt yuvj420p -c:a pcm_s16le",
+    "camera.avi": (
+        f"{FILM} {TONE} -c:v mjpeg -q:v 5 "
+        "-pix_fmt yuvj420p -c:a pcm_s16le"
+    ),
     "mpeg4.mkv": f"{FILM} {TONE} -c:v mpeg4 -bf 2 -q:v 4 -g 100 -c:a ac3",
     "wmv2.wmv": f"{FILM} {TONE} -c:v wmv2 -q:v 4 -g 100 -c:a wmav2 -b:a 192k",
     "wmv1.wmv": f"{FILM} {TONE} -c:v wmv1 -q:v 5 -g 60 -c:a wmav1 -b:a 192k",
@@ -66,7 +94,10 @@ ISOLATED = {
         "5M -bufsize 5M -nal-hrd cbr -g 100 -c:a flac"
     ),
     "isolated.ts": f"{FILM} {TONE} {X264} -g 100 -c:a aac -muxrate 4M",
-    "isolated.wmv": f"{FILM} {TONE} -c:v wmv2 -b:v 5M -minrate 5M -g 100 -c:a pcm_s16le",
+    "isolated.wmv": (
+        f"{FILM} {TONE} -c:v wmv2 -b:v 5M "
+        "-minrate 5M -g 100 -c:a pcm_s16le"
+    ),
 }
 JOBS.update(ISOLATED)
 

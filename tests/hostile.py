@@ -55,7 +55,10 @@ def seeds(folder, more):
 
 
 def films(folder):
-    scene = "-f lavfi -i testsrc2=s=96x64:r=25:d=14 -f lavfi -i sine=r=44100:d=14 -pix_fmt yuv420p"
+    scene = (
+        "-f lavfi -i testsrc2=s=96x64:r=25:d=14 "
+        "-f lavfi -i sine=r=44100:d=14 -pix_fmt yuv420p"
+    )
     for name, options in FILMS.items():
         command = [
             "ffmpeg",
@@ -85,13 +88,20 @@ def others(folder):
         "Format: Name,Fontname,Fontsize,PrimaryColour,Outline,Alignment",
         "Style: Talk,Sans,28,&H00FFFF00,2,8",
         "[Events]",
-        r"Dialogue: 0,0:00:01.25,0:00:02.50,Talk,,0,0,0,,{\\an8\\fs24\\c&H112233&}Hello\\NYou",
+        r"Dialogue: 0,0:00:01.25,0:00:02.50,Talk,,0,0,0,,"
+        r"{\\an8\\fs24\\c&H112233&}Hello\\NYou",
     ]
     texts = {
         "a.srt": "".join(lines),
         "a.ass": "\n".join(ass),
-        "a.m3u8": "#EXTM3U\n#EXTINF:5,Title\na.mkv\n../b.mkv\nhttps://example.com/c.mp4\n",
-        "a.pls": "[playlist]\nFile1=a.mkv\nTitle1=A\nFile2=C:\\b.mkv\nNumberOfEntries=2\n",
+        "a.m3u8": (
+            "#EXTM3U\n#EXTINF:5,Title\na.mkv\n../b.mkv\n"
+            "https://example.com/c.mp4\n"
+        ),
+        "a.pls": (
+            "[playlist]\nFile1=a.mkv\nTitle1=A\n"
+            "File2=C:\\b.mkv\nNumberOfEntries=2\n"
+        ),
         "a.chapters": "00:01:30.25 Intro\n100 Next\n",
     }
     found = []
@@ -142,7 +152,8 @@ def others(folder):
     found.append(folder / "a.sup")
     # Captions of a DVD: a picture of two by two in two halves.
     spu = bytes.fromhex(
-        "001e00069 0a00000000601033210 04fff005000001000001 06000400 05ff".replace(
+        "001e00069 0a00000000601033210 "
+        "04fff005000001000001 06000400 05ff".replace(
             " ", ""
         )
     )
@@ -256,7 +267,8 @@ def main():
         print(line)
     print(
         f"{options.cases} damaged files, {len(files)} seeds: "
-        f"{results['played']} played in part, {results['refused']} refused, {len(faults)} faults"
+        f"{results['played']} played in part, "
+        f"{results['refused']} refused, {len(faults)} faults"
     )
     sys.exit(bool(faults))
 

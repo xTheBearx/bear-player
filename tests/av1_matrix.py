@@ -1,4 +1,4 @@
-"""Optional AV1 encoder matrix. FFmpeg is used only for synthetic fixtures and expected pixels."""
+"""Compare AV1 encoders using synthetic FFmpeg fixtures and references."""
 
 import argparse
 import hashlib
@@ -31,7 +31,8 @@ def check(root, size, bits, quality, lookahead, delta=False, motion=None):
             "pan": "crop=320:240:2*n:0",
         }[motion]
         source = (
-            r"testsrc2=size=352x256,select=eq(n\,0),loop=loop=-1:size=1:start=0,"
+            r"testsrc2=size=352x256,select=eq(n\,0),"
+            r"loop=loop=-1:size=1:start=0,"
             + effect
             + ",format=yuv420p"
         )

@@ -1,6 +1,19 @@
 //! Sampling, color and orientation of decoded JPEG planes.
 use super::*;
 
+fn apply_black(planes: &mut [u8], black: &[u8], pixels: usize, adobe: Option<u8>) {
+    for (i, plane) in planes.chunks_mut(pixels).enumerate() {
+        for (v, &k) in plane.iter_mut().zip(black) {
+            let (a, k) = (i32::from(*v), i32::from(k));
+            *v = match (adobe, i) {
+                (Some(2), 0) => ((255 - a) * k * 257) >> 16,
+                (Some(2), _) => (((128 - a) * k * 257) >> 16) + 128,
+                (Some(_), _) => (a * k * 257) >> 16,
+                (None, _) => ((255 - a) * (255 - k) * 257) >> 16,
+            } as u8
+        }
+    }
+}
 impl Frame {
     fn direct_chroma(&self) -> Option<color::Chroma> {
         use color::Chroma::*;
@@ -83,17 +96,8 @@ impl Frame {
                     planes.rotate_left(w * h)
                 }
             }
-            for (i, plane) in planes.chunks_mut(w * h).enumerate() {
-                for (v, &k) in plane.iter_mut().zip(&black) {
-                    let (a, k) = (i32::from(*v), i32::from(k));
-                    *v = match (d.adobe, i) {
-                        (Some(2), 0) => ((255 - a) * k * 257) >> 16,
-                        (Some(2), _) => (((128 - a) * k * 257) >> 16) + 128,
-                        (Some(_), _) => (a * k * 257) >> 16,
-                        (None, _) => ((255 - a) * (255 - k) * 257) >> 16,
-                    } as u8
-                }
-            }
+
+            apply_black(&mut planes, &black, w * h, d.adobe);
         }
         Picture {
             w,
