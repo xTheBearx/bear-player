@@ -56,9 +56,11 @@ case in [the case register](../data/baselines/compat.json), including
 repeated names. An unavailable encoder fails the comparison. A filtered
 run supports troubleshooting and cannot establish full coverage.
 
-After the full run, [measure Rust line coverage](COVERAGE.md) against
-the exact base. Keep the JSON report with the test summary and the
-tested tree ID. Check native behavior on the [platform matrix](CONFORMANCE.md).
+The full run [measures Rust line coverage](COVERAGE.md) against the
+fork point with `origin/main`. On main or without the remote reference,
+set `BEAR_COVERAGE_BASE` to the revision before the changes. Keep the
+JSON report with the test summary and tested tree ID. Check native
+behavior on the [platform matrix](CONFORMANCE.md).
 
 ## Generated files
 

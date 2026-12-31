@@ -44,7 +44,12 @@ python3 tests/local.py --quick
 python3 tests/local.py
 ```
 
-The quick check covers formatting, unit tests, release builds and selected file checks. The full suite adds FFmpeg comparisons, an ARM64 check, a Windows build with mingw-w64 and Windows tests under Wine. A missing tool leaves the corresponding check incomplete and the run exits unsuccessfully. Measure [coverage](docs/COVERAGE.md) against the tested base separately.
+The quick check covers formatting, unit tests, release builds and selected
+file checks. The full suite adds FFmpeg comparisons, an ARM64 check,
+a Windows build with mingw-w64, Windows tests under Wine and a Rust
+[coverage check](docs/COVERAGE.md). On main, set `BEAR_COVERAGE_BASE`
+to the revision before the changes. A missing prerequisite leaves its
+check incomplete and the run exits unsuccessfully.
 
 Use `python3 tests/local.py --list` to list checks or `python3 tests/local.py windows` to run a subset. Each step writes its output to `target/local`.
 

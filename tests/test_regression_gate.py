@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 import unittest
 from unittest.mock import patch
 
@@ -60,3 +61,22 @@ class GateTests(unittest.TestCase):
         steps = {name: command for name, command, *_ in local.STEPS}
         for name in ("source standard", "lint"):
             self.assertIn("--raw", steps[name])
+
+    def test_coverage_needs_an_actual_base_on_main(self):
+        with (
+            patch.dict(os.environ, BEAR_COVERAGE_BASE=""),
+            patch.object(local, "output") as git,
+        ):
+            git.side_effect = ["main", "main", "fork", "topic", ""]
+            self.assertIsNone(local.coverage_base())
+            self.assertEqual(local.coverage_base(), "fork")
+            self.assertIsNone(local.coverage_base())
+            os.environ["BEAR_COVERAGE_BASE"] = "explicit"
+            self.assertEqual(local.coverage_base(), "explicit")
+
+    def test_coverage_is_a_full_check(self):
+        steps = local.selected(["line coverage"], False)
+        self.assertEqual(len(steps), 1)
+        self.assertIn("tools/coverage.py", steps[0][1])
+        self.assertIn("--base", steps[0][1])
+        self.assertEqual(local.selected(["line coverage"], True), [])

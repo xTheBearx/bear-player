@@ -37,6 +37,18 @@ def output(*args):
         return ""
 
 
+def coverage_base():
+    """Compare a topic to its fork point unless a base was supplied."""
+    explicit = os.getenv("BEAR_COVERAGE_BASE", "").strip()
+    if explicit:
+        return explicit
+    base = output("git", "merge-base", "HEAD", "origin/main").strip()
+    if base and base != output("git", "rev-parse", "HEAD").strip():
+        return base
+    return None
+
+
+BASE = coverage_base()
 TARGETS = output("rustup", "target", "list", "--installed").split()
 OLD = f"+{MSRV}" if MSRV in output("rustup", "toolchain", "list") else None
 FFMPEG = None if shutil.which("ffmpeg") else "FFmpeg"
@@ -195,6 +207,17 @@ STEPS = [
         WINE,
         False,
         wine,
+    ),
+    (
+        "line coverage",
+        [
+            PY, "tools/coverage.py", "--base", BASE or "<base>",
+            "--json", "target/local/coverage.json",
+            "--measurements", "target/local/measurements.json",
+        ],
+        None if BASE else "the revision to compare (set BEAR_COVERAGE_BASE)",
+        False,
+        {},
     ),
 ]
 

@@ -1,6 +1,12 @@
 # Rust line coverage
 
-Run this check on Linux with the Rust toolchain selected for the build.
+The full local suite runs this check last and writes `coverage.json` and
+`measurements.json` under `target/local`. It uses the merge base with
+`origin/main` on topic branches. Set `BEAR_COVERAGE_BASE` explicitly when
+testing on main or when the fork point is unavailable. A missing base
+leaves the full run incomplete.
+
+Run this check separately on Linux with the Rust toolchain used for the build.
 Install its matching LLVM tools and the normal desktop test dependencies.
 Use a checkout with a known base commit. Stage new Rust source files
 before measuring so that Git includes them in the comparison.
