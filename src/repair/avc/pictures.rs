@@ -11,9 +11,7 @@ pub(super) fn pictures(
     let refs = say("ref").map(|v| (v as usize).clamp(1, 16));
     // Marks of x264, which other encoders do not combine.
     let own = plan.qp != 26 || refs.is_some();
-    let reel = Reel::new(sample, &Codec::Avc, |b| {
-        head(b).map(|h| (h.rank(), h.first == 0, whole(&h)))
-    });
+    let reel = supported_pictures(sample, &plan.ids, whole);
     if reel.count(1) > 0 {
         let plans = forward(&plan, units, refs, own);
         plan = reel.choose(plans, Plan::sets, 1)?;
@@ -258,4 +256,27 @@ fn delay(units: &[&Unit], plan: &Plan) -> usize {
         }
     }
     most
+}
+
+/// Interleaved audio occasionally looks like a length-prefixed slice. A
+/// picture outside the candidate's parameter sets cannot validate its tools.
+fn supported_pictures(sample: &Sample, ids: &[usize], whole: impl Fn(&Head) -> bool) -> Reel {
+    Reel::new(sample, &Codec::Avc, |b| {
+        let h = head(b)?;
+        ids.contains(&h.id)
+            .then(|| (h.rank(), h.first == 0, whole(&h)))
+    })
+}
+
+#[test]
+fn stray_slice_cannot_require_b_prediction_from_an_unrelated_parameter_set() {
+    // Slice prefixes for an IDR, a P picture, and a B lookalike with PPS 2.
+    let packets = [vec![0x65, 0xb8], vec![0x61, 0xe0], vec![0x01, 0xa7]];
+    let sample = Sample::of(&Codec::Avc, packets.into_iter());
+    let count = |ids: &[usize]| {
+        let reel = supported_pictures(&sample, ids, |h| h.idr);
+        [0, 1, 2].map(|rank| reel.count(rank))
+    };
+    assert_eq!(count(&[0]), [1, 1, 0]);
+    assert_eq!(count(&[0, 2]), [1, 1, 1]);
 }

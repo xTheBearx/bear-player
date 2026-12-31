@@ -36,7 +36,8 @@ if __package__ or sys.flags.isolated:
 from repair_cases.catalog import AAC, CASES, ISLANDS, SEARCH, X264, X265
 from repair_cases.islands import islands
 from repair_cases.media import (
-    FFMPEG, ROOT, TOOL as TOOL, Encoding, boxes, cut, digest, likeness,
+    EXTRA_CODECS, FFMPEG, ROOT, TOOL as TOOL, Encoding, boxes, cut, digest,
+    encoder_for, likeness,
     packets, record, repair, run, seconds_of,
 )
 
@@ -247,11 +248,11 @@ def missing_cases(jobs):
 
 
 def available_jobs(jobs):
-    probe = run(FFMPEG, "-hide_banner", "-encoders")
+    probe = run(encoder_for(EXTRA_CODECS), "-hide_banner", "-encoders")
     probe.check_returncode()
     known = set(probe.stdout.split())
     missing = set()
-    for encoder in ("libopenh264", "libkvazaar"):
+    for encoder in EXTRA_CODECS:
         if encoder in known:
             continue
         for job in jobs:

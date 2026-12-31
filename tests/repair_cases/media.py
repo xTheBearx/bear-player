@@ -27,11 +27,21 @@ def run(*command):
     )
 
 
+EXTRA_CODECS = ("libopenh264", "libkvazaar")
+
+
+def encoder_for(options):
+    """Allow the optional video encoders to come from another FFmpeg."""
+    if any(codec in options for codec in EXTRA_CODECS):
+        return os.environ.get("BEAR_REPAIR_EXTRA_FFMPEG") or FFMPEG
+    return FFMPEG
+
+
 def record(path, seed, seconds, encoding):
     size, fps, rate = encoding.size, encoding.fps, encoding.rate
     # Motion, detail and noise that are the same for every encoder.
     r = run(
-        FFMPEG,
+        encoder_for(encoding.options),
         "-nostdin",
         "-v",
         "error",

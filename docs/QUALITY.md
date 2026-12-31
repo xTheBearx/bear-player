@@ -63,7 +63,11 @@ across five groups. The same filename in different groups represents
 different recovery conditions. Without FFmpeg encoders `libopenh264`
 and `libkvazaar`, four cases are unavailable. The runner still exercises
 the other cases and exits unsuccessfully. Set `FFMPEG` to the encoder
-executable if the default build lacks these encoders.
+executable for all fixtures. If you have a separate FFmpeg build with
+both optional encoders, set `BEAR_REPAIR_EXTRA_FFMPEG` to its path.
+Only the four OpenH264 and Kvazaar cases use this override. Both builds
+must support the test inputs and AAC. The system FFmpeg remains the
+independent decoder used to compare the results.
 
 The full run [measures Rust line coverage](COVERAGE.md) against the
 fork point with `origin/main`. On main or without the remote reference,
