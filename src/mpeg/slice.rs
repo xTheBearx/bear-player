@@ -1,5 +1,6 @@
 //! Reconstruct and conceal MPEG macroblocks within a slice.
 use super::*;
+mod coefficients;
 
 /// State of one slice.
 struct Slice {
@@ -7,80 +8,92 @@ struct Slice {
     dc: [i32; 3],
     /// Predictors by vector, direction and axis.
     mv: [[Vector; 2]; 2],
+    reset: [i32; 3],
+    field: bool,
+    own: usize,
+    still: usize,
+    cursor: usize,
+    last: Option<usize>,
+    out: Block,
+    coef: [i32; 64],
 }
-impl Coded<'_> {
-    fn block(
-        &self,
-        b: &mut Bits,
-        intra: bool,
-        component: usize,
-        slice: &mut Slice,
-        coef: &mut [i32; 64],
-    ) -> Option<()> {
-        *coef = [0; 64];
-        let mut pos = 0;
-        let (p, s) = (self.p, self.s);
-        if intra {
-            let n = LOOKUP[4 + usize::from(component != 0)].read(b)?;
-            let dc = &mut slice.dc[component];
-            if n != 0 {
-                let raw = b.get(n)? as i32;
-                *dc += if raw < (1 << (n - 1)) {
-                    raw + 1 - (1 << n)
-                } else {
-                    raw
-                };
-            }
-            coef[0] = (*dc << (3 - p.precision)).clamp(-2048, 2047);
-            pos = 1;
+
+impl Slice {
+    fn new(b: &mut Bits, p: &Params, row: usize, cols: usize) -> Option<Self> {
+        let q = p.scale(b)?;
+        while b.flag()? {
+            b.skip(8)?
         }
-        let chroma = component > 0 && s.chroma > 1;
-        let matrix = &self.matrix[usize::from(!intra) + 2 * usize::from(chroma)];
-        let scan = if p.alternate { &ALT } else { &Z };
-        let book = &LOOKUP[usize::from(intra && p.table)];
-        let mut parity = coef[0];
-        loop {
-            let code = if pos == 0 && b.peek(1) != 0 {
-                b.skip(1)?;
-                1
-            } else {
-                book.read(b)?
-            };
-            if code == 0 {
-                break;
-            }
-            let level = if code == 2048 {
-                pos += b.get(6)?;
-                if s.second {
-                    let v = b.get(12)? as i32;
-                    (v ^ 2048) - 2048
-                } else {
-                    match b.get(8)? {
-                        0 => b.get(8)? as i32,
-                        128 => b.get(8)? as i32 - 256,
-                        x => x as i8 as i32,
-                    }
-                }
-            } else {
-                pos += code >> 6;
-                (code & 63) as i32 * if b.flag()? { -1 } else { 1 }
-            };
-            let i = *scan.get(pos)?;
-            let quant = matrix[i] * slice.q;
-            let mut v = (level * 2 + if intra { 0 } else { level.signum() }) * quant / 32;
-            if !s.second && v & 1 == 0 {
-                v -= v.signum()
-            }
-            v = v.clamp(-2048, 2047);
-            coef[i] = v;
-            parity ^= v;
-            pos += 1;
-        }
-        if s.second && parity & 1 == 0 {
-            coef[63] ^= 1
-        }
-        Some(())
+        let reset = [128i32 << p.precision; 3];
+        let field = p.structure != FRAME;
+        Some(Self {
+            q,
+            dc: reset,
+            mv: [[[0; 2]; 2]; 2],
+            reset,
+            field,
+            own: if field { p.structure - TOP } else { 0 },
+            // Zero vectors refer to the same field or frame.
+            still: if field { 1 } else { 2 },
+            cursor: row * cols,
+            last: None,
+            out: [[0; 256]; 3],
+            coef: [0; 64],
+        })
     }
+}
+
+struct Macroblock {
+    place: (usize, usize),
+    mode: usize,
+    intra: bool,
+    kind: usize,
+    interlaced: bool,
+}
+
+impl Macroblock {
+    fn read_header(
+        b: &mut Bits,
+        p: &Params,
+        slice: &mut Slice,
+        place: (usize, usize),
+    ) -> Option<Self> {
+        let mode = LOOKUP[6 + p.kind].read(b)?;
+        let intra = mode & 1 != 0;
+        let mut kind = slice.still;
+        if mode & 12 != 0 && (!p.simple || slice.field) {
+            kind = b.get(2)?;
+            if kind == 0 {
+                return None;
+            }
+        }
+        let read_dct = !slice.field && !p.simple && mode & 3 != 0;
+        let interlaced = read_dct && b.flag()?;
+        if mode & 16 != 0 {
+            slice.q = p.scale(b)?
+        }
+        Some(Self {
+            place,
+            mode,
+            intra,
+            kind,
+            interlaced,
+        })
+    }
+}
+
+fn gap(b: &mut Bits) -> Option<usize> {
+    let mut gap = 0;
+    loop {
+        match LOOKUP[6].read(b)? {
+            34 => gap += 33,
+            35 => continue,
+            n => return Some(gap + (n - 1)),
+        }
+    }
+}
+
+impl Coded<'_> {
     // Motion of all predictions in one direction.
     fn motion(
         &self,
@@ -202,156 +215,110 @@ impl Coded<'_> {
             }
         }
     }
-    pub(super) fn slice(&self, current: &mut Current, b: &mut Bits, row: usize) -> Option<()> {
-        let (p, s) = (self.p, self.s);
-        let q = p.scale(b)?;
-        while b.flag()? {
-            b.skip(8)?
-        }
-        let reset = [128i32 << p.precision; 3];
-        let mut slice = Slice {
-            q,
-            dc: reset,
-            mv: [[[0; 2]; 2]; 2],
-        };
-        let field = p.structure != FRAME;
-        let own = if field { p.structure - TOP } else { 0 };
-        // Zero vectors refer to the same field or frame.
-        let still = if field { 1 } else { 2 };
+}
+
+impl Coded<'_> {
+    pub(super) fn slice(
+        &self,
+        current: &mut Current,
+        b: &mut Bits,
+        start_row: usize,
+    ) -> Option<()> {
         // MPEG-1 slices may continue on the next row.
-        let mut cursor = row * s.columns;
-        let mut last = None;
-        let mut out: Block = [[0; 256]; 3];
-        let mut coef = [0; 64];
+        let columns = self.s.columns;
+        let mut slice = Slice::new(b, self.p, start_row, columns)?;
         while b.end > b.pos && b.clone().get(11.min(b.end - b.pos))? != 0 {
-            let mut gap = 0;
-            loop {
-                match LOOKUP[6].read(b)? {
-                    34 => gap += 33,
-                    35 => continue,
-                    n => {
-                        gap += n - 1;
-                        break;
-                    }
-                }
-            }
-            if last.is_none() {
-                cursor += gap
-            } else if gap > 0 {
-                slice.dc = reset;
-                if p.kind == 2 {
-                    slice.mv = Default::default()
-                }
-                let mode = if p.kind == 2 { 8 } else { last? & 12 };
-                if mode == 0 || cursor < current.open || cursor + gap > current.filled.len() {
-                    return None;
-                }
-                let m = Motion {
-                    vectors: self.scaled(&slice.mv),
-                    select: [[own; 2]; 2],
-                };
-                for _ in 0..gap {
-                    let place = (cursor % s.columns, cursor / s.columns);
-                    self.mix(current, place, mode, still, &m, &mut out)?;
-                    self.put(current, place, &out);
-                    current.filled[cursor] = true;
-                    cursor += 1;
-                }
-            }
+            self.skip(current, &mut slice, gap(b)?)?;
+            let cursor = slice.cursor;
             if cursor >= current.filled.len() || cursor < current.open {
                 return None;
             }
-            let place = (cursor % s.columns, cursor / s.columns);
-            let mut mode = LOOKUP[6 + p.kind].read(b)?;
-            let intra = mode & 1 != 0;
-            let mut kind = still;
-            if mode & 12 != 0 && !(p.simple && !field) {
-                kind = b.get(2)?;
-                if kind == 0 {
-                    return None;
-                }
-            }
-            let interlaced = !field && !p.simple && mode & 3 != 0 && b.flag()?;
-            if mode & 16 != 0 {
-                slice.q = p.scale(b)?
-            }
-            let mut m = Motion {
-                vectors: Default::default(),
-                select: [[own; 2]; 2],
-            };
-            if intra && !p.conceal {
-                slice.mv = Default::default()
-            } else {
-                for d in 0..2 {
-                    if mode & (8 >> d) != 0 || intra && d == 0 {
-                        self.vectors(b, d, kind, &mut slice.mv, &mut m)?
-                    }
-                }
-                if intra {
-                    b.skip(1)?
-                }
-            }
-            if !intra {
-                slice.dc = reset;
-                if p.kind == 2 && mode & 8 == 0 {
-                    slice.mv = Default::default();
-                    kind = still;
-                    mode |= 8
-                }
-                self.mix(current, place, mode, kind, &m, &mut out)?;
-                self.put(current, place, &out);
-            }
-            let blocks = [6, 8, 12][s.chroma - 1];
-            let pattern = if mode & 2 != 0 {
-                // Zero is only useful when more chroma blocks follow.
-                let v = if b.peek(9) == 1 {
-                    b.skip(9)?;
-                    0
-                } else {
-                    LOOKUP[2].read(b)?
-                };
-                v << (blocks - 6) | b.get(blocks - 6)?
-            } else if intra {
-                (1 << blocks) - 1
-            } else {
-                0
-            };
-            for j in (0..blocks).filter(|j| pattern >> (blocks - 1 - j) & 1 != 0) {
-                let component = if j < 4 { 0 } else { 1 + (j & 1) };
-                self.block(b, intra, component, &mut slice, &mut coef)?;
-                idct::inverse(&mut coef);
-                let (sx, sy) = if j < 4 { (0, 0) } else { s.shifts() };
-                // Position in units of blocks.
-                let (bx, by) = if j < 4 {
-                    (j & 1, j >> 1)
-                } else {
-                    (j >> 3, j >> 1 & 1)
-                };
-                let stride = current.strides[component];
-                let (mut first, mut step) = if field {
-                    (own * stride, 2 * stride)
-                } else {
-                    (0, stride)
-                };
-                first += ((place.1 * 16) >> sy) * step + ((place.0 * 16) >> sx) + 8 * bx;
-                if interlaced && sy == 0 {
-                    first += by * step;
-                    step *= 2
-                } else {
-                    first += 8 * by * step
-                }
-                let plane = &mut current.planes[component][first..];
-                for (j, c) in coef.as_chunks::<8>().0.iter().enumerate() {
-                    for (v, &c) in plane[j * step..][..8].iter_mut().zip(c) {
-                        *v = (c + if intra { 0 } else { *v as i32 }).clamp(0, 255) as u8
-                    }
-                }
-            }
+            let place = (cursor % columns, cursor / columns);
+            let mut mb = Macroblock::read_header(b, self.p, &mut slice, place)?;
+            self.prediction(current, b, &mut slice, &mut mb)?;
+            self.residual(current, b, &mut slice, &mb)?;
             current.filled[cursor] = true;
-            last = Some(mode);
-            cursor += 1;
+            slice.last = Some(mb.mode);
+            slice.cursor += 1;
         }
-        last.map(|_| ())
+        slice.last.map(|_| ())
+    }
+
+    fn skip(&self, c: &mut Current, s: &mut Slice, gap: usize) -> Option<()> {
+        let Some(last) = s.last else {
+            s.cursor += gap;
+            return Some(());
+        };
+        if gap == 0 {
+            return Some(());
+        }
+        s.dc = s.reset;
+        if self.p.kind == 2 {
+            s.mv = Default::default()
+        }
+        let mode = if self.p.kind == 2 { 8 } else { last & 12 };
+        if mode == 0 || s.cursor < c.open || s.cursor + gap > c.filled.len() {
+            return None;
+        }
+        let m = Motion {
+            vectors: self.scaled(&s.mv),
+            select: [[s.own; 2]; 2],
+        };
+        let columns = self.s.columns;
+        for _ in 0..gap {
+            let place = (s.cursor % columns, s.cursor / columns);
+            self.mix(c, place, mode, s.still, &m, &mut s.out)?;
+            self.put(c, place, &s.out);
+            c.filled[s.cursor] = true;
+            s.cursor += 1;
+        }
+        Some(())
+    }
+
+    fn prediction(
+        &self,
+        current: &mut Current,
+        b: &mut Bits,
+        s: &mut Slice,
+        mb: &mut Macroblock,
+    ) -> Option<()> {
+        let m = self.read_motion_vectors(b, s, mb)?;
+        if !mb.intra {
+            s.dc = s.reset;
+            if self.p.kind == 2 && mb.mode & 8 == 0 {
+                s.mv = Default::default();
+                mb.kind = s.still;
+                mb.mode |= 8
+            }
+            self.mix(current, mb.place, mb.mode, mb.kind, &m, &mut s.out)?;
+            self.put(current, mb.place, &s.out);
+        }
+        Some(())
+    }
+
+    fn read_motion_vectors(
+        &self,
+        bits: &mut Bits,
+        s: &mut Slice,
+        mb: &Macroblock,
+    ) -> Option<Motion> {
+        let mut m = Motion {
+            vectors: Default::default(),
+            select: [[s.own; 2]; 2],
+        };
+        if mb.intra && !self.p.conceal {
+            s.mv = Default::default()
+        } else {
+            for d in 0..2 {
+                if mb.mode & (8 >> d) != 0 || mb.intra && d == 0 {
+                    self.vectors(bits, d, mb.kind, &mut s.mv, &mut m)?
+                }
+            }
+            if mb.intra {
+                bits.skip(1)?
+            }
+        }
+        Some(m)
     }
     // Half sample vectors of the predictors.
     fn scaled(&self, mv: &[[Vector; 2]; 2]) -> [[Vector; 2]; 2] {

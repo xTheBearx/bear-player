@@ -450,6 +450,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/mp2.rs`](../src/mp2.rs) | Layer II. |
 | [`src/mp3.rs`](../src/mp3.rs) | MPEG-1/2/2.5 Layer III. |
 | [`src/mpeg/indexed.rs`](../src/mpeg/indexed.rs) | Build and seek a display-order index for MPEG elementary streams. |
+| [`src/mpeg/slice/coefficients.rs`](../src/mpeg/slice/coefficients.rs) | Decode MPEG block coefficients and add transformed samples to a plane. |
 | [`src/mpeg/slice.rs`](../src/mpeg/slice.rs) | Reconstruct and conceal MPEG macroblocks within a slice. |
 | [`src/mpeg/tests.rs`](../src/mpeg/tests.rs) | MPEG picture order, recovery and interlaced decoding cases. |
 | [`src/mpeg.rs`](../src/mpeg.rs) | ISO/IEC 11172-2 and 13818-2 (H.262) up to the 4:2:2 and High profiles without scalability. |

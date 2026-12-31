@@ -5,13 +5,13 @@ mod hybrid;
 mod spectral;
 mod transient;
 mod vectors;
-use transient::Transient;
 use crate::{
     Media, aac,
     bits::Bits,
     mix,
     surround::{Mixed, Pcm},
 };
+use transient::Transient;
 const H: [[i32; 50]; 3] = [
     [
         1232, 1232, 1088, 1024, 992, 960, 944, 944, 928, 928, 928, 928, 928, 912, 912, 912, 896,

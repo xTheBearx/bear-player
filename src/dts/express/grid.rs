@@ -1,6 +1,14 @@
 //! Read residual grids and reconstruct each pair of frequency bands.
 use super::*;
 
+/// Stream order determines the quantizer, while the decoded band indexes
+/// the sample buffers.
+#[derive(Clone, Copy)]
+struct Slot {
+    index: usize,
+    band: usize,
+}
+
 impl Express {
     /// Both grids of a pair of channels and its samples in two parts.
     pub(super) fn residual(&mut self, pair: usize, parts: [&[u8]; 4]) -> Option<()> {
@@ -132,30 +140,22 @@ impl Express {
         Some(())
     }
     /// The second grid has a scale for every other sample.
-    fn second_grid(&mut self, b: &mut Low, p: Both, parts: std::ops::Range<usize>, other: bool) {
+    fn second_grid(
+        &mut self,
+        b: &mut Low,
+        p: Both,
+        grid_parts: std::ops::Range<usize>,
+        other: bool,
+    ) {
         let s = self.setup;
-        for i in parts.start..parts.end.min(part_of(&SECOND, s.bands - 1) + 1) {
+        let end = grid_parts.end.min(part_of(&SECOND, s.bands - 1) + 1);
+        for i in grid_parts.start..end {
             for c in p.a..=p.b {
-                if (c != p.a && SECOND[i] >= s.mono) != other {
-                    if !other {
-                        self.channels[c].grids.second[i] = self.channels[p.a].grids.second[i]
-                    }
-                    continue;
-                }
-                let v = &mut self.channels[c].grids.second[i];
-                v.fill(0);
-                for v in v.as_chunks_mut::<8>().0 {
-                    if b.left() < 1 {
-                        break;
-                    }
-                    if b.flag() {
-                        for v in v {
-                            if b.short(20) {
-                                break;
-                            }
-                            *v = b.code(FINE) as u8
-                        }
-                    }
+                if (c != p.a && SECOND[i] >= s.mono) == other {
+                    fine_scales(b, &mut self.channels[c].grids.second[i]);
+                } else if !other {
+                    let values = self.channels[p.a].grids.second[i];
+                    self.channels[c].grids.second[i] = values;
                 }
             }
         }
@@ -199,129 +199,102 @@ impl Express {
     ) -> Option<()> {
         let s = self.setup;
         for i in bands {
-            let band = if i < 6 {
-                i
-            } else if other && i < s.pair {
-                self.order[i] as usize
-            } else {
-                if b.short(28) {
-                    break;
-                }
-                let v = b.get(s.limited + 3).max(6);
-                self.order[i] = v as u8;
-                v
+            let Some(band) = self.index(b, i, other) else {
+                break;
             };
             if band >= s.bands {
                 return None;
             }
-            if i == 12 {
-                for v in 4..s.plain {
-                    self.third_grid(b, p, v, other)
-                }
-            } else if i < 12 && band >= 4 {
-                self.third_grid(b, p, band, other)
+            let slot = Slot { index: i, band };
+            self.update_grid(b, p, slot, other);
+            if p.a != p.b && !self.flags(b, p, band, other) {
+                break;
             }
-            let pair = &mut self.pairs[p.pair];
-            if p.a != p.b {
-                if b.short(20) {
-                    break;
-                }
-                if !other || band >= s.pair {
-                    pair.opposite[band] = b.get(8) as u8
-                }
-                if other && band >= s.mono {
-                    pair.exchanged[band] = b.get(8) as u8
-                }
-            }
-            let quantizer = pair.quantizers[i];
-            if quantizer == 0 {
-                return None;
-            }
-            if i < s.pair && band >= s.mono {
-                if !other {
-                    self.band(b, p.a, band, quantizer, false)
-                } else if p.a != p.b {
-                    self.band(b, p.b, band, quantizer, true)
-                }
-            } else {
-                self.band(b, p.a, band, quantizer, false);
-                if p.a != p.b {
-                    self.band(b, p.b, band, quantizer, false)
-                }
-            }
+            self.decode_channels(b, p, slot, other)?;
         }
         Some(())
     }
+
+    fn decode_channels(
+        &mut self,
+        b: &mut Low,
+        p: Both,
+        Slot { index, band }: Slot,
+        other: bool,
+    ) -> Option<()> {
+        let q = self.pairs[p.pair].quantizers[index];
+        if q == 0 {
+            return None;
+        }
+        let split = index < self.setup.pair && band >= self.setup.mono;
+        if !split || !other {
+            self.band(b, (p.a, band), q, false);
+        }
+        if p.a != p.b && (!split || other) {
+            self.band(b, (p.b, band), q, split);
+        }
+        Some(())
+    }
+
+    fn index(&mut self, b: &mut Low, i: usize, other: bool) -> Option<usize> {
+        if i < 6 {
+            return Some(i);
+        }
+        if other && i < self.setup.pair {
+            return Some(self.order[i] as usize);
+        }
+        if b.short(28) {
+            return None;
+        }
+        let band = b.get(self.setup.limited + 3).max(6);
+        self.order[i] = band as u8;
+        Some(band)
+    }
+
+    fn update_grid(&mut self, b: &mut Low, p: Both, slot: Slot, other: bool) {
+        let Slot { index: i, band } = slot;
+        if i == 12 {
+            for v in 4..self.setup.plain {
+                self.third_grid(b, p, v, other)
+            }
+        } else if i < 12 && band >= 4 {
+            self.third_grid(b, p, band, other)
+        }
+    }
+
+    fn flags(&mut self, b: &mut Low, p: Both, band: usize, alt: bool) -> bool {
+        if b.short(20) {
+            return false;
+        }
+        let pair = &mut self.pairs[p.pair];
+        if !alt || band >= self.setup.pair {
+            pair.opposite[band] = b.get(8) as u8
+        }
+        if alt && band >= self.setup.mono {
+            pair.exchanged[band] = b.get(8) as u8
+        }
+        true
+    }
+
     pub(super) fn random(&mut self, scale: f32) -> f32 {
         self.random = self.random.wrapping_mul(1103515245).wrapping_add(12345);
         self.random as f32 * scale
     }
     /// The samples of one band, with noise in place of missing ones.
-    fn band(&mut self, b: &mut Low, channel: usize, band: usize, quantizer: u8, whole: bool) {
+    fn band(
+        &mut self,
+        b: &mut Low,
+        (channel, band): (usize, usize),
+        quantizer: u8,
+        whole_band: bool,
+    ) {
         if b.short(20) {
             return;
         }
         let second = b.flag();
         let out = &mut self.channels[channel].times[band][PAST..];
-        let mut n = 0;
-        let mut put = |v: f32| {
-            if let Some(o) = out.get_mut(n) {
-                *o = v;
-                n += 1
-            }
-        };
-        let left = b.left().max(0) as usize;
-        match quantizer {
-            1 => {
-                for _ in 0..(left / 8).min(TIMES / 8) {
-                    let code = b.get(8);
-                    (0..8).for_each(|k| put([-0.47, 0.47][code >> k & 1]))
-                }
-            }
-            2 if second => {
-                for _ in 0..TIMES {
-                    if b.left() < 2 {
-                        break;
-                    }
-                    put(if b.flag() {
-                        [-0.645, 0.645][b.get(1)]
-                    } else {
-                        0.
-                    })
-                }
-            }
-            2 => {
-                for _ in 0..(left / 8).min(TIMES.div_ceil(5)) {
-                    // Digits with the most significant first. Others are zero.
-                    let code = Some(b.get(8)).filter(|&v| v < 243).unwrap_or(121);
-                    for d in [81, 27, 9, 3, 1] {
-                        put([-0.645, 0., 0.645][code / d % 3])
-                    }
-                }
-            }
-            3 => {
-                for _ in 0..(left / 7).min(TIMES.div_ceil(3)) {
-                    let code = Some(b.get(7)).filter(|&v| v < 125).unwrap_or(62);
-                    for d in [25, 5, 1] {
-                        put([-0.875, -0.375, 0., 0.375, 0.875][code / d % 5])
-                    }
-                }
-            }
-            4 => {
-                for _ in 0..TIMES {
-                    if b.left() < 6 {
-                        break;
-                    }
-                    put(LEVELS[b.code(LEVEL) as usize & 7])
-                }
-            }
-            _ => {
-                for _ in 0..(left / 4).min(TIMES) {
-                    put(b.get(4) as f32 * 0.175 - 1.3125)
-                }
-            }
-        }
-        if whole && b.left() < 20 {
+        let n = quantized(b, quantizer, second, out);
+        if whole_band && b.left() < 20 {
             return;
         }
         let scale = self.setup.noise(band);
@@ -329,5 +302,123 @@ impl Express {
             self.channels[channel].times[band][PAST + i] = self.random(scale)
         }
         self.channels[channel].grids.present |= 1 << band
+    }
+}
+
+fn fine_scales(b: &mut Low, values: &mut [u8; 64]) {
+    values.fill(0);
+    for group in values.as_chunks_mut::<8>().0 {
+        if b.left() < 1 {
+            break;
+        }
+        if !b.flag() {
+            continue;
+        }
+        for v in group {
+            if b.short(20) {
+                break;
+            }
+            *v = b.code(FINE) as u8;
+        }
+    }
+}
+
+/// A packed code may extend past the end of the band. Consume the whole
+/// code but store only the samples that fit.
+fn quantized(b: &mut Low, q: u8, second: bool, out: &mut [f32]) -> usize {
+    let mut n = 0;
+    let mut put = |v: f32| {
+        if let Some(o) = out.get_mut(n) {
+            *o = v;
+            n += 1
+        }
+    };
+    match q {
+        2 if second => sparse_levels(b, put),
+        4 => {
+            for _ in 0..TIMES {
+                if b.left() < 6 {
+                    break;
+                }
+                put(LEVELS[b.code(LEVEL) as usize & 7])
+            }
+        }
+        _ => packed_levels(b, q, put),
+    }
+    n
+}
+
+fn sparse_levels(b: &mut Low, mut put: impl FnMut(f32)) {
+    for _ in 0..TIMES {
+        if b.left() < 2 {
+            break;
+        }
+        put(if b.flag() {
+            [-0.645, 0.645][b.get(1)]
+        } else {
+            0.
+        })
+    }
+}
+
+fn packed_levels(b: &mut Low, quantizer: u8, mut put: impl FnMut(f32)) {
+    let left = b.left().max(0) as usize;
+    match quantizer {
+        1 => {
+            for _ in 0..(left / 8).min(TIMES / 8) {
+                let code = b.get(8);
+                (0..8).for_each(|k| put([-0.47, 0.47][code >> k & 1]))
+            }
+        }
+        2 => ternary(b, left, put),
+        3 => {
+            for _ in 0..(left / 7).min(TIMES.div_ceil(3)) {
+                let code = Some(b.get(7)).filter(|&v| v < 125).unwrap_or(62);
+                for d in [25, 5, 1] {
+                    put([-0.875, -0.375, 0., 0.375, 0.875][code / d % 5])
+                }
+            }
+        }
+        _ => {
+            for _ in 0..(left / 4).min(TIMES) {
+                put(b.get(4) as f32 * 0.175 - 1.3125)
+            }
+        }
+    }
+}
+
+fn ternary(b: &mut Low, left: usize, mut put: impl FnMut(f32)) {
+    for _ in 0..(left / 8).min(TIMES.div_ceil(5)) {
+        // Digits with the most significant first. Others are zero.
+        let code = Some(b.get(8)).filter(|&v| v < 243).unwrap_or(121);
+        for d in [81, 27, 9, 3, 1] {
+            put([-0.645, 0., 0.645][code / d % 3])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_ternary_samples_consume_the_last_partial_group() {
+        let mut data = [242; 27];
+        data[0] = 243;
+        let mut b = Low::new(&data);
+        let mut out = [1.; TIMES];
+        assert_eq!(quantized(&mut b, 2, false, &mut out), TIMES);
+        assert_eq!(&out[..5], &[0.; 5]);
+        assert_eq!(&out[5..], &[0.645_f32; TIMES - 5]);
+        assert_eq!(b.left(), 8);
+    }
+
+    #[test]
+    fn short_second_grid_zeros_unavailable_scales() {
+        let mut b = Low::new(&[1, 0]);
+        let mut scales = [42; 64];
+        fine_scales(&mut b, &mut scales);
+        assert_eq!(b.left(), 0);
+        assert_eq!(scales, [0; 64]);
     }
 }

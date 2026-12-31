@@ -47,3 +47,16 @@ class Documentation(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertIn("[protection]", text[positions[0]:positions[1]])
         self.assertIn("docs/HELP.md#all-keys", text)
+
+    def test_installer_document_paths(self):
+        setup = ROOT / "packaging/windows.iss"
+        script = setup.read_text(encoding="utf-8")
+        for path in (
+            "docs/DECODERS.md", "docs/HELP.md", "docs/ROADMAP.md",
+            "docs/STANDARDS.md", "docs/images/player-dark.png",
+            "packaging/icon.png",
+        ):
+            name = Path(path)
+            folder = str(name.parent).replace("/", "\\")
+            entry = f'{name.name}"; DestDir: "{{app}}\\{folder}"'
+            self.assertIn(entry, script)

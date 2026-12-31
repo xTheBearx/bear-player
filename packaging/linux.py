@@ -80,16 +80,23 @@ MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mp
         staging / "usr/share/icons/hicolor/256x256/apps/bear-player.png",
     )
     shutil.copy2(binary, staging / "usr/bin/bear-player")
-    for file in (
+    manual = Path("usr/share/doc/bear-player")
+    documents = [
         "README.md",
         "docs/DECODERS.md",
         "docs/STANDARDS.md",
         "docs/ROADMAP.md",
+        "docs/HELP.md",
+        "docs/images/player-dark.png",
+        "packaging/icon.png",
         "LICENSE",
         "THIRD-PARTY.txt",
-        "packaging/bindings.txt",
-    ):
-        shutil.copy(root / file, staging / "usr/share/doc/bear-player")
+    ]
+    for name in documents:
+        target_file = staging / manual / name
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(root / name, target_file)
+    shutil.copy(root / "packaging/bindings.txt", staging / manual)
     (staging / "usr/share/doc/bear-player/copyright").write_text("""Bear Player
 Copyright (C) 2026 xTheBearx and contributors
 Source: https://github.com/xTheBearx/bear-player
@@ -116,3 +123,5 @@ THIRD-PARTY.txt beside this file.
     assert (check / "usr/bin/bear-player").read_bytes() == binary.read_bytes()
     assert (check / "usr/share/applications/bear-player.desktop").exists()
     assert (check / "usr/share/icons/hicolor/256x256/apps/bear-player.png").exists()
+    for name in documents:
+        assert (check / manual / name).read_bytes() == (root / name).read_bytes()

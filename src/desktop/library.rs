@@ -4,8 +4,8 @@ use super::*;
 use std::path::Path;
 mod confirm;
 mod edits;
-pub(super) use edits::SaveTarget;
 pub(super) use confirm::Decision;
+pub(super) use edits::SaveTarget;
 #[derive(Default)]
 struct Tab {
     edits: edits::Edits,
