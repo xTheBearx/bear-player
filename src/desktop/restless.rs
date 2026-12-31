@@ -26,6 +26,8 @@ pub struct Beat {
     scanning: bool,
     scan_row: Option<Rect>,
     replace_row: Option<Rect>,
+    quit_row: Option<Rect>,
+    confirm_quit: Option<Rect>,
     pos: f64,
     shown: Option<usize>,
     about: String,
@@ -77,7 +79,9 @@ pub fn beat(p: &mut Player) {
         ready: m.is_some_and(|m| m.video && !m.still),
         scanning: crate::antivirus::enabled(),
         scan_row: scan.map(|b| b.0),
-        replace_row: focus::replace_row(p),
+        replace_row: focus::discard_row(p, p.ui.lib.replacing_queue()),
+        quit_row: focus::quit_row(&p.ui.buttons),
+        confirm_quit: focus::discard_row(p, p.ui.lib.quitting_player()),
         pos: p.pos,
         shown: m.and_then(|m| m.shown),
         about: format!(
@@ -192,13 +196,18 @@ impl Hand {
     }
     fn button(&mut self, down: bool) {
         let ((x, y), window_id) = (self.mouse, self.window);
-        let (timestamp, which, clicks, mouse_btn) = (0, 0, 1, MouseButton::Left);
+        // Exercise hover over Quit. Only request exit at the end of a run.
+        let quit = self.look().quit_row;
+        if down && quit.is_some_and(|r| r.contains_point((x, y))) {
+            return;
+        }
+        let (timestamp, which, clicks) = (0, 0, 1);
         self.push(if down {
             Event::MouseButtonDown {
                 timestamp,
                 window_id,
                 which,
-                mouse_btn,
+                mouse_btn: MouseButton::Left,
                 clicks,
                 x,
                 y,
@@ -208,7 +217,7 @@ impl Hand {
                 timestamp,
                 window_id,
                 which,
-                mouse_btn,
+                mouse_btn: MouseButton::Left,
                 clicks,
                 x,
                 y,
@@ -459,6 +468,7 @@ fn restless() {
             // The loop may never look at an event again.
             std::process::exit(3)
         }
+        hand.finish();
         let seen = SEEN.lock().unwrap();
         println!(
             "{rounds} rounds, {} menus, {} file dialogs, longest pause {:?}",
@@ -466,7 +476,6 @@ fn restless() {
             seen.1,
             hand.worst
         );
-        hand.push(Event::Quit { timestamp: 0 })
     });
     let end = run(p, c, ctx, font);
     OVER.store(true, Ordering::Relaxed);

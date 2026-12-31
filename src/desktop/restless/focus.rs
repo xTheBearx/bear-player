@@ -7,10 +7,25 @@ use library::Decision;
 // Inject them into the collected batch before the normal event dispatcher.
 static DEVICES: AtomicBool = AtomicBool::new(false);
 
-/// Locate the button only when replacing the synthetic queue. Never
-/// authorize another operation that happens to share the same dialog.
-pub(super) fn replace_row(p: &Player) -> Option<Rect> {
-    if p.ui.menu != Some(Menu::Unsaved) || !p.ui.lib.replacing_queue() {
+pub(super) fn quit_row(buttons: &[(Rect, Action)]) -> Option<Rect> {
+    buttons.iter().find_map(|(r, a)| match a {
+        Action::Quit => Some(*r),
+        _ => None,
+    })
+}
+
+#[test]
+fn reserve_only_the_quit_button_for_shutdown() {
+    let scan = Rect::new(0, 100, 200, 24);
+    let exit = Rect::new(0, 124, 200, 24);
+    let rows = [(scan, Action::Scan), (exit, Action::Quit)];
+    assert_eq!(quit_row(&rows), Some(exit));
+    assert_eq!(quit_row(&rows[..1]), None);
+}
+
+/// Never authorize another operation that shares the same dialog.
+pub(super) fn discard_row(p: &Player, expected: bool) -> Option<Rect> {
+    if !expected || p.ui.menu != Some(Menu::Unsaved) {
         return None;
     }
     p.ui.buttons.iter().find_map(|(r, action)| match action {
@@ -40,6 +55,32 @@ pub(in crate::desktop) fn inject(mut list: Vec<Event>) -> Vec<Event> {
 }
 
 impl Hand {
+    fn click_row(&mut self, row: Rect) {
+        let at = row.center();
+        self.go(at.x, at.y, false);
+        self.button(true);
+        self.button(false);
+    }
+
+    /// Close through the normal event loop even after random queue edits.
+    pub(super) fn finish(&mut self) {
+        assert!(!OVER.load(Ordering::Acquire), "Premature player exit");
+        self.push(Event::Quit { timestamp: 0 });
+        let start = Instant::now();
+        let mut answered = false;
+        while !OVER.load(Ordering::Acquire) {
+            let state = self.look();
+            if !answered && let Some(row) = state.confirm_quit {
+                self.click_row(row);
+                answered = true;
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                panic!("Quit did not finish, {}", state.about);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub(super) fn restore_film(&mut self, film: &str) {
         let scan = self.initial_scan;
         let ready = |b: &Beat| b.ready && b.scanning == scan;
@@ -51,10 +92,7 @@ impl Hand {
             ready(b) || b.replace_row.is_some()
         });
         if let Some(row) = self.look().replace_row {
-            let at = row.center();
-            self.go(at.x, at.y, false);
-            self.button(true);
-            self.button(false);
+            self.click_row(row);
             self.until("The confirmed film does not open", ready);
         }
     }

@@ -87,8 +87,10 @@ its generated clip. This keeps the playback check independent of ClamAV.
 The installed player still blocks a file if a requested scan cannot run.
 
 The focus test also restores its generated film after random queue edits.
-It clicks **Discard changes** only for the requested replacement of that
-temporary queue. The window must continue to respond and the film must
+It clicks **Discard changes** only for its own temporary queue when
+replacing the film or confirming shutdown. The random clicks avoid Quit.
+The driver sends the quit event explicitly and waits for shutdown.
+The window must continue to respond and the film must
 advance both the playback clock and the displayed frame after focus returns.
 Use `python3 tests/restless.py --first 6 --seeds 1` to exercise the
 transport after clicking a slider.
