@@ -222,7 +222,10 @@ def windows(rig):
         assert raw==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
         actual=array.array("f",raw)[::2]
-        ref=array.array("f",rig.ff("-i",stem+".wav","-af","asetpts=N/SR/TB","-f","f32le","-"))
+        ref=array.array("f",rig.ff(
+            "-i",stem+".wav","-af","asetpts=N/SR/TB",
+            "-f","f32le","-"
+        ))
         assert len(actual)==len(ref)==(len(sequence)-1)*full
         error=max(abs(a-b) for a,b in zip(actual,ref))
         print(stem,"peak error",error,"signal",max(ref))
@@ -242,7 +245,10 @@ def flags(rig):
                             (24000,1024,2),(32000,1024,1),(48000,2048,1)]:
         stride=round(full*16000/rate)
         width=3 if full==2048 else 2
-        fmt=pack("<HHIIHHHHH",0x160,1,rate,16000,stride,16,4,0,20 if width==3 else 12)
+        fmt=pack(
+            "<HHIIHHHHH",0x160,1,rate,16000,stride,
+            16,4,0,20 if width==3 else 12
+        )
         for shift in range(1,full.bit_length()-7):
             stem=f"compact-noise-{rate}-{shift}"
             size=f"{shift:0{width}b}"
@@ -265,8 +271,10 @@ def flags(rig):
                 sizes.extend([shift,0 if i%5==2 else shift])
                 if i%5==2:
                     # Signal a full block next, then return to short windows.
-                    packets.extend([short[:-width-1]+"0"*(width+1),
-                                    size+"10101000"+"0"*flags+lsp+"000"*8+"011110"])
+                    packets.extend([
+                        short[:-width-1]+"0"*(width+1),
+                        size+"10101000"+"0"*flags+lsp+"000"*8+"011110",
+                    ])
                 else:
                     packets.extend([short,silent])
             data = b"".join(
@@ -284,12 +292,16 @@ def flags(rig):
             (rig.root / (stem + ".wav")).write_bytes(
                 b"RIFF" + pack("<I", len(body)) + body
             )
-            rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            rig.ff("-i",stem+".wav","-c","copy",
+                "-packet_size","512",stem+".wma")
             raw=rig.example("pcm",stem+".wav")
             assert raw==rig.example("pcm",stem+".wma")
             rig.example("seek",stem+".wav",stem+".wma")
             actual=array.array("f",raw)[::2]
-            ref=array.array("f",rig.ff("-i",stem+".wav","-af","asetpts=N/SR/TB","-f","f32le","-"))
+            ref=array.array("f",rig.ff(
+                "-i",stem+".wav","-af","asetpts=N/SR/TB",
+                "-f","f32le","-"
+            ))
             assert len(actual)==len(ref)==(len(packets)-1)*full
             error=max(abs(a-b) for a,b in zip(actual,ref))
             print(stem,"peak error",error,"signal",max(ref))
@@ -415,7 +427,8 @@ def pairs(rig):
             wave[start-4:start]=len(frames).to_bytes(4,"little")
             wave[4:8]=(len(wave)-8).to_bytes(4,"little")
             (rig.root/(stem+".wav")).write_bytes(wave)
-            rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            rig.ff("-i",stem+".wav","-c","copy",
+                "-packet_size","512",stem+".wma")
             expected=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
             actual=array.array("f",rig.example("pcm",stem+".wma"))
             assert len(actual)==2*len(expected) and max(expected)>0.00001
@@ -554,7 +567,8 @@ def transitions(rig):
             wave[4:8]=(len(wave)-8).to_bytes(4,"little")
             name=f"{stem}-split-{prefix}"
             (rig.root/(name+".wav")).write_bytes(wave)
-            rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+            rig.ff("-i",name+".wav","-c","copy",
+                "-packet_size","512",name+".wma")
             assert (
                 pcm.tobytes()
                 == rig.example("pcm", name + ".wav")

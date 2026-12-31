@@ -16,7 +16,8 @@
 using Microsoft::WRL::ComPtr;
 static void check(HRESULT status, const char* step) {
     if (FAILED(status)) {
-        std::fprintf(stderr, "%s failed (0x%08lX)\n", step, static_cast<unsigned long>(status));
+        std::fprintf(stderr, "%s failed (0x%08lX)\n", step,
+            static_cast<unsigned long>(status));
         throw status;
     }
 }
@@ -30,7 +31,8 @@ static WAVEFORMATEX wave(IWMMediaProps* props, DWORD* mask = nullptr) {
     auto type = reinterpret_cast<WM_MEDIA_TYPE*>(data.data());
     CHECK(props->GetMediaType(type, &size));
     if (type->formattype != WMFORMAT_WaveFormatEx ||
-        !type->pbFormat || type->cbFormat < sizeof(WAVEFORMATEX)) throw E_INVALIDARG;
+        !type->pbFormat || type->cbFormat < sizeof(WAVEFORMATEX))
+            throw E_INVALIDARG;
     auto fmt = *reinterpret_cast<WAVEFORMATEX*>(type->pbFormat);
     if (fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE
         && type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE)) {
@@ -53,7 +55,8 @@ static bool pcm(IWMMediaProps* props, DWORD rate, WORD channels) {
         fmt.nBlockAlign == 2 * channels;
 }
 
-static void encode(IWMProfileManager* manager, IWMStreamConfig* config, DWORD rate, WORD channels) {
+static void encode(IWMProfileManager* manager, IWMStreamConfig* config,
+    DWORD rate, WORD channels) {
     ComPtr<IWMProfile> profile;
     CHECK(manager->CreateEmptyProfile(WMT_VER_9_0, &profile));
     CHECK(config->SetStreamNumber(1));
@@ -93,7 +96,8 @@ static void encode(IWMProfileManager* manager, IWMStreamConfig* config, DWORD ra
         if (source.bad() || bytes % (channels * 2)) throw E_FAIL;
         if (!bytes) break;
         CHECK(sample->SetLength(bytes));
-        CHECK(writer->WriteSample(0, frames * 10000000ULL / rate, 0, sample.Get()));
+        CHECK(writer->WriteSample(0, frames * 10000000ULL / rate,
+            0, sample.Get()));
         frames += bytes / (channels * 2);
     }
     CHECK(writer->EndWriting());
@@ -107,7 +111,8 @@ static void reference(DWORD rate, WORD channels) {
     if (channels > 2) {
         BOOL discrete = TRUE;
         DWORD speakers = 0; // DSSPEAKER_DIRECTOUT
-        CHECK(reader->SetOutputSetting(0, g_wszEnableDiscreteOutput, WMT_TYPE_BOOL,
+        CHECK(reader->SetOutputSetting(0, g_wszEnableDiscreteOutput,
+            WMT_TYPE_BOOL,
             reinterpret_cast<BYTE*>(&discrete), sizeof(discrete)));
         CHECK(reader->SetOutputSetting(0, g_wszSpeakerConfig, WMT_TYPE_DWORD,
             reinterpret_cast<BYTE*>(&speakers), sizeof(speakers)));
@@ -133,7 +138,8 @@ static void reference(DWORD rate, WORD channels) {
         QWORD time = 0, duration = 0;
         DWORD flags = 0, output = 0;
         WORD stream = 0;
-        HRESULT hr = reader->GetNextSample(1, &sample, &time, &duration, &flags, &output, &stream);
+        HRESULT hr = reader->GetNextSample(1, &sample, &time,
+            &duration, &flags, &output, &stream);
         if (hr == NS_E_NO_MORE_SAMPLES) break;
         CHECK(hr);
         BYTE* data = nullptr;
@@ -165,7 +171,8 @@ static void voice_class(IWMStreamConfig* config, const char* mode) {
     WMT_ATTR_DATATYPE type;
     CHECK(vault->GetPropertyByName(g_wszMusicSpeechClassMode, &type,
         reinterpret_cast<BYTE*>(stored), &size));
-    if (type != WMT_TYPE_STRING || size != bytes || std::memcmp(value.c_str(), stored, bytes))
+    if (type != WMT_TYPE_STRING || size != bytes ||
+        std::memcmp(value.c_str(), stored, bytes))
         throw E_FAIL;
     std::printf("requested WMA Voice class %s\n", mode);
 }
@@ -183,24 +190,31 @@ static int generate(int tag, DWORD rate, WORD channels, bool vbr,
         if (vbr) {
             BOOL on = TRUE;
             DWORD passes = 1;
-            if (FAILED(codecs->SetCodecEnumerationSetting(WMMEDIATYPE_Audio, i, g_wszVBREnabled,
+            if (FAILED(codecs->SetCodecEnumerationSetting(
+                WMMEDIATYPE_Audio, i, g_wszVBREnabled,
                     WMT_TYPE_BOOL, reinterpret_cast<BYTE*>(&on), sizeof(on))) ||
-                FAILED(codecs->SetCodecEnumerationSetting(WMMEDIATYPE_Audio, i, g_wszNumPasses,
-                    WMT_TYPE_DWORD, reinterpret_cast<BYTE*>(&passes), sizeof(passes)))) continue;
+                FAILED(codecs->SetCodecEnumerationSetting(
+                    WMMEDIATYPE_Audio, i, g_wszNumPasses,
+                    WMT_TYPE_DWORD, reinterpret_cast<BYTE*>(&passes),
+                        sizeof(passes)))) continue;
         }
         DWORD formats = 0;
-        if (FAILED(codecs->GetCodecFormatCount(WMMEDIATYPE_Audio, i, &formats))) continue;
+        if (FAILED(codecs->GetCodecFormatCount(
+            WMMEDIATYPE_Audio, i, &formats))) continue;
         for (DWORD j = 0; j < formats; ++j) {
             ComPtr<IWMStreamConfig> config;
-            if (FAILED(codecs->GetCodecFormat(WMMEDIATYPE_Audio, i, j, &config))) continue;
+            if (FAILED(codecs->GetCodecFormat(
+                WMMEDIATYPE_Audio, i, j, &config))) continue;
             ComPtr<IWMMediaProps> props;
             CHECK(config.As(&props));
             auto fmt = wave(props.Get());
             if (fmt.wFormatTag != tag || fmt.nSamplesPerSec != rate
                     || fmt.nChannels != channels) continue;
             if (!list && index) { --index; continue; }
-            std::printf("codec %lu format %lu tag %04x rate %lu channels %u bytes/sec %lu\n",
-                i, j, static_cast<unsigned>(tag), rate, static_cast<unsigned>(channels),
+            std::printf("codec %lu format %lu tag %04x rate %lu "
+                        "channels %u bytes/sec %lu\n",
+                i, j, static_cast<unsigned>(tag), rate,
+                    static_cast<unsigned>(channels),
                 fmt.nAvgBytesPerSec);
             if (list) continue;
             std::fflush(stdout);
@@ -222,13 +236,15 @@ int main(int argc, char** argv) {
     int status = 1;
     try {
         if (capture) {
-            // Decode a supplied test signal without passing it through an encoder.
-            reference(std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])));
+            // Decode the supplied signal directly.
+            reference(std::atoi(argv[2]),
+                static_cast<WORD>(std::atoi(argv[3])));
             status = 0;
         } else {
             status = generate(std::atoi(argv[1]), std::atoi(argv[2]),
                 static_cast<WORD>(std::atoi(argv[3])),
-                std::atoi(argv[4]) != 0, std::atoi(argv[5]), !std::strcmp(argv[5], "list"),
+                std::atoi(argv[4]) != 0, std::atoi(argv[5]),
+                    !std::strcmp(argv[5], "list"),
                 argc == 7 ? argv[6] : nullptr);
         }
     } catch (HRESULT hr) {

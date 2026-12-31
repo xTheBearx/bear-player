@@ -21,13 +21,12 @@ def lossless(rig):
     # -cpu-used 6 -g 1 -crf 0. Flat fields and a three-level palette.
     for name,w,h,frames,encoded in [
         ("av1-0.ivf",256,192,4,
-         "REtJRgAAIABBVjAxAAHAABkAAAABAAAABAAAAAAAAAAuAAAAAAAAAAAAAAASAAoLAAAAA7"
-         "/9+bXyAIAyHRAAgAAAAEsX"
-         "ytby1Mhk4tpr6tU+uSSIPTeyChOALgAAAAEAAAAAAAAAEgAKCwAAAAO//fm18gCAMh0QAI"
-         "AAAABLF9wXO1MhlRVW+rVN"
-         "Rxzyswly3CpvkC4AAAACAAAAAAAAABIACgsAAAADv/35tfIAgDIdEACAAAAASxfr2q1rxr"
-         "3qy+4ebRog/Nmly/3hYfAt"
-         "AAAAAwAAAAAAAAASAAoLAAAAA7/9+bXyAIAyHBAAgAAAAEr4CcbFW6j5rfVqmoMxD9ox1huRW+Q="
+         "REtJRgAAIABBVjAxAAHAABkAAAABAAAABAAAAAAAAAAuAAAAAAAAAAAAAAASAAoL"
+         "AAAAA7/9+bXyAIAyHRAAgAAAAEsXytby1Mhk4tpr6tU+uSSIPTeyChOALgAAAAEA"
+         "AAAAAAAAEgAKCwAAAAO//fm18gCAMh0QAIAAAABLF9wXO1MhlRVW+rVNRxzyswly"
+         "3CpvkC4AAAACAAAAAAAAABIACgsAAAADv/35tfIAgDIdEACAAAAASxfr2q1rxr3q"
+         "y+4ebRog/Nmly/3hYfAtAAAAAwAAAAAAAAASAAoLAAAAA7/9+bXyAIAyHBAAgAAA"
+         "AEr4CcbFW6j5rfVqmoMxD9ox1huRW+Q="
         ),
         ("av1-1.ivf",64,64,1,
          encoded_vector("av1-1")
@@ -68,7 +67,8 @@ def edges(rig):
         stride=(w+1)//2
         uv=stride*((h+1)//2)
         raw=(random.Random(201 if w==320 else 205).randbytes(size+uv*2)
-             if noise else rig.ff("-f","lavfi","-i","testsrc2=size=160x120:rate=4",
+             if noise else rig.ff("-f","lavfi","-i",
+                "testsrc2=size=160x120:rate=4",
                               "-frames:v","4","-f","rawvideo","-"))
         options=["-cpu-used","6","-tiles","1x1"]
         if w==384:
@@ -82,7 +82,8 @@ def edges(rig):
                      "-aom-params","tune-content=screen:sb-size=64"]
         name=f"av1-{w}x{h}.ivf"
         (rig.root/"input.yuv").write_bytes(raw)
-        rig.ff("-f","rawvideo","-pix_fmt","yuv420p","-s",f"{w}x{h}","-i","input.yuv",
+        rig.ff("-f","rawvideo","-pix_fmt",
+           "yuv420p","-s",f"{w}x{h}","-i","input.yuv",
            "-c:v","libaom-av1","-crf","0","-g","1",*options,name)
         actual=rig.example("rgb",name)
         expected=bytearray()
@@ -104,7 +105,8 @@ def edges(rig):
         rng=random.Random(142)
         data=array.array("H",(rng.getrandbits(depth) for _ in range(160*120*3)))
         (rig.root/"deep.yuv").write_bytes(data.tobytes())
-        rig.ff("-f","rawvideo","-pix_fmt",f"yuv420p{depth}le","-s","160x120","-i","deep.yuv",
+        rig.ff("-f","rawvideo","-pix_fmt",
+           f"yuv420p{depth}le","-s","160x120","-i","deep.yuv",
            "-c:v","libaom-av1","-crf","0","-g","1","-cpu-used","6",name)
         rig.compare_video(name,2)
         rig.example("seek",name)
@@ -121,8 +123,8 @@ def grain(rig):
 
 def filtered(rig):
 
-    # Fixed libaom 3.12.1 CRF 32 (0x67bb9d) and filtered intra CRF 43 (0xe03298). Keep the
-    # encoder's transform and filter decisions stable across CI versions.
+    # libaom 3.12.1 CRF 32 (0x67bb9d), filtered intra CRF 43 (0xe03298).
+    # Keep the encoder's transform and filter decisions stable across CI.
     # CRF 25 fixtures cover chroma gradients and mixed 16x16 intra modes.
     # The 80x80 CRF 20 clips exercise split luma and diagonal prediction.
     # Hard edges exercise quantized palettes and 8x16 / 16x8 blocks.
@@ -130,46 +132,48 @@ def filtered(rig):
     # rectangular edge extension and chroma shared by 4x4 luma blocks.
     for vector,(depth,w,h,encoded) in enumerate([
         (8,32,32,
-         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoKAAAAAi"
-         "f+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
+         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoK"
+         "AAAAAif+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
         (8,160,120,
-         "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATIWEACQAAAA"
-         "oAAgAcTI3MljTSl8pkZXJg=="),
+         "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoK"
+         "AAAAA7T/c2vkATIWEACQAAAAoAAgAcTI3MljTSl8pkZXJg=="),
         (10,64,64,
-         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKAAAAAq//m18oCDIQEADAAAAC"
-         "gAAACgGaP5ElEg=="),
+         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoK"
+         "AAAAAq//m18oCDIQEADAAAACgAAACgGaP5ElEg=="),
         (12,32,32,
-         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKQAAAAif+bXyxhDIQEADAAAAC"
-         "gAAAAuWGF2eu9A=="),
+         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoK"
+         "QAAAAif+bXyxhDIQEADAAAACgAAAAuWGF2eu9A=="),
         (12,96,96,
-         "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA+AAAAAAAAAAAAAAASAAoLQAAAAz"
-         "X75tfLGEAyLRQAIyAAgghCS64ADyb2AlCCVsj6KcUrZN56gte9/pDkJIvjgxfmC8+e1GlS"
-         "gA=="),
+         "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA+AAAAAAAAAAAAAAASAAoL"
+         "QAAAAzX75tfLGEAyLRQAIyAAgghCS64ADyb2AlCCVsj6KcUrZN56gte9/pDkJIvj"
+         "gxfmC8+e1GlSgA=="),
         (8,96,96,
-         "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA2AAAAAAAAAAAAAAASAAoKAAAAAz"
-         "X75tfIAjImFAAjIAAAJAAgFVyV/7B8cedv2GVi3Vg2O0b7zpxUz9HmOhrbJ5g="),
+         "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA2AAAAAAAAAAAAAAASAAoK"
+         "AAAAAzX75tfIAjImFAAjIAAAJAAgFVyV/7B8cedv2GVi3Vg2O0b7zpxUz9HmOhrb"
+         "J5g="),
         (8,64,64,
-         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAAq"
-         "//m18gCDIWEACyAAACSwAACtB+5BP1Gwm/YU9oQA=="),
+         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoK"
+         "AAAAAq//m18gCDIWEACyAAACSwAACtB+5BP1Gwm/YU9oQA=="),
         (10,160,160,
-         "REtJRgAAIABBVjAxoACgABkAAAABAAAAAQAAAAAAAABlAAAAAAAAAAAAAAASAAoLAAAAA7"
-         "z8+bXygIAyVBAAjIAAAJAAAArQfuQSrpNQ7W0M2TZS3vyVeGlyJJOgpjd5Uset+9FSX7jZ"
-         "0lzPfZVr0nNZosSw9qDAetBYHmjS1nNlT9vYgUwWTbi5N+GBrMmhPQ=="),
+         "REtJRgAAIABBVjAxoACgABkAAAABAAAAAQAAAAAAAABlAAAAAAAAAAAAAAASAAoL"
+         "AAAAA7z8+bXygIAyVBAAjIAAAJAAAArQfuQSrpNQ7W0M2TZS3vyVeGlyJJOgpjd5"
+         "Uset+9FSX7jZ0lzPfZVr0nNZosSw9qDAetBYHmjS1nNlT9vYgUwWTbi5N+GBrMmh"
+         "PQ=="),
         (12,80,80,
-         "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAAuAAAAAAAAAAAAAAASAAoLQAAAAz"
-         "T55tfLGEAyHRQAIoAAggACS4AADyb7UYEwus9mn6V0B/DOkhIQ"),
+         "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAAuAAAAAAAAAAAAAAASAAoL"
+         "QAAAAzT55tfLGEAyHRQAIoAAggACS4AADyb7UYEwus9mn6V0B/DOkhIQ"),
         (8,80,80,
-         "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAApAAAAAAAAAAAAAAASAAoKAAAAAz"
-         "T55tfIAjIZFAAigAAAJAAIA2RpjRp3uPjdjaavr7mVoA=="),
+         "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAApAAAAAAAAAAAAAAASAAoK"
+         "AAAAAzT55tfIAjIZFAAigAAAJAAIA2RpjRp3uPjdjaavr7mVoA=="),
         (8,64,64,
-         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAnAAAAAAAAAAAAAAASAAoKAAAAAq"
-         "//m18gCDIXFAAsgAAAkAAg2HW8ixU9ARjAN5VGPoA="),
+         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAnAAAAAAAAAAAAAAASAAoK"
+         "AAAAAq//m18gCDIXFAAsgAAAkAAg2HW8ixU9ARjAN5VGPoA="),
         (8,32,32,
-         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAkAAAAAAAAAAAAAAASAAoKAAAAAi"
-         "f+bXyAIDIUFAA0AAAAoAAgxXdYrSnr6FI8E0A="),
+         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAkAAAAAAAAAAAAAAASAAoK"
+         "AAAAAif+bXyAIDIUFAA0AAAAoAAgxXdYrSnr6FI8E0A="),
         (8,16,16,
-         "REtJRgAAIABBVjAxEAAQABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKAAAAAZ"
-         "/5tfIAgDIQFAA0AAAAoAAAo+dHlw18sA=="),
+         "REtJRgAAIABBVjAxEAAQABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoK"
+         "AAAAAZ/5tfIAgDIQFAA0AAAAoAAAo+dHlw18sA=="),
         (8,32,32,
          encoded_vector("filtered32")),
         (8,128,128,
@@ -209,19 +213,23 @@ def gradients(rig):
     rig.example("seek","predicted.ivf")
     # Moving quantized gradients with nonzero inter residuals (libaom, lag 0).
     (rig.root/"gradient-2.ivf").write_bytes(base64.b64decode(
-        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAAAfAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATIPEACCYAAA"
-        "gAAAABqvNTKoPAAAAAEAAAAAAAAAEgAyODADgIAAAEaGYAAAguAIAMJQSMYzkrHeLIIU3h7Xvak7o7C9qdDIvzuD"
-        "K0vU5c1jTH1Gh1h5VInAQgAAAAIAAAAAAAAAEgAyPjAEwQACAEaGYAAAgAAIAMni7gGjF0McoX3ZLqhXhmU990Gs"
-        "YNFn64Hra+5EB5znnEIp1lQjWiJk0hliB0B1QwAAAAMAAAAAAAAAEgAyPzAGwgQEAEaGYAAAguAIAMpOHGD9IPJJ"
-        "gb8BZg/AlhUr1HENl7oHrRZIpbfZlmj/JIFvX3saDOoi5Qe4ibSXhA=="
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAAAfAAAAAAAAAAAAAAASAAoK"
+        "AAAAA7T/c2vkATIPEACCYAAAgAAAABqvNTKoPAAAAAEAAAAAAAAAEgAyODADgIAA"
+        "AEaGYAAAguAIAMJQSMYzkrHeLIIU3h7Xvak7o7C9qdDIvzuDK0vU5c1jTH1Gh1h5"
+        "VInAQgAAAAIAAAAAAAAAEgAyPjAEwQACAEaGYAAAgAAIAMni7gGjF0McoX3ZLqhX"
+        "hmU990GsYNFn64Hra+5EB5znnEIp1lQjWiJk0hliB0B1QwAAAAMAAAAAAAAAEgAy"
+        "PzAGwgQEAEaGYAAAguAIAMpOHGD9IPJJgb8BZg/AlhUr1HENl7oHrRZIpbfZlmj/"
+        "JIFvX3saDOoi5Qe4ibSXhA=="
     ))
     rig.compare_video("gradient-2.ivf",4)
     rig.example("seek","gradient-2.ivf")
     (rig.root/"gradient-4.ivf").write_bytes(base64.b64decode(
-        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAABJAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATI5EACGoAAA"
-        "huAAAgJ+rnObjzdxHvlpUVQjb9iEQOCSl8RqhjKykO8u6481sHvRBTd4+Tz134zX4yvgIQAAAAEAAAAAAAAAEgAy"
-        "HTADgIAAAEaOgAggAAkAAIAAEBJHplFB4/9+Y7CAKgAAAAIAAAAAAAAAEgAyJjAEwQACAEaKAAggAAkCAIAAT3yO"
-        "dlEiEPRWw3eBqO15Ap9dFFaAHwAAAAMAAAAAAAAAEgAyGzAGwgQEAEaKAAggAAkuAIAAY1nOPoEX3Dp1LA=="
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAABJAAAAAAAAAAAAAAASAAoK"
+        "AAAAA7T/c2vkATI5EACGoAAAhuAAAgJ+rnObjzdxHvlpUVQjb9iEQOCSl8RqhjKy"
+        "kO8u6481sHvRBTd4+Tz134zX4yvgIQAAAAEAAAAAAAAAEgAyHTADgIAAAEaOgAgg"
+        "AAkAAIAAEBJHplFB4/9+Y7CAKgAAAAIAAAAAAAAAEgAyJjAEwQACAEaKAAggAAkC"
+        "AIAAT3yOdlEiEPRWw3eBqO15Ap9dFFaAHwAAAAMAAAAAAAAAEgAyGzAGwgQEAEaK"
+        "AAggAAkuAIAAY1nOPoEX3Dp1LA=="
     ))
     rig.compare_video("gradient-4.ivf",4)
     rig.example("seek","gradient-4.ivf")
@@ -240,16 +248,17 @@ def quantization(rig):
 
     # Each inter packet decodes a hidden picture and shows its refreshed slot.
     (rig.root/"stored.ivf").write_bytes(base64.b64decode(
-        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAABJAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATI5EACGoAAA"
-        "huAAAgJ+rnObjzdxHvlpUVQjb9iEQOCSl8RqhjKykO8u6481sHvRBTd4+Tz134zX4yvgJAAAAAEAAAAAAAAAEgAy"
-        "HSgBwEAAACNHQAQQAASAAEAAEBJHplFB4/9+Y7CAGgGYLQAAAAIAAAAAAAAAEgAyJigCYIABACNFAAQQAASBAEAA"
-        "T3yOdlEiEPRWw3eBqO15Ap9dFFaAGgGoIgAAAAMAAAAAAAAAEgAyGygDYQICACNFAAQQAASXAEAAY1nOPoEX3Dp1"
-        "LBoBuA=="
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAABJAAAAAAAAAAAAAAASAAoK"
+        "AAAAA7T/c2vkATI5EACGoAAAhuAAAgJ+rnObjzdxHvlpUVQjb9iEQOCSl8RqhjKy"
+        "kO8u6481sHvRBTd4+Tz134zX4yvgJAAAAAEAAAAAAAAAEgAyHSgBwEAAACNHQAQQ"
+        "AASAAEAAEBJHplFB4/9+Y7CAGgGYLQAAAAIAAAAAAAAAEgAyJigCYIABACNFAAQQ"
+        "AASBAEAAT3yOdlEiEPRWw3eBqO15Ap9dFFaAGgGoIgAAAAMAAAAAAAAAEgAyGygD"
+        "YQICACNFAAQQAASXAEAAY1nOPoEX3Dp1LBoBuA=="
     ))
     rig.compare_video("stored.ivf",4)
     rig.example("seek","stored.ivf")
 
-    # libaom deltaq-mode=2 with superblock quantizer changes in key and inter pictures.
+    # libaom deltaq-mode=2 changes superblock quantizers in both frame types.
     (rig.root/"adaptive-q.ivf").write_bytes(vector("adaptive-q"))
     rig.compare_video("adaptive-q.ivf",6)
     rig.example("seek","adaptive-q.ivf")
@@ -257,11 +266,11 @@ def quantization(rig):
 
 def pairs(rig):
 
-    # Static bars with alternate references, hidden frames and two-reference skip mode.
+    # Static bars, alternate references, hidden frames and dual-reference skip.
     (rig.root/"skip-pair.ivf").write_bytes(vector("skip-pair"))
     rig.compare_video("skip-pair.ivf",20)
     rig.example("seek","skip-pair.ivf")
-    # Moving cosine gradients, nonzero paired temporal motion and subpixel prediction.
+    # Moving gradients, paired temporal motion and subpixel prediction.
     (rig.root/"paired-2.ivf").write_bytes(vector("paired-2"))
     rig.compare_video("paired-2.ivf",20)
     rig.example("seek","paired-2.ivf")
@@ -283,16 +292,17 @@ def restoration(rig):
     rig.compare_video("wiener.ivf",1)
     rig.example("seek","wiener.ivf")
     (rig.root/"guided.ivf").write_bytes(base64.b64decode(
-        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAACHAAAAAAAAAAAAAAASAAoKAAAAA7T/d//mATJ3EACUAAAB"
-        "IOZnQNjCO7Xzw/s34VKOjPpdh/fUyrFpFlYcsMn//b1Fm9bCZ9L5cM79hBQW3h0efh7h+88XCYEI0R2F+PwTSJpM"
-        "Q2O0JXx+whOTJ7f3tcn+zgVn5tagHpJ4bbuJRNSpCPvcryvOiDs+OLf0SSRpmVw="
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAACHAAAAAAAAAAAAAAASAAoK"
+        "AAAAA7T/d//mATJ3EACUAAABIOZnQNjCO7Xzw/s34VKOjPpdh/fUyrFpFlYcsMn/"
+        "/b1Fm9bCZ9L5cM79hBQW3h0efh7h+88XCYEI0R2F+PwTSJpMQ2O0JXx+whOTJ7f3"
+        "tcn+zgVn5tagHpJ4bbuJRNSpCPvcryvOiDs+OLf0SSRpmVw="
     ))
     rig.compare_video("guided.ivf",1)
     rig.example("seek","guided.ivf")
     (rig.root/"narrow-palette.ivf").write_bytes(vector("narrow-palette"))
     rig.compare_video("narrow-palette.ivf",1)
     rig.example("seek","narrow-palette.ivf")
-    # Chroma-from-luma uses samples from the full transform at the cropped bottom edge.
+    # Chroma-from-luma uses the full transform at the cropped lower edge.
     (rig.root/"edge-cfl.ivf").write_bytes(vector("edge-cfl"))
     rig.compare_video("edge-cfl.ivf",1)
     rig.example("seek","edge-cfl.ivf")
@@ -429,9 +439,11 @@ def warped_motion(rig):
                     raw[1].append((a*m+b*(64-m)+32)>>6)
         name=f"overlap-{case}.ivf"
         (rig.root/"overlap.yuv").write_bytes(b"".join(raw))
-        rig.ff("-f","rawvideo","-pix_fmt","yuv420p","-s","64x64","-i","overlap.yuv",
+        rig.ff("-f","rawvideo","-pix_fmt",
+           "yuv420p","-s","64x64","-i","overlap.yuv",
            "-c:v","libaom-av1","-crf","0","-g","10","-lag-in-frames","0",
-           "-cpu-used",str(case%4),"-aom-params","enable-obmc=1:enable-global-motion=0",name)
+           "-cpu-used",str(case%4),
+           "-aom-params","enable-obmc=1:enable-global-motion=0",name)
         check_small_av1(name,raw)
 
 
@@ -449,7 +461,8 @@ def reuse(rig):
     for groups in (1,4):
         name=f"tilegroups-{groups}.ivf"
         rig.ff("-f","lavfi","-i","testsrc2=size=512x384:rate=4","-frames:v","2",
-           "-c:v","libaom-av1","-g","1","-crf","0","-cpu-used","6","-tiles","2x2",
+           "-c:v","libaom-av1","-g","1","-crf","0",
+           "-cpu-used","6","-tiles","2x2",
            "-aom-params",f"sb-size=128:num-tile-groups={groups}",name)
         rig.example("seek",name)
         if groups==1:
@@ -466,4 +479,7 @@ def reuse(rig):
         rig.ff("-i","tilegroups-1.ivf","-c","copy",*options,name)
         assert rig.example("rgb",name)==tiled
         rig.example("seek",name)
-    print("AV1 128x128 superblocks, four tiles, separate groups and container seeking OK")
+    print(
+        "AV1 128x128 superblocks, four tiles, "
+        "separate groups and container seeking OK"
+    )

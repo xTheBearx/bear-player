@@ -1,4 +1,4 @@
-"""FFmpeg comparisons and player example binaries scoped to one test directory."""
+"""FFmpeg comparisons and player examples scoped to one test directory."""
 
 import array
 import json

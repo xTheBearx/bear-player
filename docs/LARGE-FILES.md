@@ -17,6 +17,23 @@ checker for current sizes. An entry here grants no exemption.
 - VC-1 separates plane handling, picture syntax, field interpolation,
   reconstruction and frame handling under `src/vc1/`.
 
+## Follow-up work on the compliance branch
+
+- The MP4 reader separates descriptions, metadata, sample tables and
+  fragments. DVD title and register logic live beside the menu code.
+- AAC separates layout, channel syntax and synthesis. The DTS core,
+  lossless and extension readers have distinct modules. CELT separates
+  its decoding stages under `src/opus/celt/`.
+- HEVC separates picture setup from coding tree decoding. Sequence,
+  scaling and slice parameters live under `src/hevc/params/`.
+- AV1 groups probability tables by syntax element. MPEG-4, Theora and
+  VP9 keep their own packet and reconstruction state.
+- The Windows Media test driver delegates fixture creation, comparison
+  and self-checks to `tests/wma_cases/`.
+
+Run the checker after moving a responsibility. Its file review threshold
+and preferred length are independent.
+
 ## Earlier review
 
 ## How to decide where to split

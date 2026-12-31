@@ -37,6 +37,11 @@
 | Analyze playback or export a loop | `src/desktop/analysis.rs`, `src/desktop/analysis/meter.rs`, `src/desktop/segment.rs` and `src/desktop/segment/tests.rs` |
 | Debug transport, seeking or cancellation | `src/engine/startup.rs` in `open` and `src/engine/producer.rs` in `produce_segment` |
 | Change decoder worker messages | `src/engine/isolated.rs` in `send_part` and `read_news`, then the worker tests beside them |
+| Configure an audio codec or unpack raw pictures | `src/codec/audio.rs`, `src/codec/uncompressed.rs` and `src/images.rs` |
+| Track audio position across APE metadata | `src/packets.rs` and its short-tag and progress regressions |
+| Compare decoding before and after a change | `tests/codec_parity.py`, `tests/compat.py` and `examples/survey.rs` |
+| Follow a HEVC access unit | `src/hevc/mod.rs`, `src/hevc/slices.rs`, `src/hevc/decoding.rs` and `src/hevc/unit/reconstruction.rs` |
+| Trace decoder startup | `src/main.rs`, `src/isolation/mod.rs` and `src/isolation/windows/launch.rs` |
 | Add a media type or find a decoder | `src/lib.rs` in `Media::open`, the format reader in `src/demux/` and the codec module below |
 | Resolve playlist entries and subtitles | `src/text.rs` in `parse_playlist` and `subtitles` |
 | Open a network stream | `src/network.rs` in `fetch` and `open` |
@@ -234,6 +239,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/chapters.rs`](../src/chapters.rs) | Read chapter markers and names from media containers. |
 | [`src/codec/audio.rs`](../src/codec/audio.rs) | Sound decoder selection, audio packets and state after seeking. |
 | [`src/codec/drawing.rs`](../src/codec/drawing.rs) | Move pictures between asynchronous codec jobs and the movie queue. |
+| [`src/codec/serial.rs`](../src/codec/serial.rs) | Synchronous video codecs and independent frame formats. |
 | [`src/codec/uncompressed.rs`](../src/codec/uncompressed.rs) | Uncompressed pictures from AVI, QuickTime and Matroska files. |
 | [`src/codec.rs`](../src/codec.rs) | One interface to all decoders. |
 | [`src/codec_tests.rs`](../src/codec_tests.rs) | Tests of the VP8, VP9 and AV1 decoders with small streams. |
@@ -851,8 +857,11 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/avc_vectors.py`](../tests/codec_cases/avc_vectors.py) | Synthetic AVC stream construction and MP4 offset relocation. |
 | [`tests/codec_cases/containers.py`](../tests/codec_cases/containers.py) | MPEG streams, image formats, large media and track selection. |
 | [`tests/codec_cases/fields.py`](../tests/codec_cases/fields.py) | VC-1 field order, motion and residual regression vectors. |
-| [`tests/codec_cases/lossless.py`](../tests/codec_cases/lossless.py) | Lossless literal and predicted PCM with trimming and channel masks. |
-| [`tests/codec_cases/professional.py`](../tests/codec_cases/professional.py) | WMA Professional frame boundaries, scale factors and channel coupling. |
+| [`tests/codec_cases/lossless.py`](../tests/codec_cases/lossless.py) | WMA Lossless literal frames, adaptive PCM, windows and boundaries. |
+| [`tests/codec_cases/lossless_predictors.py`](../tests/codec_cases/lossless_predictors.py) | WMA Lossless predictors, channel differences and cascades. |
+| [`tests/codec_cases/professional.py`](../tests/codec_cases/professional.py) | WMA Professional frame boundaries, scale factors and gain. |
+| [`tests/codec_cases/professional_channels.py`](../tests/codec_cases/professional_channels.py) | WMA Professional channel groups, layouts, masks and rotations. |
+| [`tests/codec_cases/professional_levels.py`](../tests/codec_cases/professional_levels.py) | WMA Professional trimming, levels, escaped runs and changes. |
 | [`tests/codec_cases/reference.py`](../tests/codec_cases/reference.py) | FFmpeg comparisons and player example binaries scoped to one test directory. |
 | [`tests/codec_cases/reservoir.py`](../tests/codec_cases/reservoir.py) | WMA frame reservoirs, markers and high-band substitution. |
 | [`tests/codec_cases/standard.py`](../tests/codec_cases/standard.py) | WMA Standard window changes, noise bands and envelope reuse. |
@@ -864,6 +873,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/vc1.py`](../tests/codec_cases/vc1.py) | VC-1 Simple and Main profile prediction and transforms. |
 | [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
 | [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | Speech excitation, interpolation and postfilter comparisons. |
+| [`tests/codec_cases/wma_wave.py`](../tests/codec_cases/wma_wave.py) | Generate WMA packet streams for Professional and Lossless tests. |
 | [`tests/codec_parity.py`](../tests/codec_parity.py) | Check byte-for-byte parity with a previous build across codec changes. |
 | [`tests/codecs.py`](../tests/codecs.py) | Compare synthetic streams with independent decoders in a temp folder. |
 | [`tests/compat.py`](../tests/compat.py) | Compatibility survey for every claimed codec. |

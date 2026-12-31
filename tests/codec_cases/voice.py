@@ -297,7 +297,10 @@ def _interpolated_voice(rig):
 def _fixed_voice(rig):
     # WMA Voice fixed excitation. Vary both position and level within
     # a frame and change spectral indices at every frame boundary.
-    for flags,group in [(0,0),(4096,0),(16384,5),(20480,5),(0,6),(0,7),(0xe007ee,7)]:
+    for flags,group in [
+        (0,0),(4096,0),(16384,5),
+        (20480,5),(0,6),(0,7),(0xe007ee,7)
+    ]:
         stem=f"fixed-voice-{flags}-{group}"
         private=bytearray(46)
         private[18:22]=pack("<I",flags)
@@ -373,7 +376,10 @@ def enhancement(rig):
                 for j in range(3):
                     bits+=f"{rng.getrandbits(width):0{width}b}01"
                     for k in range(2):
-                        bits+=f"{rng.getrandbits(8):08b}{rng.randrange(12,40):06b}"
+                        bits+=(
+                            f"{rng.getrandbits(8):08b}"
+                            f"{rng.randrange(12,40):06b}"
+                        )
                 data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
             body = (
                 b"WAVEfmt "
@@ -386,7 +392,8 @@ def enhancement(rig):
             wave=bytearray(b"RIFF"+pack("<I",len(body))+body)
             (rig.root/(stem+".wav")).write_bytes(wave)
             raw=rig.example("pcm",stem+".wav")
-            rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+            rig.ff("-i",stem+".wav","-c","copy",
+                "-packet_size","1024",stem+".wma")
             assert raw==rig.example("pcm",stem+".wma")
             rig.example("seek",stem+".wav",stem+".wma")
             actual=array.array("f",raw)[::2]
@@ -403,7 +410,10 @@ def enhancement(rig):
 
             err=relative_error(actual)
             baseline=relative_error(dry)
-            print(stem,"relative RMS",round(err,5),"dry",round(baseline,5),"peak",round(max(ref),3))
+            print(
+                stem,"relative RMS",round(err,5),
+                "dry",round(baseline,5),"peak",round(max(ref),3)
+            )
             assert err<0.002 and err<baseline and max(ref)>0.01
             post_errors.append(err)
     assert len(post_errors)==24 and sum(post_errors)/len(post_errors)<0.0006
@@ -428,7 +438,8 @@ def switches(rig):
         data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
     body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
     (rig.root/"mixed-voice.wav").write_bytes(b"RIFF"+pack("<I",len(body))+body)
-    rig.ff("-i","mixed-voice.wav","-c","copy","-packet_size","1024","mixed-voice.wma")
+    rig.ff("-i","mixed-voice.wav","-c","copy",
+        "-packet_size","1024","mixed-voice.wma")
     raw=rig.example("pcm","mixed-voice.wav")
     assert raw==rig.example("pcm","mixed-voice.wma")
     rig.example("seek","mixed-voice.wav","mixed-voice.wma")

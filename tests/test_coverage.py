@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import compat
+
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "coverage.py"
 spec = importlib.util.spec_from_file_location("player_coverage", TOOL)
 coverage = importlib.util.module_from_spec(spec)
@@ -25,6 +27,104 @@ def artifact(kind):
         "profile": {"test": True},
         "executable": f"/tmp/{kind}",
     })
+
+
+def survey_artifact():
+    item = json.loads(artifact("example"))
+    item["target"]["name"] = "survey"
+    item["profile"]["test"] = False
+    item["executable"] = "/tmp/instrumented-survey"
+    return json.dumps(item)
+
+
+class SurveyCoverageTests(unittest.TestCase):
+    def test_only_the_non_test_survey_binary_is_accepted(self):
+        survey = survey_artifact()
+        answer = coverage.survey_binary(survey + "\n" + artifact("lib"))
+        self.assertEqual(answer, Path("/tmp/instrumented-survey"))
+        duplicate = survey + "\n" + survey
+        harness = survey.replace("false", "true")
+        other = survey.replace('"survey"', '"seek"')
+        for invalid in ("", duplicate, harness, other):
+            with self.assertRaises(ValueError):
+                coverage.survey_binary(invalid)
+
+    def test_builds_share_the_wrapper_unless_unit_only_is_requested(self):
+        both = artifact("lib") + "\n" + artifact("bin")
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            with patch.object(coverage, "compile_targets") as targets:
+                targets.side_effect = [both, survey_artifact(), both]
+                programs = coverage.build(folder)
+                self.assertEqual(set(programs), {"lib", "bin", "survey"})
+                first, second = targets.call_args_list
+                key = "RUSTC_WORKSPACE_WRAPPER"
+                self.assertEqual(first.args[0][key], second.args[0][key])
+                self.assertIn("--example", second.args)
+                self.assertIn("survey", second.args)
+                unit = coverage.build(folder, unit_only=True)
+                self.assertEqual(set(unit), {"lib", "bin"})
+                self.assertEqual(targets.call_count, 3)
+
+    def test_coverage_requires_a_survey_profile_and_propagates_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            programs = {"survey": Path("/tmp/instrumented-survey")}
+            with patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "Missing survey"):
+                    coverage.run_tests(folder, programs)
+                command = run.call_args.args[0]
+                self.assertEqual(command, [
+                    sys.executable, coverage.ROOT / "tests/compat.py",
+                    "--program", programs["survey"],
+                ])
+                self.assertTrue(run.call_args.kwargs["check"])
+                pattern = run.call_args.kwargs["env"]["LLVM_PROFILE_FILE"]
+                self.assertEqual(pattern, str(folder / "survey-%4m.profraw"))
+                run.side_effect = subprocess.CalledProcessError(1, command)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    coverage.run_tests(folder, programs)
+
+    def test_export_uses_all_objects_and_preserves_profile_errors(self):
+        programs = {"lib": "library", "bin": "player", "survey": "survey"}
+        with (
+            patch.object(subprocess, "run") as merge,
+            patch.object(coverage, "output") as export,
+        ):
+            folder = Path("coverage")
+            coverage.export(folder, folder, programs, ["a", "b", "c"])
+        self.assertEqual(merge.call_args.args[0][-3:], ["a", "b", "c"])
+        self.assertIn("-failure-mode=any", merge.call_args.args[0])
+        self.assertEqual(export.call_args.args[-5:], (
+            "library", "-object", "player", "-object", "survey",
+        ))
+
+    def test_supplied_program_skips_build_and_keeps_missing_case_failure(self):
+        args = ["compat.py", "--program", sys.executable]
+        cases = [{"name": "a"}]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(compat.sp, "run") as run,
+            patch.object(compat, "select_cases") as select,
+            patch.object(compat, "compare") as compare,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            select.return_value = cases, ["a", "b"]
+            compare.return_value = {"name": "a", "ok": True}
+            self.assertTrue(compat.main())
+            select.assert_called_once_with([])
+            run.assert_not_called()
+            expected = Path(sys.executable).resolve()
+            self.assertEqual(compare.call_args.args[2], expected)
+
+    def test_profile_write_errors_in_a_single_process_fail_the_survey(self):
+        error = b"LLVM Profile Error: cannot write profile"
+        result = subprocess.CompletedProcess([], 0, b'{}', error)
+        case = {"name": "one", "path": Path("one")}
+        with patch.object(compat, "run", return_value=result):
+            row = compat.compare(case, Path("."))
+        self.assertFalse(row["ok"])
+        self.assertEqual(row["error"], error.decode())
 
 
 class CoverageTests(unittest.TestCase):
@@ -129,7 +229,8 @@ end_of_record
                 coverage.binaries(incomplete)
 
     def test_only_workspace_player_crates_receive_instrumentation(self):
-        for name in ["bear_player", "build_script_build", "dependency"]:
+        crates = ["bear_player", "survey", "build_script_build", "dependency"]
+        for name in crates:
             args = ["wrapper", "rustc", "--crate-name", name]
             with (
                 patch.object(sys, "argv", args),
@@ -138,7 +239,8 @@ end_of_record
                 exec(coverage.WRAPPER, {})
             command = run.call_args.args[1]
             self.assertEqual(
-                "instrument-coverage" in command, name == "bear_player"
+                "instrument-coverage" in command,
+                name in ("bear_player", "survey"),
             )
 
     def test_missing_llvm_tools_and_omitted_base_fail(self):

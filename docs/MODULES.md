@@ -17,7 +17,23 @@ location and occurrence count for each reference kind. `modules` maps
 logical names to files. A successful run means the inventory completed.
 Cycles remain review findings. Inspect `coverage` for omissions.
 
-## Findings for the combined desktop and import changes
+## Decoder and launcher follow-up
+
+The scan after the decoder split found 781 Rust files, 844 logical
+modules and 2,417 directed edges. Sixteen groups involving 440 modules
+contained cycles. Without wildcards and paths inferred from them,
+fourteen groups involving 215 modules contained cycles. These are
+static references across parent and child modules as well as independent
+services. Splitting a file can introduce edges without changing any
+runtime dependencies.
+
+The executable now owns dispatch to the decoder worker. Isolation and
+the engine both use `playback_failure` for failure reporting. Keep the
+startup callback one-way. The library root and AAC still share header
+and limit definitions. The three generated WMA tables use `include!`
+and still need the [calibration checks](WMA-TABLES.md).
+
+## Earlier desktop and import review
 
 The scan visited 583 files and identified 646 logical modules with
 2,097 distinct directed edges. Eleven groups contained cycles involving
@@ -27,12 +43,11 @@ left 1,412 edges and split some groups. Twelve groups involving 198
 modules still contained cycles. These counts describe static coupling
 across configurations.
 
-Two examples also appear without wildcards.
+Two examples appeared without wildcards in the earlier review.
 
 - `src/engine/isolated.rs` imports session and timeout definitions from
-  `isolation`. In turn, `src/isolation/mod.rs` calls the engine's worker
-  entry point. Moving that dispatch to startup would let the platform
-  module own only the process and its restrictions.
+  `isolation`. The reverse call from the isolation module into the engine
+  was removed. Startup now passes the worker entry point to the launcher.
 - `src/lib.rs` calls `aac::header`. The AAC module imports shared limits
   from its parent. Moving shared codec contracts to a lower-level module
   would reduce this dependency on the library entry point.

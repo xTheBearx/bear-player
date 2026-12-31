@@ -9,11 +9,26 @@ pub(crate) enum Sound {
     Dts(Box<dts::Decoder>),
     Opus(Box<opus::Stream>),
     Vorbis(Box<vorbis::Decoder>),
+    Independent(Independent),
+}
+
+/// Codecs whose packets require no history or preroll.
+pub(crate) enum Independent {
     Flac(flac::Info),
     Alac(alac::Info),
     Pcm(pcm::Format),
     /// Number of the pair of channels.
     Dv(usize),
+}
+impl Independent {
+    fn packet(&self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
+        match self {
+            Self::Flac(d) => d.frame(data, out).map(|_| ()),
+            Self::Alac(d) => d.packet(data, out),
+            Self::Pcm(f) => f.decode(data, out),
+            Self::Dv(pair) => dv::sound(data, *pair, out),
+        }
+    }
 }
 impl Sound {
     fn latm(first: &[Vec<u8>]) -> Option<(Self, usize)> {
@@ -84,7 +99,7 @@ impl Sound {
     }
     /// The decoder and its output rate. `first` holds some packets.
     pub fn new(t: &Track, first: &[Vec<u8>]) -> Option<(Self, usize)> {
-        Some(match t.codec {
+        let (decoder, rate) = match t.codec {
             Codec::Aac if t.private.len() < 2 && first.iter().any(|b| aac::loas(b).is_some()) => {
                 return Self::latm(first);
             }
@@ -92,21 +107,22 @@ impl Sound {
             Codec::Flac => {
                 let info = flac::Info::new(&t.private)?;
                 let rate = info.rate;
-                (Self::Flac(info), rate)
+                (Independent::Flac(info), rate)
             }
             Codec::Alac => {
                 let info = alac::Info::new(&t.private)?;
                 let rate = info.rate;
-                (Self::Alac(info), rate)
+                (Independent::Alac(info), rate)
             }
             Codec::Pcm => {
                 let f = t.pcm.clone()?;
                 let rate = f.rate;
-                (Self::Pcm(f), rate)
+                (Independent::Pcm(f), rate)
             }
-            Codec::DvSound => (Self::Dv(*t.private.first()? as usize), t.rate),
+            Codec::DvSound => (Independent::Dv(*t.private.first()? as usize), t.rate),
             _ => return Self::compressed(t, first),
-        })
+        };
+        Some((Self::Independent(decoder), rate))
     }
     fn mpa(
         low: &mut mp2::Decoder,
@@ -139,10 +155,7 @@ impl Sound {
             Self::Dts(d) => d.frame(data, out),
             Self::Opus(d) => d.packet(data, out),
             Self::Vorbis(d) => d.packet(data, out),
-            Self::Flac(d) => d.frame(data, out).map(|_| ()),
-            Self::Alac(d) => d.packet(data, out),
-            Self::Pcm(f) => f.decode(data, out),
-            Self::Dv(pair) => dv::sound(data, *pair, out),
+            Self::Independent(d) => d.packet(data, out),
         }
     }
     /// Sample frames of a packet, as far as its first bytes tell.
@@ -158,7 +171,7 @@ impl Sound {
             Self::Dolby(_) => ac3::unit(&ac3::ordered(b)),
             Self::Dts(d) => d.length(b),
             Self::Opus(_) => opus::duration(b),
-            Self::Alac(d) => Some(d.length()),
+            Self::Independent(Independent::Alac(d)) => Some(d.length()),
             _ => None,
         }
     }
@@ -174,7 +187,7 @@ impl Sound {
             Self::Dts(_) => 8,
             // Predicted band energies settle within 240 ms.
             Self::Opus(_) => 11520usize.div_ceil(unit.max(120)),
-            Self::Flac(_) | Self::Alac(_) | Self::Pcm(_) | Self::Dv(_) => 0,
+            Self::Independent(_) => 0,
         }
     }
     pub fn reset(&mut self) {
@@ -188,7 +201,7 @@ impl Sound {
             Self::Dts(d) => d.reset(),
             Self::Opus(d) => d.reset(),
             Self::Vorbis(d) => d.reset(),
-            Self::Flac(_) | Self::Alac(_) | Self::Pcm(_) | Self::Dv(_) => (),
+            Self::Independent(_) => (),
         }
     }
     /// After a damaged packet. The bit reservoir of MP3 stays valid.

@@ -106,7 +106,10 @@ def reordering(rig, header, extra, anchors):
                     movie+=chunk("00001111111"+picture[3:])
             else:
                 movie+=chunk(predicted("001",i)[choice])
-                movie+=chunk("0000"+fraction+"001100"+cubic+"00000"*2+"0000110"+mode*80)
+                movie+=chunk(
+                    "0000"+fraction+"001100"+cubic
+                    +"00000"*2+"0000110"+mode*80
+                )
         name=f"bidirectional-{case}"
         (rig.root/(name+".avi")).write_bytes(movie)
         rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
@@ -120,7 +123,10 @@ def reordering(rig, header, extra, anchors):
             fraction=f"{code:03b}" if code<7 else "111"+f"{code-7:04b}"
             movie+=chunk("0001"+anchors[i][3:])
             movie+=chunk(predicted("001",i)[2])
-            movie+=chunk("0000"+fraction+"001100"+str(precision)+"00000"*2+"0000110"+"11"*80)
+            movie+=chunk(
+                "0000"+fraction+"001100"+str(precision)
+                +"00000"*2+"0000110"+"11"*80
+            )
         name=f"fractions-{precision}"
         (rig.root/(name+".avi")).write_bytes(movie)
         rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
@@ -298,7 +304,8 @@ def quantizers(rig, header, extra, anchors):
         movie+=chunk(picture)+chunk("001"+fields)
         remapped.append("00"+fields)
     (rig.root/"intensity.avi").write_bytes(movie)
-    rig.ff("-i","intensity.avi","-c","copy","-packet_size","512","intensity.wmv")
+    rig.ff("-i","intensity.avi","-c","copy",
+       "-packet_size","512","intensity.wmv")
     rig.compare_video("intensity.wmv",12)
     rig.example("seek","intensity.wmv")
     # Direct B prediction must retain the brightness-adjusted past anchor.
@@ -434,9 +441,18 @@ def transforms(rig, header, extra, anchors):
     movie=bytearray(header)
     # Prefixes indexed by nonempty quadrant masks, in raster order.
     masks={
-        4:"01110 01100 00111 01011 01001 011010 0010 01010 011011 01000 0000 00110 0001 01111 1",
-        7:"1110 000 1000 1111 1010 00100 10111 1101 00101 1001 11001 0011 11000 10110 01",
-        15:"101 110 0010 010 1000 00000 11100 011 00001 0011 11101 0001 10011 10010 1111",
+        4:(
+            "01110 01100 00111 01011 01001 011010 "
+            "0010 01010 011011 01000 0000 00110 0001 01111 1"
+        ),
+        7:(
+            "1110 000 1000 1111 1010 00100 "
+            "10111 1101 00101 1001 11001 0011 11000 10110 01"
+        ),
+        15:(
+            "101 110 0010 010 1000 00000 11100 "
+            "011 00001 0011 11101 0001 10011 10010 1111"
+        ),
     }
     for kind in (1,2,3):
         for q in (4,7,15):
@@ -476,7 +492,8 @@ def splits(rig, header, extra, anchors, masks):
     # Select transform sizes per macroblock and per coded block.
     mb_codes=[
         "11 101110 1011111 00 10110 10101 01 100 10100 "
-        "1011110001 101111001 101111011 101111000000 101111000001 10111100001 101111010",
+        "1011110001 101111001 101111011 101111000000 "
+        "101111000001 10111100001 101111010",
         "110 0110 0011 0111 1111 1110 000 010 10 0010100 "
         "0010001 001011 001001 00100001 0010101 00100000",
         "110 000 1110 00101 010 011 0011 1111 10 0010000001 "

@@ -74,7 +74,7 @@ fn angles(ifo: &Path, n: usize, count: usize) -> Vec<Destination> {
 
 type DiscEntry = (usize, PathBuf);
 
-fn disc_number(list: &[DiscEntry], ifo: &Path, title: usize) -> Option<usize> {
+pub(super) fn disc_number(list: &[DiscEntry], ifo: &Path, title: usize) -> Option<usize> {
     let mut matches = list.iter().filter(|(_, p)| {
         let selected = selection(p).map(|v| v.0);
         p.parent() == Some(ifo) && selected == Some(title)

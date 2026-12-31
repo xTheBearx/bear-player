@@ -67,3 +67,20 @@ fn program_bounds() {
     .concat();
     assert_eq!(r.run(&code, 1), Some(&code[24..]));
 }
+
+#[test]
+fn branch_targets_distinguish_chains_and_programs_in_the_current_chain() {
+    let chain = Chain {
+        ptt: &[0, 2, 0, 1, 0, 2, 0, 3, 0, 3, 0, 1],
+        start: 0,
+        chapter: 1,
+        total: 3,
+        chain: 2,
+        code: &[],
+    };
+    let path = Path::new("VTS_01_0.IFO/Title 01.dvd");
+    let resolve = |op, n| chain.destination(path, &[], &[0x20, op, 0, 0, 0, 0, 0, n]);
+    assert_eq!(resolve(4, 3), Some((path.to_owned(), 3)));
+    assert_eq!(resolve(6, 3), Some((path.to_owned(), 2)));
+    assert_eq!(resolve(6, 2), None);
+}

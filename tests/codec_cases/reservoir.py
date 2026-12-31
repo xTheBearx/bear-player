@@ -13,7 +13,8 @@ def frames(rig):
             (1,2,13,False),(2,2,13,False)]:
         stem=f"reservoir{version}-{channels}-{primed}"
         rig.ff("-f","lavfi","-i","sine=sample_rate=44100:duration=1.1",
-           "-ac",str(channels),"-c:a",f"wmav{version}","-b:a","128k",stem+"-source.wav")
+           "-ac",str(channels),"-c:a",f"wmav{version}",
+           "-b:a","128k",stem+"-source.wav")
         wave=bytearray((rig.root/(stem+"-source.wav")).read_bytes())
         start=wave.index(b"data")+8
         size=int.from_bytes(wave[32:34],"little")
@@ -65,11 +66,13 @@ def frames(rig):
 def substitution(rig):
     # Exercise the two low-rate run/level table pairs, including a
     # mid/side channel with magnitudes greater than 255.
-    for version,rate,br in [(1,44100,32),(1,48000,32),(1,48000,80),(2,44100,32),(2,44100,36),
+    for version,rate,br in [(1,44100,32),(1,48000,32),(1,48000,80),
+                            (2,44100,32),(2,44100,36),
                             (2,44100,48),(2,48000,32),(2,48000,64)]:
         stem=f"low-{version}-{rate}-{br}"
         rig.ff("-f","lavfi","-i",
-               f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1",
+               "aevalsrc=0.1*sin(2*PI*410*t)|"
+               f"0.12*sin(2*PI*620*t):s={rate}:d=1.1",
            "-c:a",f"wmav{version}","-b:a",f"{br}k",stem+".wav")
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
         expected=array.array("f",rig.ff("-i",stem+".wma","-f","f32le","-"))
@@ -89,7 +92,10 @@ def substitution(rig):
             ("1010", "0111"),
             ("0011", "111"),
         ][i % 4]
-        packet="010"+"1001000"+flags+"0101010"+gains+"0"*21+"1010"+"100"*3+"111101"
+        packet=(
+            "010"+"1001000"+flags+"0101010"
+            +gains+"0"*21+"1010"+"100"*3+"111101"
+        )
         wave[offset : offset + stride] = int(
             packet.ljust(8 * stride, "0"), 2
         ).to_bytes(stride, "big")
@@ -187,7 +193,8 @@ def escapes(rig):
             wave[start-4:start]=len(frames).to_bytes(4,"little")
             wave[4:8]=(len(wave)-8).to_bytes(4,"little")
             (rig.root/(name+".wav")).write_bytes(wave)
-            rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+            rig.ff("-i",name+".wav","-c","copy",
+                "-packet_size","512",name+".wma")
             raw=rig.example("pcm",name+".wav")
             assert raw==rig.example("pcm",name+".wma")
             rig.example("seek",name+".wav",name+".wma")
@@ -224,9 +231,11 @@ def escapes(rig):
 def sizes(rig):
     # Exercise all block sizes down to 128 samples. Use both fresh and reused
     # scale factors, crossing the 128-packet random access checkpoint.
-    for rate,counts in [(11025,[20,20,17]),(12000,[20,20,17]),(16000,[22,21,17]),
+    for rate,counts in [(11025,[20,20,17]),(12000,[20,20,17]),
+                        (16000,[22,21,17]),
                         (24000,[23,23,23,14,10]),(44100,[25,25,17,15]),
-                        (8000,[18,18,17]),(22050,[23,23,14,10]),(32000,[25,25,16,15,11]),
+                        (8000,[18,18,17]),(22050,[23,23,14,10]),
+                        (32000,[25,25,16,15,11]),
                         (44100,[25,25,17,15,12]),(48000,[25,25,17,15,12])]:
         stem=f"blocks{rate}-{len(counts)}"
         rig.ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",

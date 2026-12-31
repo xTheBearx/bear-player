@@ -6,7 +6,7 @@ what changed from the evidence needed to sign it off. Every outstanding
 finding still counts. The [original adoption measurements](MEASUREMENTS.md)
 describe a different revision.
 
-## Local verification
+## Initial design branch verification
 
 The [combined branch][tested] includes [the upstream license update][base].
 The tests below ran on Linux x86-64 with Rust 1.93.0, using SDL dummy
@@ -145,7 +145,7 @@ matrix](#native-verification-matrix) is still open.
 | 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Remove remaining Clippy warnings and local allowances. |
 | 38 | Document library exports and add executable examples. | Rustdoc passed with missing documentation denied. Two executable examples passed. |
 | 39 | Separate desktop event, storage, presentation and update responsibilities. | Review [cyclic module groups](MODULES.md) and controller coupling. |
-| 40 | Restore the registered green and yellow square icon. | Check the installed shortcuts and taskbar at multiple sizes. |
+| 40 | Apply the registered white mark on rounded orange and preserve transparent corners. | Check the installed shortcuts and taskbar at multiple sizes. |
 | 41 | Add a dark SDL capture and link the current guide and limits. | Retake after visible changes and verify links. |
 | 42 | Move long references and measurements. Add decisions, templates and release fragments. | Review the generated [map](CODE-MAP.md). |
 | 43 | Specify checkout rules and verify generated files. | Compare native Windows and Linux worktrees. |

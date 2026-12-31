@@ -13,7 +13,10 @@ from codec_cases import (
     containers,
     fields,
     lossless,
+    lossless_predictors,
     professional,
+    professional_channels,
+    professional_levels,
     reservoir,
     standard,
     vc1,
@@ -80,15 +83,15 @@ def check_professional(rig):
     professional.continuations(rig)
     professional.padding(rig)
     professional.gain(rig)
-    professional.groups(rig)
-    professional.layouts(rig)
-    professional.envelope(rig)
-    professional.masks(rig)
-    professional.rotations(rig)
-    professional.trims(rig)
-    professional.levels(rig)
-    tables = professional.runs(rig)
-    professional.changes(rig, tables)
+    professional_channels.groups(rig)
+    professional_channels.layouts(rig)
+    professional_channels.envelope(rig)
+    professional_channels.masks(rig)
+    professional_channels.rotations(rig)
+    professional_levels.trims(rig)
+    professional_levels.levels(rig)
+    tables = professional_levels.runs(rig)
+    professional_levels.changes(rig, tables)
 
 
 def check_lossless(rig):
@@ -97,11 +100,11 @@ def check_lossless(rig):
     lossless.adaptive(rig)
     lossless.lengths(rig)
     lossless.boundaries(rig)
-    lossless.predictor(rig)
-    lossless.stereo(rig)
-    lossless.impulses(rig)
-    lossless.difference(rig)
-    lossless.cascade(rig)
+    lossless_predictors.predictor(rig)
+    lossless_predictors.stereo(rig)
+    lossless_predictors.impulses(rig)
+    lossless_predictors.difference(rig)
+    lossless_predictors.cascade(rig)
 
 
 def check_reservoir(rig):

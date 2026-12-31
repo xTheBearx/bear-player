@@ -11,6 +11,17 @@ Read the [contributor instructions](AGENTS.md) before dividing up work.
 The [quality guide](docs/QUALITY.md) covers the Bear Design revision,
 how to run the checks and how to interpret the strict and historical reports.
 
+For codec changes, [compare the output](docs/QUALITY.md#comparing-results)
+against a build made before editing. Preserve a separate survey binary.
+The regression matrix checks complete files, short headers, truncated
+payloads and damaged data. A comparison includes both the media output
+and whether the decoder accepted the input.
+
+The public network reader now returns `Source::Live(Box<Media>)` for a
+live stream. Call methods through the box as usual. If a consumer takes
+ownership of the `Media` itself, pass `*media` from the live match arm.
+File sources keep their existing representation.
+
 ## Build and run
 
 Use 64-bit Rust 1.93 or newer with Cargo. Run commands from the repository root. The test and packaging scripts expect Cargo's default `target/` directory.

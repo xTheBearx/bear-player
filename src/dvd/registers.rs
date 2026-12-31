@@ -57,12 +57,15 @@ impl Registers {
         };
         Self::compare(op, a, b)
     }
-    fn assign(&mut self, cmd: &[u8], button: usize) -> Option<()> {
-        let src = if cmd[0] & 16 != 0 {
-            u16at(cmd, 4)?
+    fn source(&self, cmd: &[u8], button: usize) -> Option<usize> {
+        if cmd[0] & 16 != 0 {
+            u16at(cmd, 4)
         } else {
-            self.read(cmd[5], button)?
-        };
+            self.read(cmd[5], button)
+        }
+    }
+    fn assign(&mut self, cmd: &[u8], button: usize) -> Option<()> {
+        let src = self.source(cmd, button)?;
         let slot = self.general.get_mut(cmd[3] as usize)?;
         let prior = *slot;
         *slot = Some(match cmd[0] & 15 {

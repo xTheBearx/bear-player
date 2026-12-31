@@ -48,7 +48,9 @@ class ReleaseTests(unittest.TestCase):
         for invalid in ["0.6.7-rc.0", "0.6.7-rc.01", "0.6.7-beta"]:
             self.assertIsNone(release.VERSION.fullmatch(invalid))
         order = ["0.6.6", rc, "0.6.7-rc.10", "0.6.7", "0.6.8-rc.1"]
-        self.assertEqual(sorted(reversed(order), key=release.version_key), order)
+        self.assertEqual(
+            sorted(reversed(order), key=release.version_key), order
+        )
         with patch.object(subprocess, "check_output") as read:
             read.side_effect = [
                 f"{field}\n"

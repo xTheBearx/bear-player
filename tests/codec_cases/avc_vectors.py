@@ -118,7 +118,7 @@ def transition_samples(bits, kind, separate, parity):
 
 
 def transitions(start_field, bottom_first, temporal):
-    # PAFF without IDR between changes. Source lines and chroma differ by parity.
+    # PAFF without IDR between changes. Lines and chroma differ by parity.
     sps = (
         "010011010000000000011110"
         + ue(0) * 4

@@ -40,7 +40,7 @@ def field_body(i):
 
 
 def parity(rig):
-    # Independently quantized fields, alternating field order and partial final rows.
+    # Independently quantized fields, alternating order and partial rows.
     fields=sequence()+entry_point()
     for i in range(8):
         fields+=unit(13,"11000"+str(i%2)+"010"+field_body(2*i))
@@ -102,7 +102,10 @@ def previous_anchors(rig):
             for j in range(2):
                 prefix="11"+f"{kind:03b}"+order if not j else ""
                 if kind & (2>>j):
-                    body="100110"+str(case//2)+"1"+"0"*8+"110"+"001101"+str(i%2)+"1"*39
+                    body=(
+                        "100110"+str(case//2)+"1"+"0"*8
+                        +"110"+"001101"+str(i%2)+"1"*39
+                    )
                 else:
                     body=field_body(2*i+j)
                 stream+=unit(13-j,prefix+body)
@@ -414,7 +417,7 @@ def four_vector_b(rig):
 
 
 def intensity(rig):
-    # Field-specific intensity compensation applied to current and previous anchors.
+    # Field-specific intensity compensation on current and prior anchors.
     for case in range(6):
         stream=sequence()+entry_point()
         for i in range(8):
@@ -551,7 +554,10 @@ def mixed_distances(rig):
                 )
                 dx=["1100","011","0100","000","0101","1101","001","11"][idx]
                 if case>=4:
-                    dx=["1111","1111","1011","011","1101","1001","0100","010"][idx]
+                    dx=[
+                        "1111","1111","1011","011",
+                        "1101","1001","0100","010"
+                    ][idx]
                 body=""
                 for mb in range(40):
                     sign=(mb//5+i)%2

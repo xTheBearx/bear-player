@@ -8,7 +8,9 @@ with FFmpeg. FFmpeg is only an encoder and an independent reference here.
     python tests/compat.py h264 aac     run the cases whose name contains a word
     python tests/compat.py stream.vob   compare files which already exist
     python tests/compat.py --json FILE  also write the results to a file
+    python tests/compat.py --program PATH  run a prebuilt survey binary
 """
+import argparse
 import json
 import os
 import subprocess as sp
@@ -19,7 +21,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-
 from codec_cases import survey_audio, survey_images, survey_legacy, survey_video
 from codec_cases.survey_options import case
 
@@ -46,7 +47,7 @@ SOUND = (
 
 
 def run(args, **kw):
-    return sp.run(args, capture_output=True, **kw)
+    return sp.run(args, check=False, capture_output=True, **kw)
 
 
 def audio_source(c):
@@ -171,22 +172,26 @@ def assess(c, path, result, outputs):
     return problems
 
 
-def compare(c, folder):
-    path = c.get("path") or folder / c["name"]
-    result = dict(name=c["name"], ok=False)
-    error = None if c.get("path") else generate(c, path)
-    if error:
-        return dict(result, skipped="encoder: " + error)
+def compare(c, folder, program=EXE):
+    result = {"name": c["name"], "ok": False}
+    path = c.get("path")
+    if not path:
+        path = folder / c["name"]
+        error = generate(c, path)
+        if error:
+            return dict(result, skipped="encoder: " + error)
     # Files from different folders may share a name.
     stem = f"{abs(hash(str(path)))}-{path.name}"
     rgb, pcm, ref = (folder / (stem + ext) for ext in (".rgb", ".f32", ".ref"))
     try:
-        p = run([str(EXE), str(path), str(rgb), str(pcm)], timeout=400)
+        p = run([str(program), str(path), str(rgb), str(pcm)], timeout=400)
     except sp.TimeoutExpired:
         return dict(result, error="timed out")
     if p.returncode or not p.stdout:
         message = p.stderr.decode(errors="replace")[-300:]
         return dict(result, error="crashed: " + message)
+    if b"LLVM Profile Error:" in p.stderr:
+        return dict(result, error=p.stderr.decode(errors="replace")[-300:])
     result.update(json.loads(p.stdout))
     problems = assess(c, path, result, (ref, rgb, pcm))
     for f in (rgb, pcm, ref):
@@ -204,7 +209,7 @@ def kinds(path):
         "stream=codec_type", "-of", "csv=p=0", str(path),
     ])
     found = p.stdout.decode()
-    return dict(v="video" in found, a="audio" in found)
+    return {"v": "video" in found, "a": "audio" in found}
 
 
 def offset(a, b):
@@ -282,24 +287,29 @@ def select_cases(args):
 
 
 def main():
-    args = sys.argv[1:]
-    dest = None
-    if "--json" in args:
-        i = args.index("--json")
-        dest = args[i + 1]
-        del args[i:i + 2]
-    sp.run([
-        "cargo", "build", "--release", "--locked", "--quiet",
-        "--example", "survey",
-    ], check=True)
-    cases, expected = select_cases(args)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--program", type=Path)
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_intermixed_args()
+    if args.program:
+        program = args.program.resolve(strict=True)
+    else:
+        sp.run([
+            "cargo", "build", "--release", "--locked", "--quiet",
+            "--example", "survey",
+        ], check=True)
+        program = EXE
+    cases, expected = select_cases(args.cases)
     jobs = int(os.environ.get("JOBS") or os.cpu_count())
     with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
         with ThreadPoolExecutor(jobs) as pool:
-            results = list(pool.map(lambda c: compare(c, Path(tmp)), cases))
+            rows = pool.map(lambda c: compare(c, folder, program), cases)
+            results = list(rows)
     failed = print_results(results, expected)
-    if dest:
-        Path(dest).write_text(json.dumps(results, indent=1))
+    if args.json:
+        args.json.write_text(json.dumps(results, indent=1))
     return bool(failed)
 
 

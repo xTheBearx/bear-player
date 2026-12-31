@@ -8,6 +8,9 @@ leaves the full run incomplete.
 
 Run this check separately on Linux with the Rust toolchain used for the build.
 Install its matching LLVM tools and the normal desktop test dependencies.
+The default run also needs NumPy, FFprobe and FFmpeg with the encoders
+used by the [full survey](../tests/compat.py). Set `JOBS` to limit
+concurrent comparisons if memory or temporary space is limited.
 Use a checkout with a known base commit. Stage new Rust source files
 before measuring so that Git includes them in the comparison.
 
@@ -27,14 +30,24 @@ SDL's dummy drivers.
 
 ## Scope
 
-A temporary Cargo workspace wrapper instruments the local Rust library
-and player binary with `-C instrument-coverage`. Cargo builds the two
-locked test executables. Each runs in the repository root with a separate
-profile destination. The script merges their profiles and asks LLVM for
-LCOV line records using both executables. Temporary profiles and the
-wrapper are removed on exit.
+A temporary Cargo workspace wrapper instruments the library, desktop
+binary and survey example with `-C instrument-coverage`. Cargo builds
+the two unit test executables and the survey with the locked dependencies.
+The coverage run passes the instrumented executable to
+`tests/compat.py --program`. The survey plays every registered case,
+compares its outputs with FFmpeg, and fails on skipped, missing or failed
+cases. The regular release survey remains a separate check.
 
-Each mapped Rust line under `src/` counts once. A hit from either binary
+Each program writes a separate set of temporary profiles. LLVM merges
+the survey subprocesses into a pool of four files to bound disk use.
+The tool merges all sets, exports LCOV records from all three executables,
+and removes the profiles and wrapper on exit.
+
+For a faster diagnostic run, pass `--unit-only` to `tools/coverage.py`.
+This measures just the library and desktop unit tests with the same
+thresholds. The full local gate always includes the survey.
+
+Each mapped Rust line under `src/` counts once. A hit from any executable
 covers that line. The overall target is 80%. The changed target is 85% of
 mapped lines added or replaced relative to the required base, using the
 new-file line numbers from `git diff -U0`. Deleted lines are excluded.
@@ -49,11 +62,12 @@ regression tests for critical behaviour regardless of the percentage.
 
 ## Results
 
-The optional JSON report gives the host, base, HEAD, diff digest, and
-covered and total counts for each target. It also lists missed changed
-lines by filename and changed source files without host mappings. The
-optional measurements file contains just the percentages accepted by
-the Bear Design checker. Keep the report together with the test log.
+The optional JSON report gives the host, base, HEAD, diff digest,
+programs measured, and covered and total counts for each target. It
+also lists missed changed lines by filename and changed source files
+without host mappings. The optional measurements file contains just the
+percentages accepted by the Bear Design checker. Keep the report together
+with the test log.
 
 The command exits unsuccessfully if either target is missed, even when
 the tests pass. It retains the measured counts in this case. Missing

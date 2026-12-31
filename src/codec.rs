@@ -12,6 +12,8 @@ use crate::{
     wmv::vc1,
 };
 mod audio;
+mod serial;
+use serial::Serial;
 mod uncompressed;
 pub(crate) use audio::Sound;
 
@@ -96,43 +98,9 @@ pub(crate) enum Picture {
     Vp9(Box<vp9::Decoder>),
     Av1(Box<av1::Decoder>),
     Mpeg(Box<mpeg::Decoder>),
-    Mpeg4(Box<mpeg4::Decoder>),
-    Vp6(Box<vp6::Decoder>),
-    /// Set up by the first headers, which containers may not repeat.
-    Vc1(Option<Box<vc1::Decoder>>),
-    Prores(prores::Decoder),
-    Dnx(vc3::Decoder),
-    Dv(dv::Decoder),
-    Jpeg,
-    Theora(Box<theora::Decoder>),
-    Ffv1(Box<ffv1::Decoder>),
-    Huff(Box<huffyuv::Decoder>),
-    Raw([u8; 4], Vec<u8>, usize),
+    Serial(Serial),
 }
 impl Picture {
-    fn configured(t: &Track) -> Option<Self> {
-        match t.codec {
-            Codec::Vc1 => {
-                let d = vc1::Decoder::new(&t.private, t.size[0], t.size[1]);
-                Some(Self::Vc1(d.map(Box::new)))
-            }
-            // The name tells the depth.
-            Codec::Prores => Some(Self::Prores(prores::Decoder::new(&t.private))),
-            Codec::Dnx => Some(Self::Dnx(Default::default())),
-            Codec::Dv => Some(Self::Dv(Default::default())),
-            Codec::Jpeg => Some(Self::Jpeg),
-            Codec::Theora => {
-                let d = theora::Decoder::new(&t.private, t.size[0], t.size[1])?;
-                Some(Self::Theora(Box::new(d)))
-            }
-            Codec::Ffv1 => Some(Self::Ffv1(Box::new(ffv1::Decoder::new(&t.private)?))),
-            Codec::Huff => {
-                let d = huffyuv::Decoder::new(&t.private, t.bits, t.size[1])?;
-                Some(Self::Huff(Box::new(d)))
-            }
-            _ => None,
-        }
-    }
     pub fn new(m: &mut Media, t: &Track) -> Option<Self> {
         let mut p = match t.codec {
             Codec::Avc => Self::Avc(Box::default(), frames::nal_size(t)),
@@ -142,20 +110,15 @@ impl Picture {
             Codec::Vp9 => Self::Vp9(Box::default()),
             Codec::Av1 => Self::Av1(Box::default()),
             Codec::Mpeg => Self::Mpeg(Box::default()),
-            Codec::Mpeg4(f) => Self::Mpeg4(Box::new(mpeg4::Decoder::new(f).sized(t.size))),
-            Codec::Vp6(f) => Self::Vp6(Box::new(vp6::Decoder::new(f, t.size, &t.private))),
-            Codec::Raw(four) => Self::Raw(four, t.private.clone(), t.bits),
-            _ => return Self::configured(t),
+            _ => return Serial::new(t).map(Self::Serial),
         };
         if !t.private.is_empty() {
             p.configure(m, &t.private)
         }
         Some(p)
     }
-    /// Apply a configuration record or one parameter set. Damaged ones are
-    /// left to be replaced by those between the pictures.
-    pub fn configure(&mut self, m: &mut Media, data: &[u8]) {
-        let Some(&first) = data.first() else { return };
+    fn configuration_record(&mut self, m: &mut Media, data: &[u8]) -> bool {
+        let first = data[0];
         let start = data.starts_with(&[0, 0]);
         match self {
             Self::Avc(d, size) if first == 1 && data.len() > 6 => {
@@ -165,6 +128,18 @@ impl Picture {
                 update_size(size, d.config(m, data))
             }
             Self::Vvc(d, size) if first >> 3 == 31 => update_size(size, d.config(m, data)),
+            _ => return false,
+        }
+        true
+    }
+    /// Apply a configuration record or one parameter set. Damaged ones are
+    /// left to be replaced by those between the pictures.
+    pub fn configure(&mut self, m: &mut Media, data: &[u8]) {
+        if data.is_empty() || self.configuration_record(m, data) {
+            return;
+        }
+        let start = data.starts_with(&[0, 0]);
+        match self {
             Self::Avc(d, _) => parameter_sets(Codec::Avc, data, start, |set| {
                 d.nal(m, set);
             }),
@@ -183,9 +158,8 @@ impl Picture {
             Self::Mpeg(d) => {
                 d.picture(m, data);
             }
-            Self::Theora(d) => d.change(data),
-            Self::Mpeg4(d) => d.configure(data),
-            _ => (),
+            Self::Serial(d) => d.configure(data),
+            Self::Vp8(_) | Self::Vp9(_) => (),
         }
     }
     /// Forget earlier pictures, before decoding goes on elsewhere.
@@ -195,17 +169,10 @@ impl Picture {
             Self::Hevc(d, _) => d.reset(),
             Self::Vvc(d, _) => d.reset(),
             Self::Vp8(d) => d.reset(),
-            Self::Vc1(Some(d)) => d.reset(),
-            Self::Vc1(None) => (),
             Self::Vp9(d) => d.reset(),
             Self::Av1(d) => d.reset(),
             Self::Mpeg(d) => d.reset(),
-            Self::Theora(d) => d.reset(),
-            Self::Ffv1(d) => d.reset(),
-            Self::Mpeg4(d) => d.reset(),
-            Self::Vp6(d) => d.reset(),
-            Self::Prores(_) | Self::Dnx(_) | Self::Dv(_) => (),
-            Self::Jpeg | Self::Raw(..) | Self::Huff(_) => (),
+            Self::Serial(d) => d.reset(),
         }
     }
     /// Take what a packet that cannot be decoded has for later ones.
@@ -265,7 +232,7 @@ impl Picture {
         match self {
             Self::Avc(d, _) => d.slices,
             Self::Hevc(d, _) => d.slices,
-            Self::Mpeg4(d) => d.pictures,
+            Self::Serial(Serial::Mpeg4(d)) => d.pictures,
             _ => [0; 2],
         }
     }
@@ -306,33 +273,10 @@ impl Picture {
             Self::Vp9(d) => d.packet(m, data)?,
             Self::Av1(d) => d.packet(m, data)?,
             Self::Mpeg(d) => d.picture(m, data)?,
-            Self::Mpeg4(d) => {
-                d.packet(m, data)?;
-            }
-            Self::Vp6(d) => d.packet(m, data)?,
-            Self::Vc1(d) => vc1_packet(d, m, data)?,
-            Self::Prores(d) => d.picture(m, data)?,
-            Self::Dnx(d) => d.picture(m, data)?,
-            Self::Dv(d) => d.picture(m, data)?,
-            Self::Jpeg => jpeg::frame(m, data)?,
-            Self::Theora(d) => d.picture(m, data)?,
-            Self::Ffv1(d) => d.picture(m, data)?,
-            Self::Huff(d) => d.picture(m, data)?,
-            Self::Raw(four, header, bits) => uncompressed::Format {
-                four,
-                header,
-                bits: *bits,
-            }
-            .draw(m, data)?,
+            Self::Serial(d) => d.decode(m, data)?,
         }
         Some(false)
     }
-}
-fn vc1_packet(d: &mut Option<Box<vc1::Decoder>>, m: &mut Media, data: &[u8]) -> Option<()> {
-    if d.is_none() {
-        *d = vc1::Decoder::new(data, m.w, m.h).map(Box::new)
-    }
-    d.as_mut()?.packet(m, data)
 }
 #[cfg(test)]
 mod tests {
@@ -345,16 +289,21 @@ mod tests {
             ] {
                 let mut m = Media::default();
                 (m.w, m.h) = (w, h);
-                let mut decoder = Picture::Raw(*four, vec![], 24);
+                let mut decoder = raw(&mut m, *four);
                 assert!(decoder.packet(&mut m, &[1; 256]).is_none());
             }
         }
     }
 
+    fn raw(m: &mut Media, four: [u8; 4]) -> Picture {
+        let mut t = Track::new(Codec::Raw(four), "raw");
+        t.bits = 24;
+        Picture::new(m, &t).unwrap()
+    }
     #[test]
     fn uncompressed_packet_shows_one_complete_frame_only() {
-        let mut decoder = Picture::Raw(*b"raw ", vec![], 24);
         let mut m = Media::default();
+        let mut decoder = raw(&mut m, *b"raw ");
         (m.w, m.h) = (2, 1);
         assert_eq!(decoder.packet(&mut m, &[1, 2, 3, 4, 5, 6]), Some(true));
         assert_eq!(decoder.packet(&mut m, &[1, 2, 3]), None);

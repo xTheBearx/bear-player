@@ -8,7 +8,10 @@ from .avc_vectors import relocate
 
 def program(rig):
     print("Opus multistream channel mapping and seek OK")
-    for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
+    for hz,br in [
+        (48000,192),(44100,224),(44100,96),
+        (32000,96),(22050,96),(24000,128),(16000,64)
+    ]:
         name=f"{hz}-{br}.mp2"
         rig.ff(
             "-f",
@@ -27,9 +30,11 @@ def program(rig):
         ("mpeg1video","test.m1v",[]),
         ("mpeg2video","test.m2v",[]),
         ("mpeg2video","alternate.m2v",
-            ["-intra_vlc","1","-alternate_scan","1","-non_linear_quant","1","-qmax","28"]),
+            ["-intra_vlc","1","-alternate_scan","1",
+                "-non_linear_quant","1","-qmax","28"]),
         ("mpeg2video","broadcast.ts",[])]:
-        rig.ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","24","-c:v",codec,
+        rig.ff("-f","lavfi","-i","testsrc2=s=160x120:r=25",
+           "-frames:v","24","-c:v",codec,
            "-bf","2","-q:v","3",*flags,name)
         rig.compare_video(name,24,True)
         rig.example("seek",name)
@@ -41,8 +46,10 @@ def program(rig):
         rig.example("seek",name)
         assert rig.example("rgb",name)==rig.example("rgb",source)
         def start_time(track):
-            return float(sp.check_output(["ffprobe","-loglevel","error","-select_streams",track,
-                "-show_entries","stream=start_time","-of","default=nw=1:nk=1",name],cwd=rig.root))
+            return float(sp.check_output(["ffprobe","-loglevel","error",
+                "-select_streams",track,
+                "-show_entries","stream=start_time",
+                "-of","default=nw=1:nk=1",name],cwd=rig.root))
         shift=round(48000*(start_time("a:0")-start_time("v:0")))
         # The first picture of the second file has no time stamp. FFmpeg
         # reports the next one, which is shown 40 ms later.
@@ -55,7 +62,10 @@ def program(rig):
 
 
 def covers(rig):
-    rig.ff("-f","lavfi","-i","color=red:size=64x48","-frames:v","1","-threads:v","1","cover.jpg")
+    rig.ff(
+        "-f","lavfi","-i","color=red:size=64x48",
+        "-frames:v","1","-threads:v","1","cover.jpg"
+    )
     cover=rig.example("rgb","cover.jpg")
     assert len(cover)==64*48*3 and min(cover[0::3])>230 and max(cover[1::3])<25
     for image,options in [
@@ -65,8 +75,12 @@ def covers(rig):
         ("bottom.bmp",["-pix_fmt","bgr24"]),("palette.bmp",["-pix_fmt","pal8"]),
         ("motion.gif",["-pix_fmt","rgb8"])]:
         rig.ff("-f","lavfi","-i","testsrc2=s=170x110:r=10:d=1","-frames:v",
-           "10" if image.endswith("gif") else "1","-threads:v","1",*options,image)
-        expected=rig.ff("-i",image,"-vsync","0","-pix_fmt","rgb24","-f","rawvideo","-")
+           "10" if image.endswith("gif") else "1",
+           "-threads:v","1",*options,image)
+        expected=rig.ff(
+            "-i",image,"-vsync","0",
+            "-pix_fmt","rgb24","-f","rawvideo","-"
+        )
         actual=rig.example("rgb",image)
         assert actual==expected,(image,len(actual),len(expected))
         print(image,"exact RGB")
@@ -86,9 +100,18 @@ def covers(rig):
     rig.ff("-i", "signal.wav", "-aac_pns", "0", "lc.aac")
     rig.compare_audio("lc.aac")
     rig.ff("-i", "signal.wav", "noise.aac")
-    avc = ["-c:v", "libx264", "-profile:v", "baseline", "-preset", "ultrafast", "-threads:v", "1"]
-    rig.ff("-i", "video.y4m", *avc, "-x264-params", "keyint=1:deblock=0,0", "intra.h264")
-    rig.ff("-i", "video.y4m", "-i", "signal.wav", *avc, "-c:a", "aac", "-aac_pns", "0", "movie.mp4")
+    avc = [
+        "-c:v", "libx264", "-profile:v", "baseline",
+        "-preset", "ultrafast", "-threads:v", "1"
+    ]
+    rig.ff(
+        "-i", "video.y4m", *avc,
+        "-x264-params", "keyint=1:deblock=0,0", "intra.h264"
+    )
+    rig.ff(
+        "-i", "video.y4m", "-i", "signal.wav", *avc,
+        "-c:a", "aac", "-aac_pns", "0", "movie.mp4"
+    )
     rig.ff("-i", "movie.mp4", "-c", "copy", "movie.mkv")
     rig.ff(
         "-i",
@@ -110,6 +133,10 @@ def covers(rig):
         f.seek(shift)
         f.write(relocate(src, shift))
     assert (rig.root / "sparse.mp4").stat().st_size > shift
+    _subtitle_tracks(rig)
+
+
+def _subtitle_tracks(rig):
     (rig.root / "test.srt").write_text(
         "1\n00:00:00,000 --> 00:00:00,400\nBear test\n"
     )
@@ -145,12 +172,16 @@ def covers(rig):
         rig.example("tracks","styles.mkv")
     (rig.root / "chapters.txt").write_text(
         (
-            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=240\ntitle=First\n"
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\n"
+            "START=0\nEND=240\ntitle=First\n"
             "[CHAPTER]\nTIMEBASE=1/1000\nSTART=240\nEND=520\ntitle=Second\n"
         )
     )
     for ext in ("mp4","mkv"):
-        rig.ff("-i","movie.mp4","-i","chapters.txt","-map_chapters","1","-c","copy","chapters."+ext)
+        rig.ff(
+            "-i","movie.mp4","-i","chapters.txt",
+            "-map_chapters","1","-c","copy","chapters."+ext
+        )
     rig.example("chapters","chapters.mp4","chapters.mkv")
 
 
@@ -187,9 +218,11 @@ def tracks(rig):
     rig.compare_audio("movie.mp4")
     for path in ["intra.h264", "multi.h264", "movie.mp4", "movie.mkv"]:
         rig.compare_video(path)
-    print(rig.example("seek", "signal.wav", "signal.au", "signal.flac", "video.y4m",
+    print(rig.example("seek", "signal.wav", "signal.au",
+                  "signal.flac", "video.y4m",
                   "32000.mp3", "44100.mp3", "48000.mp3", "lc.aac", "noise.aac",
-                  "movie.mp4", "movie.mkv", "long.mp3", "multi.h264", "sparse.mp4").decode())
+                  "movie.mp4", "movie.mkv", "long.mp3",
+                  "multi.h264", "sparse.mp4").decode())
     cache=rig.root/"index"
     os.environ["BEAR_TEST_CACHE"]=str(cache)
     for attempt in range(3):

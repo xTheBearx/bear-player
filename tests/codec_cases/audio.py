@@ -24,7 +24,8 @@ def delays(rig):
             "-f",
             "lavfi",
             "-i",
-            "nullsrc=s=160x120:r=25:d=0.40,geq=lum=64+64*floor(N/4):cb=128:cr=128",
+            "nullsrc=s=160x120:r=25:d=0.40,"
+            "geq=lum=64+64*floor(N/4):cb=128:cr=128",
             "-c:v",
             f"wmv{version}",
             "-q:v",
@@ -39,8 +40,10 @@ def delays(rig):
         # macroblock row. Cross an I picture and seek back through its GOP.
         for quality in (3,15,24):
             motion=f"motion{version}-{quality}.wmv"
-            rig.ff("-f","lavfi","-i","testsrc2=s=256x192:r=25:d=0.52,crop=160:120:2*n:4*n",
-               "-c:v",f"wmv{version}","-q:v",str(quality),"-g","8","-packet_size","512",motion)
+            rig.ff("-f","lavfi","-i",
+               "testsrc2=s=256x192:r=25:d=0.52,crop=160:120:2*n:4*n",
+               "-c:v",f"wmv{version}","-q:v",str(quality),
+               "-g","8","-packet_size","512",motion)
             rig.compare_video(motion,13,True)
             rig.example("seek",motion)
     rig.ff("-i","intra1.wmv","-i","audio-v2-44100-2.wma","-c","copy",
@@ -48,7 +51,10 @@ def delays(rig):
     assert rig.example("rgb","mixed.wmv")==rig.example("rgb","intra1.wmv")
     # The two startup blocks place the first decoded WMA sample 93 ms
     # after the first packet in this mux. Audio-only playback starts at PCM.
-    assert rig.example("pcm","mixed.wmv")==bytes(4101*8)+rig.example("pcm","audio-v2-44100-2.wma")
+    assert (
+        rig.example("pcm","mixed.wmv")
+        ==bytes(4101*8)+rig.example("pcm","audio-v2-44100-2.wma")
+    )
     rig.example("seek","mixed.wmv")
     # Delayed audio spans a full 32768-sample window. Delayed video
     # holds one black picture until the first timestamp.
@@ -56,15 +62,23 @@ def delays(rig):
        "-c","copy","late-audio.wmv")
     rig.ff("-itsoffset","0.2","-i","intra1.wmv","-i","audio-v2-44100-2.wma",
        "-c","copy","late-video.wmv")
-    assert rig.example("pcm","late-audio.wmv")==bytes(35280*8)+rig.example("pcm","mixed.wmv")
-    assert rig.example("rgb","late-video.wmv")==bytes(160*120*3)+rig.example("rgb","mixed.wmv")
+    assert (
+        rig.example("pcm","late-audio.wmv")
+        ==bytes(35280*8)+rig.example("pcm","mixed.wmv")
+    )
+    assert (
+        rig.example("rgb","late-video.wmv")
+        ==bytes(160*120*3)+rig.example("rgb","mixed.wmv")
+    )
     rig.example("seek","late-audio.wmv","late-video.wmv")
 
 
 def channels(rig):
     # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
     # interval. The custom map starts after chanmape at bit 52 of stream 1.
-    raw=base64.decodebytes((Path(__file__).parents[1]/"fixtures"/"dependent.eac3.b64").read_bytes())
+    raw=base64.decodebytes(
+        (Path(__file__).parents[1]/"fixtures"/"dependent.eac3.b64").read_bytes()
+    )
     core,dep=raw[:768],raw[768:]
     def mapped(mask,stream=0):
         bits=int.from_bytes(dep,"big")
@@ -80,9 +94,17 @@ def channels(rig):
     assert original[107]=="0"
     for words in (511,512,513):
         width=4+(words-1).bit_length()
-        offsets="".join(f"{pos+5*width:0{width}b}" for pos in (2378,3781,4356,4931,5506))
-        bits=original[:21]+f"{words-1:011b}"+original[32:107]+"1"+offsets+original[108:-16]
-        data=checksum(bytearray(int(bits.ljust(words*16,"0"),2).to_bytes(words*2,"big")))
+        offsets="".join(
+            f"{pos+5*width:0{width}b}"
+            for pos in (2378,3781,4356,4931,5506)
+        )
+        bits=(
+            original[:21]+f"{words-1:011b}"+original[32:107]
+            +"1"+offsets+original[108:-16]
+        )
+        data=checksum(
+            bytearray(int(bits.ljust(words*16,"0"),2).to_bytes(words*2,"big"))
+        )
         name=f"block-start-{words}.eac3"
         (rig.root/name).write_bytes(data*8)
         pcm=array.array("f",rig.example("pcm",name))
@@ -94,8 +116,13 @@ def channels(rig):
     # E.2.7. Signal a left-channel onset in a later frame. Compare to
     # a separate time-domain reconstruction using the original stereo PCM.
     onset,extension=3972,72
-    bits=original[:58]+"1"+original[59:107]+"1"+f"{onset//4:010b}{extension:08b}"+"0"+original[107:]
-    marked=checksum(bytearray(int(bits[:len(original)],2).to_bytes(len(core),"big")))
+    bits=(
+        original[:58]+"1"+original[59:107]+"1"
+        +f"{onset//4:010b}{extension:08b}"+"0"+original[107:]
+    )
+    marked=checksum(
+        bytearray(int(bits[:len(original)],2).to_bytes(len(core),"big"))
+    )
     name="transient.eac3"
     (rig.root/name).write_bytes((marked+core*3)*5)
     (rig.root/"plain.eac3").write_bytes(core*20)
@@ -110,7 +137,10 @@ def channels(rig):
         for j in range(base+onset-start):
             fade=min(j/255,(base+onset-start-j-1)/127,1)
             weight=math.sin(math.pi*fade/2)**2
-            expected[2*(start+j)]=plain[2*(start+j)]*(1-weight)+plain[2*(source+j)]*weight
+            expected[2*(start+j)]=(
+                plain[2*(start+j)]*(1-weight)
+                +plain[2*(source+j)]*weight
+            )
     assert max(abs(x-y) for x,y in zip(plain,expected))>0.01
     assert max(abs(x-y) for x,y in zip(actual,expected))<0.002
     rig.ff("-i",name,"-c","copy",name+".mkv")
@@ -124,7 +154,9 @@ def channels(rig):
         # Surround channels are mixed 3 dB lower, without overflow.
         expected=array.array("f",rig.ff("-i",name,*STEREO,"-f","f32le","-"))
         assert len(pcm)==len(expected)==8*1536*2
-        assert math.sqrt(sum((x-y)**2 for x,y in zip(expected,pcm))/len(pcm))<0.0001
+        assert math.sqrt(
+            sum((x-y)**2 for x,y in zip(expected,pcm))/len(pcm)
+        )<0.0001
         rig.ff("-i",name,"-c","copy",name+".mkv")
         assert rig.example("pcm",name+".mkv")==pcm.tobytes()
         rig.example("seek",name,name+".mkv")
@@ -133,14 +165,18 @@ def channels(rig):
     for invalid in [dep,core+dep[:-1],core+mapped(32768)]:
         (rig.root/"bad.eac3").write_bytes(invalid)
         assert b"Unsupported or invalid" in rig.example("check","bad.eac3")
-    print("E-AC-3 dependent speaker mapping, packet grouping, malformed input and seeking OK")
+    print(
+        "E-AC-3 dependent speaker mapping, packet grouping, "
+        "malformed input and seeking OK"
+    )
 
 
 def coupling(rig):
     # Single mono E-AC-3 interval built from a 6600 Hz tone. SPX copies
     # bins starting at 61 into 133..229 and crosses one source wrap.
     spectral = base64.decodebytes(
-        (Path(__file__).parents[1] / "fixtures" / "spectral.eac3.b64").read_bytes()
+        (Path(__file__).parents[1]
+            / "fixtures" / "spectral.eac3.b64").read_bytes()
     )
     for noisy in (False,True):
         name=f"spectral-{noisy}.eac3"
@@ -170,7 +206,9 @@ def coupling(rig):
     print("E-AC-3 spectral extension, attenuation, noise energy and seeking OK")
     # Recode the coupling parameters of one 15.1 kHz stereo frame
     # without changing the exponents, allocation or quantized audio.
-    core=base64.decodebytes((Path(__file__).parents[1]/"fixtures"/"coupling.eac3.b64").read_bytes())
+    core=base64.decodebytes(
+        (Path(__file__).parents[1]/"fixtures"/"coupling.eac3.b64").read_bytes()
+    )
     (rig.root/"conventional.eac3").write_bytes(core*8)
     reference=array.array("f",rig.ff("-i","conventional.eac3","-f","f32le","-"))
     bits="".join(f"{x:08b}" for x in core)
@@ -196,8 +234,13 @@ def coupling(rig):
             actual=samples[channel::2]
             expected=reference[channel::2]
             if channel==0 or gain==4:
-                assert math.sqrt(sum((a-b)**2 for a,b in zip(actual,expected))/len(actual))<0.0001
-            measured=math.sqrt(sum(a*a for a in actual)/sum(a*a for a in expected))
+                assert math.sqrt(
+                    sum((a-b)**2 for a,b in zip(actual,expected))
+                    /len(actual)
+                )<0.0001
+            measured=math.sqrt(
+                sum(a*a for a in actual)/sum(a*a for a in expected)
+            )
             assert abs(measured-(ratio if channel else 1))<0.02
         rig.example("seek",name)
     print("Enhanced coupling, gain ratios and coordinate reuse OK")
@@ -205,7 +248,10 @@ def coupling(rig):
 
 def hybrid_audio(rig):
     from hybrid import packet as hybrid_packet
-    for snr,pointers in [(8,(6,3,1)),(9,(8,5,3)),(10,(8,7,5)),(15,(11,10,10)),(35,(19,19,19))]:
+    for snr,pointers in [
+        (8,(6,3,1)),(9,(8,5,3)),(10,(8,7,5)),
+        (15,(11,10,10)),(35,(19,19,19))
+    ]:
         for mode in range(4 if snr==15 else 1):
             name=f"hybrid-{snr}-{mode}.eac3"
             (rig.root/name).write_bytes(hybrid_packet(snr,mode,pointers)*4)
@@ -223,7 +269,8 @@ def hybrid_audio(rig):
                 "-f",
                 "lavfi",
                 "-i",
-                f"aevalsrc=0.5*sin(440*2*PI*t)|0.3*sin(660*2*PI*t):s={hz}:d=0.6",
+                "aevalsrc=0.5*sin(440*2*PI*t)|"
+                f"0.3*sin(660*2*PI*t):s={hz}:d=0.6",
                 "-c:a",
                 codec,
                 "-b:a",
@@ -293,10 +340,14 @@ def disc(rig):
     angles=rig.root/"angles"
     angles.mkdir()
     (angles/"audio.vob").write_bytes((rig.root/"audio.vob").read_bytes())
-    rig.ff("-f","lavfi","-i","testsrc2=s=160x120:d=0.6","-i","pair-48000.ac3","-vf","hflip",
+    rig.ff("-f","lavfi","-i","testsrc2=s=160x120:d=0.6",
+       "-i","pair-48000.ac3","-vf","hflip",
        "-c:v","mpeg2video","-c:a","copy","-f","vob","angles/second.vob")
     make_angles(angles)
-    rig.example("seek","angles/VIDEO_TS.IFO","angles/VTS_01_0.IFO/Title 01 Angle 2.dvd")
+    rig.example(
+        "seek","angles/VIDEO_TS.IFO",
+        "angles/VTS_01_0.IFO/Title 01 Angle 2.dvd"
+    )
     from dvd_fixture import interleave
     for filename,transform in [("audio.vob","null"),("second.vob","hflip")]:
         rig.ff(
@@ -365,7 +416,10 @@ def dither(rig):
             )
             actual=array.array("f",rig.example("pcm",name))
             expected=array.array("f",rig.ff("-i",name,"-f","f32le","-"))
-            assert len(actual)==round(hz*2.6)*2 and len(expected)==round(hz*2.6)*nc
+            assert (
+                len(actual)==round(hz*2.6)*2
+                and len(expected)==round(hz*2.6)*nc
+            )
             for channel in range(2):
                 a=actual[channel::2]
                 ref=expected[channel%nc::nc]
@@ -375,6 +429,10 @@ def dither(rig):
     assert rig.example("pcm","audio.webm").startswith(rig.example("pcm",name))
     rig.example("seek","audio.webm")
     print("Vorbis mono/stereo, five rates, Ogg and WebM seek OK")
+    _silk(rig)
+
+
+def _silk(rig):
     # Short speech-mode vectors exercise all SILK bandwidths and frame lengths.
     for hz, bitrate, ms in [
         (8000, 9000, 10),
@@ -411,7 +469,8 @@ def dither(rig):
         "-f",
         "lavfi",
         "-i",
-        "aevalsrc=0.1*sin(2*PI*(329+20*t)*t)|0.1*sin(2*PI*(437+27*t)*t):d=1.117:s=16000",
+        "aevalsrc=0.1*sin(2*PI*(329+20*t)*t)|"
+        "0.1*sin(2*PI*(437+27*t)*t):d=1.117:s=16000",
         "-c:a",
         "libopus",
         "-application",
@@ -435,9 +494,13 @@ def opus(rig):
     for ms,br,channels in [(2.5,64,1),(5,96,1),(10,48,1),(20,64,1),(20,128,2)]:
         source="anoisesrc=seed=9:d=0.72:r=48000:a=0.2"
         if channels==2:
-            source="aevalsrc=0.1*sin(2*PI*312*t)|0.1*sin(2*PI*420*t):s=48000:d=0.72"
+            source=(
+                "aevalsrc=0.1*sin(2*PI*312*t)|"
+                "0.1*sin(2*PI*420*t):s=48000:d=0.72"
+            )
         name=f"celt-{ms}-{channels}.opus"
-        rig.ff("-f","lavfi","-i",source,"-c:a","libopus","-application","lowdelay",
+        rig.ff("-f","lavfi","-i",source,
+           "-c:a","libopus","-application","lowdelay",
            "-b:a",f"{br}k","-frame_duration",str(ms),name)
         a=array.array("f",rig.example("pcm",name))
         b=array.array("f",rig.ff("-i",name,"-f","f32le","-"))

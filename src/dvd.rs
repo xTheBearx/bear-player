@@ -181,38 +181,77 @@ impl Navigation {
             return None;
         }
         let data = read(ifo)?;
-        let title = parse(&data, n, angle)?;
-        let ptt = table(&data, 0xc8)?;
+        let chain = Chain::read(&data, n, angle, post)?;
+        let manager = sibling(ifo, "VIDEO_TS.IFO".into());
+        let titles = numbered_titles(&manager).unwrap_or_default();
+        let mut trial = Registers {
+            general: self.general,
+            angle,
+            title: n,
+            volume_title: buttons::disc_number(&titles, ifo, n),
+            chapter: chain.chapter,
+        };
+        let Some(cmd) = trial.execute(chain.code, self.button)? else {
+            self.general = trial.general;
+            return None;
+        };
+        let target = chain.destination(path, &titles, cmd)?;
+        let result = jump(path, (n, angle), target)?;
+        self.general = trial.general;
+        Some(result)
+    }
+}
+
+struct Chain<'a> {
+    ptt: &'a [u8],
+    start: usize,
+    chapter: usize,
+    total: usize,
+    chain: usize,
+    code: &'a [u8],
+}
+
+impl<'a> Chain<'a> {
+    fn read(data: &'a [u8], n: usize, angle: usize, post: bool) -> Option<Self> {
+        let title = parse(data, n, angle)?;
+        let ptt = table(data, 0xc8)?;
         let start = u32at(ptt, 4 + n * 4)?;
         let chapter = if post { title.chapters.len() } else { 1 };
         let chain = u16at(ptt, start + 4 * chapter.checked_sub(1)?)?;
-        let pgci = table(&data, 0xcc)?;
+        let pgci = table(data, 0xcc)?;
         let pgc = pgci.get(u32at(pgci, 4 + 8 * chain)?..)?;
         let code = instructions(pgc, post)?;
         if code.is_empty() {
             return None;
         }
-        let manager = sibling(ifo, "VIDEO_TS.IFO".into());
-        let titles = numbered_titles(&manager).unwrap_or_default();
-        let mut matches = titles
-            .iter()
-            .filter(|(_, p)| p.parent() == Some(ifo) && selection(p).map(|s| s.0) == Some(n));
-        let mut volume_title = matches.next().map(|t| t.0);
-        if matches.next().is_some() {
-            volume_title = None;
-        }
-        let mut trial = Registers {
-            general: self.general,
-            angle,
-            title: n,
-            volume_title,
+        Some(Self {
+            ptt,
+            start,
             chapter,
-        };
-        let Some(cmd) = trial.execute(code, self.button)? else {
-            self.general = trial.general;
-            return None;
-        };
-        let (dest, part) = match (cmd[0], cmd[1] & 15) {
+            total: title.chapters.len(),
+            chain,
+            code,
+        })
+    }
+    fn local(&self, cmd: &[u8]) -> Option<usize> {
+        (1..=self.total).find(|i| {
+            let at = self.start + 4 * (i - 1);
+            if cmd[1] & 15 == 4 {
+                u16at(self.ptt, at) == u16at(cmd, 6)
+            } else {
+                u16at(self.ptt, at) == Some(self.chain)
+                    && u16at(self.ptt, at + 2) == Some((cmd[7] & 127) as usize)
+            }
+        })
+    }
+    fn destination(
+        &self,
+        path: &Path,
+        titles: &[(usize, PathBuf)],
+        cmd: &[u8],
+    ) -> Option<(PathBuf, usize)> {
+        let ifo = path.parent()?;
+        Some(match (cmd[0], cmd[1] & 15) {
             (0x30, 2) => (titles.iter().find(|v| v.0 == cmd[5] as usize)?.1.clone(), 1),
             (0x30, 3 | 5) => (
                 ifo.join(format!("Title {:02}.dvd", cmd[5])),
@@ -223,31 +262,27 @@ impl Navigation {
                 },
             ),
             (0x20, 5) => (path.to_owned(), u16at(cmd, 6)? & 1023),
-            (0x20, 4 | 6) => {
-                let target = (1..=title.chapters.len()).find(|i| {
-                    let at = start + 4 * (i - 1);
-                    if cmd[1] & 15 == 4 {
-                        u16at(ptt, at) == u16at(cmd, 6)
-                    } else {
-                        u16at(ptt, at) == Some(chain)
-                            && u16at(ptt, at + 2) == Some((cmd[7] & 127) as usize)
-                    }
-                })?;
-                (path.to_owned(), target)
-            }
+            (0x20, 4 | 6) => (path.to_owned(), self.local(cmd)?),
             _ => return None,
-        };
-        let (number, mut camera) = selection(&dest)?;
-        let mut destination = dest;
-        if destination.parent() == Some(ifo) && number == n {
-            camera = angle;
-            destination = path.to_owned();
-        }
-        let target = parse(&read(destination.parent()?)?, number, camera)?;
-        let seconds = target.chapters.get(part.checked_sub(1)?)?.0;
-        self.general = trial.general;
-        Some((destination, seconds))
+        })
     }
+}
+
+fn jump(
+    path: &Path,
+    (n, angle): (usize, usize),
+    (dest, part): (PathBuf, usize),
+) -> Option<(PathBuf, f64)> {
+    let ifo = path.parent()?;
+    let (number, mut camera) = selection(&dest)?;
+    let mut destination = dest;
+    if destination.parent() == Some(ifo) && number == n {
+        camera = angle;
+        destination = path.to_owned();
+    }
+    let target = parse(&read(destination.parent()?)?, number, camera)?;
+    let seconds = target.chapters.get(part.checked_sub(1)?)?.0;
+    Some((destination, seconds))
 }
 
 /// Return menu labels, title paths and positions in seconds at the beginning of
@@ -284,6 +319,33 @@ struct MenuOverlay {
     highlights: Vec<(usize, usize)>,
 }
 impl MenuOverlay {
+    fn paint(&self, out: &mut [u8], width: usize, highlight: Option<([usize; 4], usize)>) {
+        let mask = &self.mask;
+        let (pixels, palette) = mask.indexed();
+        for (k, &index) in pixels.iter().enumerate() {
+            let (x, y) = (mask.x + k % mask.w, mask.y + k / mask.w);
+            let shift = 4 * index as usize;
+            let [r, g, b, a] = if let Some(([left, top, right, bottom], code)) = highlight
+                && (left..right).contains(&x)
+                && (top..bottom).contains(&y)
+            {
+                let [r, g, b] = self.colors[(code >> (16 + shift)) & 15];
+                [r, g, b, ((code >> shift) & 15) as u8 * 17]
+            } else {
+                palette[index as usize]
+            };
+            if a == 0 {
+                continue;
+            }
+            let pos = (width * y + x) * 3;
+            if let Some(dst) = out.get_mut(pos..pos + 3) {
+                for (v, c) in dst.iter_mut().zip([r, g, b]) {
+                    *v = ((u32::from(*v) * (255 - a as u32) + u32::from(c) * a as u32 + 127) / 255)
+                        as u8;
+                }
+            }
+        }
+    }
     fn read(
         chain: &[u8],
         data: &[u8],
@@ -364,31 +426,7 @@ impl MenuPicture {
             Some((area, code))
         });
         let mut out = self.rgb.clone();
-        let mask = &layer.mask;
-        let (pixels, palette) = mask.indexed();
-        for (k, &index) in pixels.iter().enumerate() {
-            let (x, y) = (mask.x + k % mask.w, mask.y + k / mask.w);
-            let shift = 4 * index as usize;
-            let [r, g, b, a] = if let Some(([left, top, right, bottom], code)) = highlight
-                && (left..right).contains(&x)
-                && (top..bottom).contains(&y)
-            {
-                let [r, g, b] = layer.colors[(code >> (16 + shift)) & 15];
-                [r, g, b, ((code >> shift) & 15) as u8 * 17]
-            } else {
-                palette[index as usize]
-            };
-            if a == 0 {
-                continue;
-            }
-            let pos = (self.width * y + x) * 3;
-            if let Some(dst) = out.get_mut(pos..pos + 3) {
-                for (v, c) in dst.iter_mut().zip([r, g, b]) {
-                    *v = ((u32::from(*v) * (255 - a as u32) + u32::from(c) * a as u32 + 127) / 255)
-                        as u8;
-                }
-            }
-        }
+        layer.paint(&mut out, self.width, highlight);
         std::borrow::Cow::Owned(out)
     }
     /// Advance animation using elapsed time since opening the menu. Returns

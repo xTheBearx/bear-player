@@ -23,7 +23,8 @@ def entry_point():
 def compare_stream(rig, name, stream, count, *, raw=False):
     """Remux an advanced profile vector and exercise decoding and seeking."""
     (rig.root/(name+".vc1")).write_bytes(stream)
-    rig.ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+    rig.ff("-r","25","-f","vc1",
+       "-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
     rig.compare_video(name+".wmv", count)
     if raw:
         rig.compare_video(name+".vc1", count)
@@ -64,7 +65,10 @@ def progressive(rig):
                 coefficients+=("1" if j<4 else "00")+"0000011001"
                 if mb==j==0:
                     coefficients+=("101" if q<8 else "0001")+"11"
-                coefficients+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+                coefficients+=(
+                    f"{(mb+5*j+i)%63:06b}"
+                    f"{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+                )
             frame+=(str((mb+mb//10)%2) if i%3==0 else "")+flags+coefficients
             picture+=flags+coefficients
             both+=flags+(str(int(mb%3!=0)) if q==8 else "")+coefficients
@@ -144,7 +148,10 @@ def skipped(rig, entry, inter_sequence, inter_anchors):
             skip="00000" if raw else "1010"+"0"*8
             if mode in ("P","L"):
                 light="1"+f"{i*8:06b}{(i*15)%64:06b}" if mode=="L" else "0"
-                stream+=unit(13,"10010"+"10011"+"0"+light+skip+"0"*9+"110"+("1"*80 if raw else ""))
+                stream+=unit(
+                    13,"10010"+"10011"+"0"+light
+                    +skip+"0"*9+"110"+("1"*80 if raw else "")
+                )
             elif i:
                 direct=("1010" if mode=="D" else "0010")+"0"*8
                 mv={"D":"","F":"0","B":"10","M":"11"}[mode]
@@ -161,7 +168,10 @@ def borders(rig, entry, inter_sequence, inter_anchors):
         stream=inter_sequence+entry
         for i,packet in enumerate(inter_anchors):
             stream+=unit(13,packet)
-            bits="100"+str(i%2)+"0"+"10011"+"00"+"00000"+f"{book:02b}"*2+"00000"+"110"
+            bits=(
+                "100"+str(i%2)+"0"+"10011"+"00"+"00000"
+                +f"{book:02b}"*2+"00000"+"110"
+            )
             for mb in range(80):
                 if (i<2 and mb) or (i>=4 and mb%4==0):
                     bits+="1"
@@ -189,7 +199,10 @@ def differences(rig, entry, inter_sequence, inter_anchors):
                 stream+=unit(13,pred)
                 bits="101010"+"10011"+"000"+"0"+("1010"+"0"*8)*2+"0"*11+"110"
             elif i:
-                bits="101010"+"10011"+"000"+"0"+"0010"+"0"*8+"00000"+"0"*11+"110"
+                bits=(
+                    "101010"+"10011"+"000"+"0"+"0010"+"0"*8
+                    +"00000"+"0"*11+"110"
+                )
                 for mb in range(80):
                     skip=mb%5==2
                     bits += ("1" if skip else "000") + (
@@ -225,7 +238,10 @@ def differences(rig, entry, inter_sequence, inter_anchors):
         for i,packet in enumerate(inter_anchors):
             stream+=unit(13,packet)
             if i:
-                bits="101010"+"10011"+"000"+"0"+"0010"+"0"*8+"00000"+"0"*7+f"{book:02b}"+"00110"
+                bits=(
+                    "101010"+"10011"+"000"+"0"+"0010"+"0"*8
+                    +"00000"+"0"*7+f"{book:02b}"+"00110"
+                )
                 for mb in range(80):
                     mask=(mb+i)%4
                     bits+="00011"+patterns[mask]
@@ -282,7 +298,10 @@ def split_residual(rig, inter_sequence, inter_anchors):
                     bits+="1111" if kind==3 else "0"
                     for sub in range(4 if kind==3 else 2):
                         bits+="0000011001"+("000111" if mb==sub==0 else "")
-                        bits+=f"{(mb+i+sub)%(16 if kind==3 else 32):06b}{(mb+i+sub)%2}00101"
+                        bits+=(
+                            f"{(mb+i+sub)%(16 if kind==3 else 32):06b}"
+                            f"{(mb+i+sub)%2}00101"
+                        )
                 stream+=unit(13,bits)
             name=f"isplit{kind}-{filtered}"
             compare_stream(rig, name, stream, 16)
@@ -327,10 +346,14 @@ def directions(rig, inter_sequence, inter_anchors):
                     bits+=("101","00")[axis]+str(sign)
             stream+=unit(13,bits)
             if variant>=4:
-                stream+=unit(13,"101010"+"10011"+"000"+"0"+"1010"+"0"*8+"00000"+"0"*11+"110"
+                stream+=unit(13,"101010"+"10011"+"000"+"0"+"1010"
+                     +"0"*8+"00000"+"0"*11+"110"
                             +"011"*80)
             else:
-                stream+=unit(13,"101010"+"10011"+"000"+"0"+("1010"+"0"*8)*2+"0"*11+"110")
+                stream+=unit(
+                    13,"101010"+"10011"+"000"+"0"
+                    +("1010"+"0"*8)*2+"0"*11+"110"
+                )
         name=f"mixedtwo{variant}"
         compare_stream(rig, name, stream, 24)
     switched_directions(rig, inter_sequence, inter_anchors)
@@ -338,7 +361,7 @@ def directions(rig, inter_sequence, inter_anchors):
 
 
 def switched_directions(rig, inter_sequence, inter_anchors):
-    # Forward, backward, switch directions between fields, interpolated and direct.
+    # Forward, backward, switched fields, interpolated and direct.
     for case in range(5):
         stream=inter_sequence+unit(14,"0100000000011000")
         for i,packet in enumerate(inter_anchors):
@@ -376,7 +399,8 @@ def four_vectors(rig, inter_sequence, inter_anchors):
                     axis=case//2 if case<4 else (j+i+case)%2
                     bits+=("101","00")[axis]+str((j+mb+i)%2)
             stream+=unit(13,bits)
-            stream+=unit(13,"101010"+"10011"+"000"+"0"+"1010"+"0"*8+"00000"+"0"*11+"110"
+            stream+=unit(13,"101010"+"10011"+"000"+"0"+"1010"
+                 +"0"*8+"00000"+"0"*11+"110"
                             +"011"*80)
         name=f"interquad{case}"
         compare_stream(rig, name, stream, 24)
@@ -398,7 +422,10 @@ def refresh(rig, inter_sequence, inter_anchors):
             if case<4:
                 bits="10010"+"10011"+"00"+"00000"+"0"*9+"110"
             else:
-                bits="101010"+"10011"+"000"+"0"+"0010"+"0"*8+"00000"+"0"*11+"110"
+                bits=(
+                    "101010"+"10011"+"000"+"0"+"0010"+"0"*8
+                    +"00000"+"0"*11+"110"
+                )
             first=True
             for mb in range(80):
                 if case%4>=2 and (mb+i)%3==1:

@@ -1,4 +1,4 @@
-"""AVC picture order, field pairs, AAC extension bands and playback lifetimes."""
+"""AVC order, field pairs, AAC extension bands and playback lifetimes."""
 import array
 import base64
 import json
@@ -15,17 +15,11 @@ from .avc_vectors import (
 )
 
 
-def ordering(rig):
-    # All AVC fixtures are generated from raw video, then decoded independently.
-    high = ["-c:v","libx264","-profile:v","high","-threads:v","1"]
-    rig.ff("-i","video.y4m",*high,"high.h264")
-    rig.ff("-i","video.y4m","-i","signal.wav",*high,"-c:a","aac","high.mp4")
-    rig.ff("-i","high.mp4","-c","copy","high.mkv")
-    rig.ff("-i","video.y4m","-c:v","libx264","-profile:v","main","-threads:v","1",
-       "-x264-params","bframes=2:ref=1:b-pyramid=none:weightp=0:weightb=0","main.h264")
-    rig.ff("-f","lavfi","-i","testsrc2=s=160x120:d=2",*high,"-g","25","gops.mp4")
-    frames=json.loads(sp.check_output(["ffprobe","-v","error","-select_streams","v:0",
-        "-show_entries","frame=pkt_size,pict_type","-of","json","gops.mp4"],cwd=rig.root))["frames"]
+def _check_inspection(rig):
+    frames = json.loads(sp.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "frame=pkt_size,pict_type", "-of", "json", "gops.mp4",
+    ], cwd=rig.root))["frames"]
     order=[*range(len(frames)),3,30,19,0]
     records = sp.check_output(
         [
@@ -44,6 +38,21 @@ def ordering(rig):
         movement+=int(moving)
     assert movement>0
     print("AVC inspector frame type and size matched ffprobe after seeks")
+
+
+def ordering(rig):
+    # All AVC fixtures are generated from raw video, then decoded independently.
+    high = ["-c:v","libx264","-profile:v","high","-threads:v","1"]
+    rig.ff("-i","video.y4m",*high,"high.h264")
+    rig.ff("-i","video.y4m","-i","signal.wav",*high,"-c:a","aac","high.mp4")
+    rig.ff("-i","high.mp4","-c","copy","high.mkv")
+    rig.ff("-i","video.y4m","-c:v","libx264",
+       "-profile:v","main","-threads:v","1",
+       "-x264-params",
+       "bframes=2:ref=1:b-pyramid=none:weightp=0:weightb=0","main.h264")
+    rig.ff("-f","lavfi","-i","testsrc2=s=160x120:d=2",
+       *high,"-g","25","gops.mp4")
+    _check_inspection(rig)
     rig.ff(
         "-i",
         "video.y4m",
@@ -52,14 +61,17 @@ def ordering(rig):
         "cabac=0:ref=1:bframes=0",
         "high-cavlc.h264",
     )
-    rig.ff("-i","gops.mp4","-f","lavfi","-i","sine=frequency=440:duration=2:sample_rate=48000",
+    rig.ff("-i","gops.mp4","-f","lavfi","-i",
+       "sine=frequency=440:duration=2:sample_rate=48000",
        "-c:v","copy","-c:a","aac","-aac_pns","0","clean.mp4")
     for stream, packet, name in [
         ("v", 7, "broken-video.mp4"),
         ("a", 30, "broken-audio.mp4"),
     ]:
-        info=json.loads(sp.check_output(["ffprobe","-v","error","-select_streams",stream,
-             "-show_entries","packet=pos,size","-of","json","clean.mp4"],cwd=rig.root))
+        info = json.loads(sp.check_output([
+            "ffprobe", "-v", "error", "-select_streams", stream,
+            "-show_entries", "packet=pos,size", "-of", "json", "clean.mp4",
+        ], cwd=rig.root))
         p=info["packets"][packet]
         start,size=int(p["pos"]),int(p["size"])
         data=bytearray((rig.root/"clean.mp4").read_bytes())
@@ -116,8 +128,10 @@ def fields(rig, high, videos):
         r"testsrc2=s=160x120:r=25:d=0.52,geq=lum="
         r"if(mod(Y\,2)\,255-lum(X\,Y)\,lum(X\,Y)):cb=128:cr=128"
     )
-    rig.ff("-f", "lavfi", "-i", field, *high, "-x264-params", "tff=1:keyint=1", "fields.h264")
-    rig.ff("-f", "lavfi", "-i", "testsrc2=s=160x120:r=50:d=0.52,tinterlace=mode=interleave_top",
+    rig.ff("-f", "lavfi", "-i", field, *high,
+       "-x264-params", "tff=1:keyint=1", "fields.h264")
+    rig.ff("-f", "lavfi", "-i",
+       "testsrc2=s=160x120:r=50:d=0.52,tinterlace=mode=interleave_top",
        *high, "-x264-params", "tff=1:keyint=1", "mixed.h264")
     rig.ff("-f", "lavfi", "-i", field, *high, "-x264-params",
        "tff=1:ref=1:bframes=0:weightp=0", "field-motion.h264")
@@ -208,7 +222,8 @@ def aac(rig):
             for channel,hz in enumerate([15187.5,14062.5]):
                 def amplitude(samples):
                     data=samples[16384+channel:32768:2]
-                    return 2*abs(sum(x*complex(math.cos(t),math.sin(t)) for i,x in enumerate(data)
+                    return 2*abs(sum(x*complex(math.cos(t),math.sin(t))
+                                     for i,x in enumerate(data)
                                      for t in [2*math.pi*i*hz/rate]))/len(data)
                 assert amplitude(actual)>0.075
                 assert abs(amplitude(actual)-amplitude(reference))<0.01
@@ -216,11 +231,14 @@ def aac(rig):
 
 
 def lifetime(rig):
-    # Measure decoder ownership independently of the desktop renderer and OS caches.
+    # Measure decoder ownership separately from the renderer and OS caches.
     import sync
     (rig.root/"timing").mkdir()
     sync.check(rig.root / "timing", rig.binary("sync"))
-    print(rig.example("lifetime","movie.mp4","video.y4m","signal.wav","signal.flac",
+    print(rig.example("lifetime","movie.mp4","video.y4m",
+          "signal.wav","signal.flac",
           "44100.mp3","lc.aac","sample.ivf","vp9.webm","inter.mp4","inter.hevc",
-          "noise-48000-2.ogg","pair-48000.ac3","pair-48000.eac3","48000-192.mp2",
-          "test.m2v","audio.vob","broadcast.ts","slices.hevc","tiles.hevc").decode())
+          "noise-48000-2.ogg","pair-48000.ac3",
+          "pair-48000.eac3","48000-192.mp2",
+          "test.m2v","audio.vob","broadcast.ts","slices.hevc",
+          "tiles.hevc").decode())

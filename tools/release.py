@@ -26,7 +26,9 @@ def version(root):
     package = manifest["package"]
     value = package["version"]
     if package["name"] != "bear-player" or not VERSION.fullmatch(value):
-        raise ValueError("Expected a stable or RC Bear Player version in Cargo.toml")
+        raise ValueError(
+            "Expected a stable or RC Bear Player version in Cargo.toml"
+        )
     locked = tomllib.loads((root / "Cargo.lock").read_text("utf8"))
     copies = [p for p in locked["package"] if p["name"] == package["name"]]
     if len(copies) != 1 or copies[0]["version"] != value:

@@ -127,8 +127,8 @@ the ordinary unit run because an absent external input cannot prove a pass.
 ## Review decisions
 
 - Keep Rust within 100 columns, matching rustfmt. For other source
-  files count every line over 80 columns. Shorten expressions and separate responsibilities
-  as code changes. Preserve user messages, notices and reference tables.
+  files count every line over 80 columns. Shorten expressions and
+  separate responsibilities as code changes. Preserve user messages, notices and reference tables.
 - Review files above 500 lines for ownership. The [large-file review][large]
   records the reason and next split for every file above 1,000 lines.
   Separate independent changes first. Keep related implementation blocks

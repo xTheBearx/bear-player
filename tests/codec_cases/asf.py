@@ -8,7 +8,8 @@ def audio(rig):
     # Force both fragmented and multi-object ASF packets.
     for codec in ("pcm_s16le","pcm_mulaw","mp2","mp3","ac3"):
         name=f"audio-{codec}.asf"
-        rig.ff("-f","lavfi","-i","sine=frequency=901:duration=2:sample_rate=48000",
+        rig.ff("-f","lavfi","-i",
+           "sine=frequency=901:duration=2:sample_rate=48000",
            "-ac","2","-c:a",codec,"-packet_size","512",name)
         actual=array.array("f",rig.example("pcm",name))
         ref=array.array("f",rig.ff("-i",name,"-f","f32le","-"))
@@ -20,7 +21,8 @@ def audio(rig):
     # Fixed-size WMA Standard frames. Cross multiple indexed read windows
     # with two distinct channels, fragmented payloads and mono noise.
     fixed=[(1,8000,1),(1,22050,2),(1,44100,2),(2,22050,1),
-                            (1,11025,1),(1,12000,2),(1,16000,1),(1,24000,2),(1,32000,2),(1,48000,1),
+                            (1,11025,1),(1,12000,2),(1,16000,1),
+                            (1,24000,2),(1,32000,2),(1,48000,1),
                             (2,11025,2),(2,12000,1),(2,16000,2),(2,24000,1),
                             (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]
     low=[(1,r,c,k) for r in (8000,11025,12000,16000,22050,24000,44100,48000)
@@ -41,9 +43,13 @@ def audio(rig):
         source = (
             f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2"
             if ch == 1
-            else f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1"
+            else (
+                "aevalsrc=0.1*sin(2*PI*410*t)|"
+                f"0.12*sin(2*PI*620*t):s={rate}:d=1.1"
+            )
         )
-        rig.ff("-f","lavfi","-i",source,"-c:a",f"wmav{version}","-b:a",f"{k}k",name+".wav")
+        rig.ff("-f","lavfi","-i",source,
+           "-c:a",f"wmav{version}","-b:a",f"{k}k",name+".wav")
         rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
         actual=array.array("f",rig.example("pcm",name+".wma"))
         ref=array.array("f",rig.ff("-i",name+".wma","-f","f32le","-"))
