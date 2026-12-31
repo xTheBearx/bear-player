@@ -24,8 +24,9 @@ Test the platform adapter independently of the headless model.
 
 ## 2026-12-31 · Visual identity
 
-Use the registered yellow mark on square dark green, replacing the
-orange rounded tile. The interface keeps the standard blue accent.
+Bear Design assigned the white mark on a rounded orange ground to
+Bear Player at revision `45834831`. Preserve alpha through PNG, ICO
+and SDL so the corners show the desktop underneath. The interface keeps the standard blue accent.
 Bundle typefaces with their notices to make text measurements repeatable.
 Use the dark SDL capture in the README so the example reflects the renderer.
 

@@ -1,17 +1,19 @@
 //! Show the help tab beside the playing file, with its own text and scroll.
 use super::*;
 use Action::Manual as Read;
+use look::tokens::{STATUS, TAB_ROW};
 use manual::{Focus, Manual, TOPICS, Target};
 
 const SIDE: i32 = 260;
-const TOP: i32 = 60;
+const MENU: i32 = 28;
+const TOP: i32 = MENU + TAB_ROW;
 const LINE: i32 = 22;
 
 pub(super) fn draw(b: &mut Bar, p: &mut Player, size: (i32, i32)) {
     let (w, h) = size;
     let t = b.theme;
     fill(b.c, rect(0, 0, w, h), t.window);
-    fill(b.c, rect(0, 0, w, TOP), t.chrome);
+    fill(b.c, rect(0, 0, w, MENU), t.chrome);
     fill(b.c, rect(0, TOP, SIDE, h - TOP), t.panel);
     fill(b.c, rect(SIDE - 1, TOP, 1, h - TOP), t.edge);
     header(b, p);
@@ -19,8 +21,8 @@ pub(super) fn draw(b: &mut Bar, p: &mut Player, size: (i32, i32)) {
     search(b, state);
     topics(b, state, h);
     article(b, state, size);
-    fill(b.c, rect(0, h - 32, w, 32), t.chrome);
-    fill(b.c, rect(0, h - 32, w, 1), t.edge);
+    fill(b.c, rect(0, h - STATUS, w, STATUS), t.chrome);
+    fill(b.c, rect(0, h - STATUS, w, 1), t.edge);
     label(b.c, b.f, "Offline help", (14, h - 11), TEXT, t.muted, 180);
     let x = w - measure(b.f, VERSION, TEXT) - 14;
     label(b.c, b.f, VERSION, (x, h - 11), TEXT, t.muted, w - x);
@@ -39,14 +41,20 @@ fn header(b: &mut Bar, p: &Player) {
     }
     let name = p.list.get(p.idx).map(|path| filename(path));
     let title = name.as_deref().unwrap_or("Player");
-    clickable(b, rect(0, 28, 224, 32), Read(Target::Player));
-    label(b.c, b.f, title, (12, 49), TEXT, t.ink, 200);
-    tab(b, rect(224, 28, 194, 32), true);
+    let player = rect(0, MENU, 224, TAB_ROW);
+    clickable(b, player, Read(Target::Player));
+    let ink = if player.contains_point(b.mouse) {
+        t.ink
+    } else {
+        t.muted
+    };
+    label(b.c, b.f, title, (12, MENU + 18), TEXT, ink, 200);
+    tab(b, rect(224, MENU, 194, TAB_ROW), true);
 }
 
 pub(super) fn inactive(b: &mut Bar, ui: &Desktop, w: i32) {
     if ui.manual.open && w >= 760 {
-        tab(b, rect(340, 28, 180, 27), false);
+        tab(b, rect(340, MENU, 194, TAB_ROW), false);
     }
 }
 
@@ -54,12 +62,17 @@ fn tab(b: &mut Bar, r: Rect, active: bool) {
     let t = b.theme;
     clickable(b, r, Read(Target::Resume));
     if active {
-        fill(b.c, r, t.panel);
+        fill(b.c, r, t.chrome);
         fill(b.c, rect(r.x(), r.y(), r.width() as i32, 2), t.accent);
     }
     let at = (r.x() + 10, r.center().y + 5);
     let title = "How to use Bear Player";
-    label(b.c, b.f, title, at, TEXT, t.ink, r.width() as i32 - 38);
+    let ink = if active || r.contains_point(b.mouse) {
+        t.ink
+    } else {
+        t.muted
+    };
+    label(b.c, b.f, title, at, TEXT, ink, r.width() as i32 - 38);
     let cross = rect(r.right() - 26, r.center().y - 12, 24, 24);
     b.cross(cross, Read(Target::Close));
 }

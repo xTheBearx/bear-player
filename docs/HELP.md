@@ -14,8 +14,9 @@ next. Click a file to play it.
 
 Type a few words into Search help. Only topics containing every word
 remain. Use the arrow keys to pick a topic and Page Down to read more.
-Choose the player tab to keep your place here. Close Help with the
-cross, a middle click on the tab, Esc or Ctrl+W.
+Choose the player tab to keep your place here. Esc clears the search
+first, then closes Help. Ctrl+W, the close button or a middle click on
+the Help tab closes it immediately.
 
 ## Playback and seeking
 

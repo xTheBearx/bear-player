@@ -188,6 +188,7 @@ impl Manual {
         let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
         let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         match k {
+            K::Escape if !self.query.is_empty() => return Some(Target::Clear),
             K::Escape => return Some(Target::Close),
             K::W if ctrl => return Some(Target::Close),
             K::Tab if ctrl => return Some(Target::Player),
@@ -307,6 +308,24 @@ mod tests {
         assert_eq!(guide.selected, 0);
         assert!(guide.query.is_empty());
         assert!(guide.open);
+    }
+
+    #[test]
+    fn escape_clears_a_filter_before_closing_and_ctrl_w_closes_immediately() {
+        let mut guide = Manual::default();
+        guide.start();
+        guide.edit("unknown-phrase", true);
+        assert!(guide.topics.is_empty());
+        let clear = guide.key(K::Escape, Mod::NOMOD).unwrap();
+        assert!(guide.select(clear));
+        assert!(guide.query.is_empty());
+        assert_eq!(guide.topics.len(), TOPICS.len());
+        let close = guide.key(K::Escape, Mod::NOMOD).unwrap();
+        assert!(!guide.select(close));
+        guide.start();
+        guide.edit("keys", true);
+        let close = guide.key(K::W, Mod::LCTRLMOD).unwrap();
+        assert!(!guide.select(close));
     }
 
     #[test]
