@@ -74,26 +74,30 @@ def capture_fixture(folder, name, media):
     return catalog
 
 
+def _format_row(line, case):
+    fields = line.split()
+    if (
+        fields[::2]
+        != ["codec", "format", "tag", "rate", "channels", "bytes/sec"]
+        or len(fields) != 12
+    ):
+        raise ValueError(f"invalid encoder format row {line!r}")
+    codec, index, tag, rate, channels, speed = (
+        int(value, 16 if i == 2 else 10)
+        for i, value in enumerate(fields[1::2])
+    )
+    if (tag, rate, channels) != case[:3] or min(codec, index, speed) < 0:
+        raise ValueError(f"unexpected encoder profile {line!r}")
+    return dict(codec=codec, format=index, bytes_per_second=speed)
+
+
 def format_rows(log, case):
     """Validate SDK output before using its ordering for selection."""
     rows = []
     for line in log.splitlines():
         if line.startswith("requested WMA Voice class "):
             continue
-        fields = line.split()
-        if (
-            fields[::2]
-            != ["codec", "format", "tag", "rate", "channels", "bytes/sec"]
-            or len(fields) != 12
-        ):
-            raise ValueError(f"invalid encoder format row {line!r}")
-        codec, index, tag, rate, channels, speed = (
-            int(value, 16 if i == 2 else 10)
-            for i, value in enumerate(fields[1::2])
-        )
-        if (tag, rate, channels) != case[:3] or min(codec, index, speed) < 0:
-            raise ValueError(f"unexpected encoder profile {line!r}")
-        rows.append(dict(codec=codec, format=index, bytes_per_second=speed))
+        rows.append(_format_row(line, case))
     if len({(row["codec"], row["format"]) for row in rows}) != len(rows):
         raise ValueError("duplicate encoder format")
     return rows
@@ -173,6 +177,21 @@ def verify_fixture(directory, saved, checksums):
                 raise ValueError(f"{filename} differs from Windows capture")
 
 
+def _check_rate(result, case, expected):
+    # For constant-rate formats the encoder's selected byte rate
+    # must survive muxing. VBR rates can change after encoding.
+    if (
+        expected
+        and not case[3]
+        and "bytes_per_second" in expected
+        and result.get("bytes_per_second") != expected["bytes_per_second"]
+    ):
+        result.update(
+            passed=False,
+            error="ASF byte rate differs from encoder selection",
+        )
+
+
 def check_case(directory, examples, case, expected, generate, verify):
     stage = "generation"
     try:
@@ -184,18 +203,7 @@ def check_case(directory, examples, case, expected, generate, verify):
             verify_fixture(directory, saved, checksums)
         stage = "fixture"
         result = replay(directory, examples, case)
-        # For constant-rate formats the encoder's selected byte rate
-        # must survive muxing. VBR rates can change after encoding.
-        if (
-            expected
-            and not case[3]
-            and "bytes_per_second" in expected
-            and result.get("bytes_per_second") != expected["bytes_per_second"]
-        ):
-            result.update(
-                passed=False,
-                error="ASF byte rate differs from encoder selection",
-            )
+        _check_rate(result, case, expected)
         result["stage"] = "verified" if result["passed"] else "playback"
     except (
         ValueError,
@@ -208,28 +216,34 @@ def check_case(directory, examples, case, expected, generate, verify):
     return result
 
 
+def _inventory_problem(entry):
+    if not isinstance(entry, dict) or not isinstance(
+        entry.get("formats"), list
+    ):
+        reason = entry.get("error") if isinstance(entry, dict) else None
+        return dict(
+            passed=False,
+            stage="inventory",
+            error=reason or "missing format list",
+        )
+    if not entry["formats"]:
+        return dict(
+            passed=False,
+            stage="unavailable",
+            error="no matching installed format",
+        )
+    return None
+
+
 def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
     report = {}
     for name in names:
         entry = (
             catalog.get(name) if catalog is not None else {"formats": [None]}
         )
-        if not isinstance(entry, dict) or not isinstance(
-            entry.get("formats"), list
-        ):
-            reason = entry.get("error") if isinstance(entry, dict) else None
-            report[name] = dict(
-                passed=False,
-                stage="inventory",
-                error=reason or "missing format list",
-            )
-            continue
-        if not entry["formats"]:
-            report[name] = dict(
-                passed=False,
-                stage="unavailable",
-                error="no matching installed format",
-            )
+        problem = _inventory_problem(entry)
+        if problem:
+            report[name] = problem
             continue
         for ordinal, expected in enumerate(entry["formats"]):
             case = (*CASES[name][:4], ordinal, *CASES[name][5:])

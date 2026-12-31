@@ -64,6 +64,10 @@ def check_profiles():
         or wave_profile(wrapped[:39] + b"X" + wrapped[40:])
     ):
         raise ValueError("incorrect extensible WMA format handling")
+    _check_voice_classes()
+
+
+def _check_voice_classes():
     for mode, seen, expected in [
         ("music", ["voice-fixed"], False),
         ("music", [], False),
@@ -93,26 +97,30 @@ def check_surround():
             or len(set(struct.unpack_from("<" + "h" * channels, samples))) < 2
         ):
             raise ValueError("invalid surround source")
-        # Excite each speaker alone, including an LFE-only frame.
-        ref = b"".join(
-            struct.pack("<h", 8192 if i == j else 0)
-            for i in range(channels)
-            for j in range(channels)
-        )
-        k = math.sqrt(0.5)
-        gains = [(1, 0), (0, 1), (k, k), (0, 0), (k, 0), (0, k), (k, 0), (0, k)]
-        raw = b"".join(
-            struct.pack("<ff", l / 4, r / 4) for l, r in gains[:channels]
-        )
-        clipped = struct.pack("<hh", 32767, -32768) + ref[4:]
-        if (
-            compare(raw, clipped, channels, False)["reference_s16_endpoints"]
-            != 2
-            or not compare(raw, ref, channels, False)["matches"]
-            or compare(raw[:-8], ref, channels, False)["matches"]
-            or compare(raw[8:] + raw[:8], ref, channels, False)["matches"]
-        ):
-            raise ValueError("incorrect surround downmix or length comparison")
+        _check_downmix(channels)
+
+
+def _check_downmix(channels):
+    # Excite each speaker alone, including an LFE-only frame.
+    ref = b"".join(
+        struct.pack("<h", 8192 if i == j else 0)
+        for i in range(channels)
+        for j in range(channels)
+    )
+    k = math.sqrt(0.5)
+    gains = [(1, 0), (0, 1), (k, k), (0, 0), (k, 0), (0, k), (k, 0), (0, k)]
+    raw = b"".join(
+        struct.pack("<ff", l / 4, r / 4) for l, r in gains[:channels]
+    )
+    clipped = struct.pack("<hh", 32767, -32768) + ref[4:]
+    if (
+        compare(raw, clipped, channels, False)["reference_s16_endpoints"]
+        != 2
+        or not compare(raw, ref, channels, False)["matches"]
+        or compare(raw[:-8], ref, channels, False)["matches"]
+        or compare(raw[8:] + raw[:8], ref, channels, False)["matches"]
+    ):
+        raise ValueError("incorrect surround downmix or length comparison")
 
 
 def check_bands():
@@ -145,7 +153,7 @@ def check_bands():
             raise ValueError(f"incorrect frequency separation {stats}")
 
 
-def check_capture(directory, examples):
+def _capture_example(directory):
     # Stand in for the native reader with the existing test waveform.
     # Exercise capture bookkeeping and replay without invoking a Windows SDK.
     from unittest.mock import patch
@@ -163,6 +171,11 @@ def check_capture(directory, examples):
         catalog = fixtures.capture_fixture(
             capture, "legacy", directory / "sample.wma"
         )
+    return capture, catalog
+
+
+def check_capture(directory, examples):
+    capture, catalog = _capture_example(directory)
     if not run_cases(capture, examples, ["legacy"], catalog)["legacy"][
         "passed"
     ]:
@@ -198,7 +211,7 @@ def encode_legacy(directory, ff, filename, bitrate):
     )
 
 
-def check_inventory(directory, examples, ff, pcm):
+def _synthetic_catalog(directory, ff):
     # Exercise the inventory/replay contract with independent WMA1
     # files. These synthetic SDK rows check ordering, not Windows output.
     rows = format_rows(
@@ -218,13 +231,11 @@ def check_inventory(directory, examples, ff, pcm):
                 (dest / file).write_bytes((directory / file).read_bytes())
         else:
             encode_legacy(dest, ff, "../source.s16", "192k")
-    results = run_cases(directory, examples, catalog, catalog)
-    if [x["stage"] for x in results.values()] != [
-        "verified",
-        "verified",
-        "unavailable",
-    ] or results["legacy-format-1"]["encoder"]["format"] != 7:
-        raise ValueError(f"unexpected inventory results {results}")
+    return catalog
+
+
+def _check_swapped_formats(directory, examples, rows):
+    dest = directory / "legacy-format-1"
     # Matching PCM and a matching media tag are insufficient if both
     # the sample and reference came from another encoder selection.
     swapped = dict(rows[1], bytes_per_second=rows[0]["bytes_per_second"])
@@ -239,6 +250,11 @@ def check_inventory(directory, examples, ff, pcm):
         or "byte rate" not in mismatch.get("error", "")
     ):
         raise ValueError(f"wrong CBR selection accepted {mismatch}")
+
+
+def _check_digests(directory, examples, catalog, pcm):
+    dest = directory / "legacy-format-1"
+    rows = catalog["legacy"]["formats"]
     (dest / "source.s16").write_bytes(pcm)
     (dest / "profile.txt").write_text("encoder test", encoding="ascii")
     metadata = dict(rows[1], sha256=fixture_digests(dest))
@@ -257,6 +273,21 @@ def check_inventory(directory, examples, ff, pcm):
         if damaged["passed"] or "checksum" not in damaged.get("error", ""):
             raise ValueError(f"changed {filename} accepted")
         path.write_bytes(original)
+
+
+def check_inventory(directory, examples, ff, pcm):
+    catalog = _synthetic_catalog(directory, ff)
+    rows = catalog["legacy"]["formats"]
+    results = run_cases(directory, examples, catalog, catalog)
+    if [x["stage"] for x in results.values()] != [
+        "verified",
+        "verified",
+        "unavailable",
+    ] or results["legacy-format-1"]["encoder"]["format"] != 7:
+        raise ValueError(f"unexpected inventory results {results}")
+    _check_swapped_formats(directory, examples, rows)
+    _check_digests(directory, examples, catalog, pcm)
+    dest = directory / "legacy-format-1"
     (dest / "generated.json").write_text(json.dumps(rows[0]), encoding="utf-8")
     (directory / "legacy" / "reference.s16").unlink()
     broken = run_cases(directory, examples, ["legacy"], catalog)
@@ -309,6 +340,10 @@ def check_invalid_modes(directory, examples, width, data):
             raise ValueError(f"missing arithmetic diagnostic {observed}")
     else:
         raise ValueError("invalid predictor unexpectedly accepted")
+    _check_music_marker(directory, examples / tool)
+
+
+def _check_music_marker(directory, tool):
     # A valid Voice packet header followed by a music marker
     # with no valid payload must never count as verified coverage.
     private = bytearray(46)
@@ -320,7 +355,7 @@ def check_invalid_modes(directory, examples, width, data):
     observed = {}
     try:
         invoke(
-            [examples / tool, "music-marker.wav", "--wma-modes"],
+            [tool, "music-marker.wav", "--wma-modes"],
             directory,
             observed,
         )
@@ -331,7 +366,7 @@ def check_invalid_modes(directory, examples, width, data):
         raise ValueError("invalid music payload unexpectedly accepted")
 
 
-def check_lossless(directory, examples, pcm, ff):
+def _literal_blocks(directory, pcm):
     # Encode known literal blocks locally. The remuxer only wraps ASF.
     n = 2048
     stride = n * 4 + 32
@@ -355,6 +390,11 @@ def check_lossless(directory, examples, pcm, ff):
     write_wave(directory / "literal.wav", fmt, data)
     (directory / "source.s16").write_bytes(audio)
     (directory / "reference.s16").write_bytes(audio)
+    return audio, width, data
+
+
+def check_lossless(directory, examples, pcm, ff):
+    audio, width, data = _literal_blocks(directory, pcm)
     invoke(
         ff
         + [
@@ -382,6 +422,18 @@ def check_lossless(directory, examples, pcm, ff):
     return lossless, short
 
 
+def _check_pcm(pcm):
+    floats = array.array("f", (x / 32768 for x in read(pcm, "h", 2)))
+    if sys.byteorder != "little":
+        floats.byteswap()
+    if (
+        not compare(floats.tobytes(), pcm, 2, True)["matches"]
+        or compare(floats.tobytes()[8:], pcm, 2, True)["matches"]
+        or compare(floats.tobytes(), pcm[::-1], 2, True)["matches"]
+    ):
+        raise ValueError("PCM comparison self-test failed")
+
+
 def self_test(examples, required=()):
     check_profiles()
     check_surround()
@@ -390,15 +442,7 @@ def self_test(examples, required=()):
         directory = Path(tmp)
         pcm = source(44100, 2)
         (directory / "source.s16").write_bytes(pcm)
-        floats = array.array("f", (x / 32768 for x in read(pcm, "h", 2)))
-        if sys.byteorder != "little":
-            floats.byteswap()
-        if (
-            not compare(floats.tobytes(), pcm, 2, True)["matches"]
-            or compare(floats.tobytes()[8:], pcm, 2, True)["matches"]
-            or compare(floats.tobytes(), pcm[::-1], 2, True)["matches"]
-        ):
-            raise ValueError("PCM comparison self-test failed")
+        _check_pcm(pcm)
         ff = ["ffmpeg", "-v", "error", "-xerror", "-nostdin"]
         encode_legacy(directory, ff, "source.s16", "128k")
         valid = replay(directory, examples, CASES["legacy"])

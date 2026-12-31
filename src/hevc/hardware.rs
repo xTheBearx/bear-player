@@ -292,6 +292,9 @@ impl Current {
         self.va_slices(&mut b, kept, &mut out)?;
         Some(out)
     }
+}
+
+impl Current {
     fn dxva_references(&self, b: &mut Bytes, kept: &[Kept]) -> Option<()> {
         let h = &self.tasks.first()?.h;
         b.d(h.poc as u32);

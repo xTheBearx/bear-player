@@ -88,18 +88,21 @@ struct Timing {
 }
 
 impl Timing {
-    fn advance(&mut self, p: &mut Player, ctx: &sdl2::Sdl) {
-        p.watch_volume(false);
-        let now = Instant::now();
-        p.ui.hidden = p.ui.pip.is_some()
+    fn hide_controls(&self, p: &Player) -> bool {
+        (p.ui.pip.is_some()
             || p.ui.full
                 && p.playing
                 && p.ui.over.is_none()
                 && self.activity.elapsed() > Duration::from_secs(3)
                 && p.ui.menu.is_none()
                 && p.ui.drag.is_none()
-                && !p.ui.scrub;
-        p.ui.hidden &= !p.ui.gallery.active();
+                && !p.ui.scrub)
+            && !p.ui.gallery.active()
+    }
+    fn advance(&mut self, p: &mut Player, ctx: &sdl2::Sdl) {
+        p.watch_volume(false);
+        let now = Instant::now();
+        p.ui.hidden = self.hide_controls(p);
         ctx.mouse().show_cursor(!p.ui.hidden || p.ui.pip.is_some());
         p.go_on((now - self.last).as_secs_f64().min(0.1));
         if self.checkpoint.elapsed() > Duration::from_secs(15) && p.playing {
@@ -114,8 +117,7 @@ impl Timing {
         p: &mut Player,
         c: &mut WindowCanvas,
         e: Event,
-        ctx: &sdl2::Sdl,
-        typing: bool,
+        context: (&sdl2::Sdl, bool),
     ) -> Result<Outcome, String> {
         let before = (self.activity, p.ui.hidden);
         self.activity(p, &e);
@@ -123,7 +125,7 @@ impl Timing {
             return Ok(change);
         }
         let pointer = matches!(e, Event::MouseButtonDown { .. });
-        let action = match Self::dispatch(p, c, e, (ctx, typing))? {
+        let action = match Self::dispatch(p, c, e, context)? {
             Input::Action(a) => a,
             Input::Consumed => return Ok(Outcome::Handled),
             Input::Exit => return Ok(Outcome::Exit),
@@ -288,7 +290,7 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
             x, y, mousestate, ..
         } => {
             if !mousestate.middle() || !p.pan_image(x, y) {
-                motion(p, c, x, y, mousestate.left());
+                motion(p, c, (x, y), mousestate.left());
             }
         }
         _ => return pointer_button(p, c, e),
@@ -417,7 +419,7 @@ fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
     None
 }
 
-fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
+fn motion(p: &mut Player, c: &mut WindowCanvas, (x, y): (i32, i32), left: bool) {
     p.ui.beside.nav.pointer();
     p.ui.mouse = (x, y);
     if left && drag(p, x, y) {

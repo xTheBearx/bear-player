@@ -170,18 +170,8 @@ impl Sps {
             self.crop = [0; 4]
         }
     }
-    fn vui(&mut self, r: &mut Reader) {
-        if r.flag() {
-            let kind = r.get(8) as usize;
-            let mut own = (0, 0);
-            if kind == 255 {
-                own = (r.get(16) as usize, r.get(16) as usize)
-            }
-            self.shape = crate::shape::listed(kind, own).filter(|_| !r.over())
-        }
-        if r.flag() {
-            r.get(1);
-        }
+
+    fn signal_info(&mut self, r: &mut Reader) -> bool {
         if r.flag() {
             r.get(3);
             let mut signal = Signal {
@@ -195,9 +185,26 @@ impl Sps {
             }
             // Some writers truncate the optional part.
             if r.over() {
-                return;
+                return false;
             }
             self.signal = Some(signal);
+        }
+        true
+    }
+    fn vui(&mut self, r: &mut Reader) {
+        if r.flag() {
+            let kind = r.get(8) as usize;
+            let mut own = (0, 0);
+            if kind == 255 {
+                own = (r.get(16) as usize, r.get(16) as usize)
+            }
+            self.shape = crate::shape::listed(kind, own).filter(|_| !r.over())
+        }
+        if r.flag() {
+            r.get(1);
+        }
+        if !self.signal_info(r) {
+            return;
         }
         if r.flag() {
             r.ue();
@@ -233,29 +240,30 @@ const DEFAULT8: [[u8; 64]; 2] = [
         27, 27, 27, 28, 28, 28, 28, 28, 30, 30, 30, 30, 32, 32, 32, 33, 33, 35,
     ],
 ];
+fn list<const N: usize>(r: &mut Reader, fallback: [u8; N], default: [u8; N]) -> [u8; N] {
+    if !r.flag() {
+        return fallback;
+    }
+    let (mut last, mut next) = (8i32, 8i32);
+    let mut out = [0; N];
+    for (i, value) in out.iter_mut().enumerate() {
+        if next != 0 {
+            next = (last + r.se()) & 255;
+            if i == 0 && next == 0 {
+                return default;
+            }
+        }
+        if next != 0 {
+            last = next
+        }
+        *value = last as u8
+    }
+    out
+}
+
 // Lists stay in zigzag order. A missing list repeats an earlier one, or the
 // sequence list or the default when it is the first.
 fn scaling(r: &mut Reader, base: Option<&Lists>, large: usize) -> Lists {
-    fn list<const N: usize>(r: &mut Reader, fallback: [u8; N], default: [u8; N]) -> [u8; N] {
-        if !r.flag() {
-            return fallback;
-        }
-        let (mut last, mut next) = (8i32, 8i32);
-        let mut out = [0; N];
-        for (i, value) in out.iter_mut().enumerate() {
-            if next != 0 {
-                next = (last + r.se()) & 255;
-                if i == 0 && next == 0 {
-                    return default;
-                }
-            }
-            if next != 0 {
-                last = next
-            }
-            *value = last as u8
-        }
-        out
-    }
     let mut out = ([[0; 16]; 6], [[0; 64]; 6]);
     for i in 0..6 {
         let default = DEFAULT4[i / 3];
@@ -287,43 +295,46 @@ pub struct Scales {
     pub four: [[[i32; 16]; 6]; 6],
     pub eight: [[[i32; 64]; 6]; 6],
 }
+const V4: [[i32; 3]; 6] = [
+    [10, 16, 13],
+    [11, 18, 14],
+    [13, 20, 16],
+    [14, 23, 18],
+    [16, 25, 20],
+    [18, 29, 23],
+];
+const V8: [[i32; 6]; 6] = [
+    [20, 18, 32, 19, 25, 24],
+    [22, 19, 35, 21, 28, 26],
+    [26, 23, 42, 24, 33, 31],
+    [28, 25, 45, 26, 35, 33],
+    [32, 28, 51, 30, 40, 38],
+    [36, 32, 58, 34, 46, 43],
+];
 impl Scales {
     fn new((four, eight): &Lists) -> Box<Self> {
-        const V4: [[i32; 3]; 6] = [
-            [10, 16, 13],
-            [11, 18, 14],
-            [13, 20, 16],
-            [14, 23, 18],
-            [16, 25, 20],
-            [18, 29, 23],
-        ];
-        const V8: [[i32; 6]; 6] = [
-            [20, 18, 32, 19, 25, 24],
-            [22, 19, 35, 21, 28, 26],
-            [26, 23, 42, 24, 33, 31],
-            [28, 25, 45, 26, 35, 33],
-            [32, 28, 51, 30, 40, 38],
-            [36, 32, 58, 34, 46, 43],
-        ];
         let mut out = Box::new(Self {
             four: [[[0; 16]; 6]; 6],
             eight: [[[0; 64]; 6]; 6],
         });
         for i in 0..6 {
             for q in 0..6 {
-                for (k, &pos) in ZIGZAG4.iter().enumerate() {
-                    let (x, y) = (pos as usize % 4, pos as usize / 4);
-                    let class = if x % 2 != y % 2 { 2 } else { x % 2 };
-                    out.four[i][q][pos as usize] = four[i][k] as i32 * V4[q][class]
-                }
-                for (k, &pos) in ZIGZAG8.iter().enumerate() {
-                    let (x, y) = (pos as usize % 8, pos as usize / 8);
-                    let class = [0, 3, 4, 3, 3, 1, 5, 1, 4, 5, 2, 5, 3, 1, 5, 1][y % 4 * 4 + x % 4];
-                    out.eight[i][q][pos as usize] = eight[i][k] as i32 * V8[q][class]
-                }
+                out.fill_scales(i, q, four, eight);
             }
         }
         out
+    }
+    fn fill_scales(&mut self, i: usize, q: usize, four: &[[u8; 16]; 6], eight: &[[u8; 64]; 6]) {
+        for (k, &pos) in ZIGZAG4.iter().enumerate() {
+            let (x, y) = (pos as usize % 4, pos as usize / 4);
+            let class = if x % 2 != y % 2 { 2 } else { x % 2 };
+            self.four[i][q][pos as usize] = four[i][k] as i32 * V4[q][class]
+        }
+        for (k, &pos) in ZIGZAG8.iter().enumerate() {
+            let (x, y) = (pos as usize % 8, pos as usize / 8);
+            let class = [0, 3, 4, 3, 3, 1, 5, 1, 4, 5, 2, 5, 3, 1, 5, 1][y % 4 * 4 + x % 4];
+            self.eight[i][q][pos as usize] = eight[i][k] as i32 * V8[q][class]
+        }
     }
 }
 
@@ -350,67 +361,62 @@ pub fn owner(r: &mut Reader) -> Option<(usize, usize)> {
     let (id, sps) = (r.ue() as usize, r.ue() as usize);
     (id < 256 && sps < 32).then_some((id, sps))
 }
-impl Pps {
-    /// Parsing depends on the sequence, so it happens when the set is used.
-    pub fn parse(r: &mut Reader, sps: &Sps) -> Option<Self> {
+
+/// Fields common to pictures with and without the optional transform data.
+struct PictureFields {
+    cabac: bool,
+    bottom_delta: bool,
+    groups: Option<Groups>,
+    active: [usize; 2],
+    weighted: bool,
+    bipred: u32,
+    qp: i32,
+    qs: i32,
+    first: i32,
+    filter: bool,
+    constrained: bool,
+    redundant: bool,
+}
+
+impl PictureFields {
+    fn read(r: &mut Reader) -> Option<Self> {
         owner(r)?;
         let cabac = r.flag();
         let bottom_delta = r.flag();
         let count = r.ue() as usize + 1;
-        let mut groups = None;
-        if count > 1 {
-            if count > 8 {
-                return None;
-            }
-            let mut g = Groups {
-                count,
-                kind: r.ue(),
-                runs: vec![],
-                boxes: vec![],
-                reverse: false,
-                rate: 0,
-                ids: vec![],
-            };
-            match g.kind {
-                0 => g.runs = (0..count).map(|_| r.ue() as usize + 1).collect(),
-                1 => (),
-                2 => {
-                    g.boxes = (1..count)
-                        .map(|_| (r.ue() as usize, r.ue() as usize))
-                        .collect()
-                }
-                3..=5 => {
-                    g.reverse = r.flag();
-                    g.rate = r.ue() as usize + 1
-                }
-                6 => {
-                    let n = r.ue() as usize + 1;
-                    if n > 1 << 18 {
-                        return None;
-                    }
-                    let bits = (count - 1).ilog2() as usize + 1;
-                    g.ids = (0..n).map(|_| r.get(bits) as u8).collect()
-                }
-                _ => return None,
-            }
-            groups = Some(g)
-        }
-        let active = [r.ue() as usize + 1, r.ue() as usize + 1];
-        let weighted = r.flag();
-        let bipred = r.get(2);
-        let (qp, qs) = (26 + r.se(), 26 + r.se());
-        let first = r.se();
-        let filter = r.flag();
-        let constrained = r.flag();
-        let redundant = r.flag();
-        if active.iter().any(|&n| n > 32)
-            || bipred > 2
-            || !(-48..=51).contains(&qp)
-            || !(-12..=12).contains(&first)
-            || r.over()
-        {
-            return None;
-        }
+
+        let groups = if count > 1 {
+            Some(Groups::parse(r, count)?)
+        } else {
+            None
+        };
+        let base = Self {
+            cabac,
+            bottom_delta,
+            groups,
+            active: [r.ue() as usize + 1, r.ue() as usize + 1],
+            weighted: r.flag(),
+            bipred: r.get(2),
+            qp: 26 + r.se(),
+            qs: 26 + r.se(),
+            first: r.se(),
+            filter: r.flag(),
+            constrained: r.flag(),
+            redundant: r.flag(),
+        };
+        base.valid(r).then_some(base)
+    }
+
+    fn valid(&self, r: &Reader) -> bool {
+        !self.active.iter().any(|&n| n > 32)
+            && self.bipred <= 2
+            && (-48..=51).contains(&self.qp)
+            && (-12..=12).contains(&self.first)
+            && !r.over()
+    }
+
+    fn extensions(&self, r: &mut Reader, sps: &Sps) -> Option<(bool, i32, Lists)> {
+        let first = self.first;
         let (mut transform8, mut second) = (false, first);
         let mut lists = sps.lists.unwrap_or(([[16; 16]; 6], [[16; 64]; 6]));
         if r.more() {
@@ -428,22 +434,43 @@ impl Pps {
                 return None;
             }
         }
+
+        Some((transform8, second, lists))
+    }
+}
+impl Pps {
+    /// Parsing depends on the sequence, so it happens when the set is used.
+    pub fn parse(r: &mut Reader, sps: &Sps) -> Option<Self> {
+        let base = PictureFields::read(r)?;
+        let (transform8, second, lists) = base.extensions(r, sps)?;
         Some(Self {
-            cabac,
-            bottom_delta,
-            groups,
-            active,
-            weighted,
-            bipred,
-            qp,
-            qs,
-            chroma: [first, second],
-            filter,
-            constrained,
-            redundant,
+            cabac: base.cabac,
+            bottom_delta: base.bottom_delta,
+            groups: base.groups,
+            active: base.active,
+            weighted: base.weighted,
+            bipred: base.bipred,
+            qp: base.qp,
+            qs: base.qs,
+            chroma: [base.first, second],
+            filter: base.filter,
+            constrained: base.constrained,
+            redundant: base.redundant,
             transform8,
             scales: Scales::new(&lists),
             lists: Box::new(lists),
         })
+    }
+}
+
+#[test]
+fn absent_scaling_lists_follow_their_own_plane_fallbacks() {
+    let base = ([[11; 16]; 6], std::array::from_fn(|i| [22 + i as u8; 64]));
+    let mut r = Reader::new(&[0; 16]);
+    let (small, large) = scaling(&mut r, Some(&base), 2);
+    assert_eq!(r.pos, 8);
+    assert_eq!(small, base.0);
+    for (i, list) in large.iter().enumerate() {
+        assert_eq!(list, &base.1[i % 2]);
     }
 }

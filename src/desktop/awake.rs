@@ -89,20 +89,25 @@ mod lease {
             )
             .await;
         if first.is_err() {
-            // The desktop of GNOME. 4 is sleep, without the screen.
-            let service = "org.gnome.SessionManager";
-            let body = (name, 0u32, reason, 4u32);
-            bus.call_method(
-                Some(service),
-                "/org/gnome/SessionManager",
-                Some(service),
-                "Inhibit",
-                &body,
-            )
-            .await?;
+            inhibit_gnome(&bus, name, reason).await?;
         }
         let _ = ended.recv();
         bus.graceful_shutdown().await;
+        Ok(())
+    }
+
+    async fn inhibit_gnome(bus: &Connection, name: &str, reason: &str) -> zbus::Result<()> {
+        // The desktop of GNOME. 4 is sleep, without the screen.
+        let service = "org.gnome.SessionManager";
+        let body = (name, 0u32, reason, 4u32);
+        bus.call_method(
+            Some(service),
+            "/org/gnome/SessionManager",
+            Some(service),
+            "Inhibit",
+            &body,
+        )
+        .await?;
         Ok(())
     }
 }

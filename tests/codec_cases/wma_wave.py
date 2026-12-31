@@ -71,6 +71,14 @@ def peak_error(samples, reference, channels):
     )
 
 
+def spectral_indices(j):
+    """Vary all ten quantized LSP indices across the frames."""
+    return "".join(
+        format((j * (2 * k + 1) + k * k) % (1 << width), f"0{width}b")
+        for k, width in enumerate([3] + [4] * 7 + [3] * 2)
+    )
+
+
 def spectral_frames(rate, ch, bands, stride):
     """Use identical LSP indices and noise bands for WMA1 and WMA2."""
     frames = bytearray()
@@ -78,10 +86,17 @@ def spectral_frames(rate, ch, bands, stride):
         packet = ("1" if ch == 1 else "010") + "0111100"
         if bands:
             packet += "1" + "0" * (bands - 1) + "0101111"
-        packet += "".join(
-            format((j * (2 * k + 1) + k * k) % (1 << width), f"0{width}b")
-            for k, width in enumerate([3] + [4] * 7 + [3] * 2)
-        )
+        packet += spectral_indices(j)
         packet += "000" * 5 + ("011110" if rate < 32000 else "111101")
         frames += int(packet.ljust(8 * stride, "0"), 2).to_bytes(stride, "big")
     return frames
+
+
+def replace_frames(wave, frames, *, pad=False):
+    """Keep RIFF's overall size distinct from the unpadded data length."""
+    start = wave.index(b"data") + 8
+    wave[start:] = frames
+    if pad and len(frames) % 2:
+        wave.append(0)
+    wave[start - 4 : start] = len(frames).to_bytes(4, "little")
+    wave[4:8] = (len(wave) - 8).to_bytes(4, "little")

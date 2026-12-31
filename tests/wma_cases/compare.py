@@ -15,26 +15,8 @@ def surround_source(rate, channels):
     """End a multitone test abruptly to probe the encoder's final frame."""
     rng = random.Random(719)
     frequencies = (
-        12.5,
-        25,
-        50,
-        75,
-        100,
-        125,
-        150,
-        175,
-        200,
-        212.5,
-        225,
-        237.5,
-        250,
-        275,
-        300,
-        350,
-        400,
-        500,
-        700,
-        1000,
+        12.5, 25, 50, 75, 100, 125, 150, 175, 200, 212.5,
+        225, 237.5, 250, 275, 300, 350, 400, 500, 700, 1000,
     )
     # Distinct phases keep the channels from collapsing to one signal.
     phases = [[rng.randrange(4) for _ in frequencies] for _ in range(channels)]
@@ -52,6 +34,28 @@ def surround_source(rate, channels):
     return data.tobytes()
 
 
+def _stereo_pair(n, rate, rng):
+    t = n / rate
+    if t < 0.3 or t >= 5.7:
+        pair = (0, 0)
+    elif t < 3:
+        phase = math.tau * (95 * t + 12 * t * t)
+        s = int(
+            6000 * math.sin(phase)
+            + 3000 * math.sin(2 * phase)
+            + 1500 * math.sin(5 * phase)
+        )
+        pair = (s, s if t < 1.5 else -s)
+    elif t < 4:
+        pair = (
+            28000 if n % 1597 == 0 else 0,
+            -27000 if n % 1831 == 0 else 0,
+        )
+    else:
+        pair = (rng.randrange(-14000, 14000), rng.randrange(-14000, 14000))
+    return pair
+
+
 def source(rate, channels):
     """Deterministic encoder inputs including surround sound."""
     if channels in (6, 8):
@@ -59,24 +63,7 @@ def source(rate, channels):
     rng = random.Random(719)
     data = array.array("h")
     for n in range(6 * rate):
-        t = n / rate
-        if t < 0.3 or t >= 5.7:
-            pair = (0, 0)
-        elif t < 3:
-            phase = math.tau * (95 * t + 12 * t * t)
-            s = int(
-                6000 * math.sin(phase)
-                + 3000 * math.sin(2 * phase)
-                + 1500 * math.sin(5 * phase)
-            )
-            pair = (s, s if t < 1.5 else -s)
-        elif t < 4:
-            pair = (
-                28000 if n % 1597 == 0 else 0,
-                -27000 if n % 1831 == 0 else 0,
-            )
-        else:
-            pair = (rng.randrange(-14000, 14000), rng.randrange(-14000, 14000))
+        pair = _stereo_pair(n, rate, rng)
         data.extend(pair[:channels])
     if sys.byteorder != "little":
         data.byteswap()
@@ -96,6 +83,24 @@ def read(data, kind, channels):
     return values
 
 
+def _fold_down(expected, channels):
+    # Fold down the discrete reference after decoding. The center
+    # feeds both sides, LFE is omitted, and surrounds stay on side.
+    mixed = array.array("d")
+    for i in range(0, len(expected), channels):
+        l, r, center, _, rear_l, rear_r = expected[i : i + 6]
+        if channels == 8:
+            rear_l += expected[i + 6]
+            rear_r += expected[i + 7]
+        mixed.extend(
+            (
+                l + (center + rear_l) / math.sqrt(2),
+                r + (center + rear_r) / math.sqrt(2),
+            )
+        )
+    return mixed
+
+
 def compare(raw, ref, channels, lossless):
     actual = read(raw, "f", 2)
     expected = read(ref, "h", channels)
@@ -106,21 +111,7 @@ def compare(raw, ref, channels, lossless):
         details["reference_s16_endpoints"] = sum(
             x in (-32768, 32767) for x in expected
         )
-        # Fold down the discrete reference after decoding. The center
-        # feeds both sides, LFE is omitted, and surrounds stay on side.
-        mixed = array.array("d")
-        for i in range(0, len(expected), channels):
-            l, r, center, _, rear_l, rear_r = expected[i : i + 6]
-            if channels == 8:
-                rear_l += expected[i + 6]
-                rear_r += expected[i + 7]
-            mixed.extend(
-                (
-                    l + (center + rear_l) / math.sqrt(2),
-                    r + (center + rear_r) / math.sqrt(2),
-                )
-            )
-        expected = mixed
+        expected = _fold_down(expected, channels)
     n = min(len(actual), len(expected))
     energy = sum(x * x for x in expected[:n])
     if not energy:
@@ -142,19 +133,24 @@ def compare(raw, ref, channels, lossless):
     )
 
 
+def _record_modes(trace, stderr):
+    for line in stderr.splitlines():
+        if not line.startswith(b"WMA_MODES "):
+            continue
+        modes = json.loads(line[10:])
+        if not isinstance(modes, list) or not all(
+            isinstance(x, str) for x in modes
+        ):
+            raise ValueError("invalid WMA mode report")
+        trace["observed_modes"] = modes
+
+
 def invoke(cmd, directory, trace=None):
     result = subprocess.run(
         cmd, cwd=directory, capture_output=True, timeout=120
     )
     if trace is not None:
-        for line in result.stderr.splitlines():
-            if line.startswith(b"WMA_MODES "):
-                modes = json.loads(line[10:])
-                if not isinstance(modes, list) or not all(
-                    isinstance(x, str) for x in modes
-                ):
-                    raise ValueError("invalid WMA mode report")
-                trace["observed_modes"] = modes
+        _record_modes(trace, result.stderr)
     if result.returncode:
         detail = (result.stdout[-800:] + result.stderr[-1200:]).decode(
             errors="replace"
@@ -165,9 +161,7 @@ def invoke(cmd, directory, trace=None):
     return result.stdout
 
 
-def audio_format(media):
-    # Inspect the ASF stream properties independently so a substituted
-    # codec or profile cannot accidentally count as a successful test.
+def _read_header(media):
     with media.open("rb") as src:
         header = src.read(30)
         if header[:16] != bytes.fromhex("3026b2758e66cf11a6d900aa0062ce6c"):
@@ -177,6 +171,25 @@ def audio_format(media):
             return None
         data = src.read(size - 30)
     if len(data) != size - 30:
+        return None
+    return data
+
+
+def _stream_profile(data, offset, length):
+    if length < 78:
+        return None
+    n = int.from_bytes(data[offset + 64 : offset + 68], "little")
+    if n < 18 or n > length - 78:
+        return None
+    fmt = data[offset + 78 : offset + 78 + n]
+    return wave_profile(fmt)
+
+
+def audio_format(media):
+    # Inspect the ASF stream properties independently so a substituted
+    # codec or profile cannot accidentally count as a successful test.
+    data = _read_header(media)
+    if data is None:
         return None
     found = None
     offset = 0
@@ -189,17 +202,10 @@ def audio_format(media):
         ) and data[offset + 24 : offset + 40] == bytes.fromhex(
             "409e69f84d5bcf11a8fd00805f5c442b"
         ):
-            if length < 78:
-                return None
-            n = int.from_bytes(data[offset + 64 : offset + 68], "little")
-            if n < 18 or n > length - 78:
-                return None
-            fmt = data[offset + 78 : offset + 78 + n]
             if found is not None:
-                return (
-                    None  # The reader and player must compare the same stream.
-                )
-            found = wave_profile(fmt)
+                # Both readers must compare the same stream.
+                return None
+            found = _stream_profile(data, offset, length)
             if found is None:
                 return None
         offset += length
@@ -251,12 +257,7 @@ def profile_details(info):
     return result
 
 
-def band_errors(raw, reference):
-    """Compare stereo PCM above and below a quarter of the sample rate."""
-    actual = read(raw, "f", 2)
-    expected = read(reference, "h", 2)
-    if len(actual) != len(expected) or len(actual) < 128:
-        return None
+def _half_band_filter():
     # A 63-tap symmetric half-band FIR. Omit zero taps and both edges.
     taps = [
         (
@@ -268,8 +269,30 @@ def band_errors(raw, reference):
         for k in range(1, 32, 2)
     ]
     norm = 0.5 + 2 * sum(w for _, w in taps)
-    energy = [[0.0, 0.0, 0.0] for _ in range(2)]
+    return taps, norm
+
+
+def band_errors(raw, reference):
+    """Compare stereo PCM above and below a quarter of the sample rate."""
+    actual = read(raw, "f", 2)
+    expected = read(reference, "h", 2)
+    if len(actual) != len(expected) or len(actual) < 128:
+        return None
+    energy = _band_energy(actual, expected)
     count = len(actual) - 124
+    return {
+        label: dict(
+            player_rms=math.sqrt(x / count),
+            reference_rms=math.sqrt(y / count),
+            error_rms=math.sqrt(error / count),
+        )
+        for label, (x, y, error) in zip(("below_8k", "above_8k"), energy)
+    }
+
+
+def _band_energy(actual, expected):
+    taps, norm = _half_band_filter()
+    energy = [[0.0, 0.0, 0.0] for _ in range(2)]
     for i in range(62, len(actual) - 62):
         a = actual[i] * 0.5
         b = expected[i] * 0.5
@@ -285,47 +308,17 @@ def band_errors(raw, reference):
             energy[band][0] += x * x
             energy[band][1] += y * y
             energy[band][2] += (x - y) ** 2
-    return {
-        label: dict(
-            player_rms=math.sqrt(x / count),
-            reference_rms=math.sqrt(y / count),
-            error_rms=math.sqrt(error / count),
-        )
-        for label, (x, y, error) in zip(("below_8k", "above_8k"), energy)
-    }
+    return energy
 
 
-def replay(directory, examples, case):
+def _compare_pcm(out, case, reference, result):
     tag, _, channels = case[:3]
-    suffix = ".exe" if os.name == "nt" else ""
-    media = directory / "sample.wma"
-    reference = (directory / "reference.s16").read_bytes()
-    info = audio_format(media)
-    result = profile_details(info)
-    if len(case) == 6:
-        result["requested_class"] = case[5]
-    if tag == 0x163:
-        original = (directory / "source.s16").read_bytes()
-        result["reference_matches_source"] = reference == original
-        reference = original
-    for tool in ["pcm", "seek"]:
-        try:
-            cmd = [examples / (tool + suffix), media]
-            if tool == "pcm":
-                out = invoke(cmd + ["--wma-modes"], directory, result)
-                result.update(compare(out, reference, channels, tag == 0x163))
-                if result["profile"] == (0x162, 32000, 2):
-                    result["bands"] = band_errors(out, reference)
-            else:
-                invoke([cmd[0], "--exact-audio", media], directory)
-                result["seek"] = True
-        except (
-            ValueError,
-            RuntimeError,
-            OSError,
-            subprocess.TimeoutExpired,
-        ) as error:
-            result[tool + "_error"] = str(error)
+    result.update(compare(out, reference, channels, tag == 0x163))
+    if result["profile"] == (0x162, 32000, 2):
+        result["bands"] = band_errors(out, reference)
+
+
+def _verify_replay(result, case):
     result["passed"] = bool(
         result["profile"] == case[:3]
         and result.get("matches")
@@ -338,6 +331,37 @@ def replay(directory, examples, case):
     ) == "0x20c6" or "pro-base-only" in result.get("observed_modes", []):
         result.update(passed=False, limitation="base audio only")
     check_class(result)
+
+
+def replay(directory, examples, case):
+    tag = case[0]
+    suffix = ".exe" if os.name == "nt" else ""
+    media = directory / "sample.wma"
+    reference = (directory / "reference.s16").read_bytes()
+    result = profile_details(audio_format(media))
+    if len(case) == 6:
+        result["requested_class"] = case[5]
+    if tag == 0x163:
+        original = (directory / "source.s16").read_bytes()
+        result["reference_matches_source"] = reference == original
+        reference = original
+    for tool in ["pcm", "seek"]:
+        try:
+            cmd = [examples / (tool + suffix), media]
+            if tool == "pcm":
+                out = invoke(cmd + ["--wma-modes"], directory, result)
+                _compare_pcm(out, case, reference, result)
+            else:
+                invoke([cmd[0], "--exact-audio", media], directory)
+                result["seek"] = True
+        except (
+            ValueError,
+            RuntimeError,
+            OSError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            result[tool + "_error"] = str(error)
+    _verify_replay(result, case)
     return result
 
 

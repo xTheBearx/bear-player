@@ -2,14 +2,19 @@
 
 use super::*;
 impl Sequence {
-    pub(super) fn wmv3(header: &[u8]) -> Option<Self> {
-        let mut b = Bits::new(header);
+    fn main_profile(b: &mut Bits) -> Option<()> {
         // Pictures with other chroma formats, sprites and those of beta
         // encoders with a different transform are not VC-1.
         if b.get(2)? > 1 || b.get(2)? != 0 {
             return None;
         }
         b.skip(8)?;
+        Some(())
+    }
+
+    pub(super) fn wmv3(header: &[u8]) -> Option<Self> {
+        let mut b = Bits::new(header);
+        Self::main_profile(&mut b)?;
         let mut s = Self {
             filter: b.flag()?,
             x8: b.flag()?,
@@ -56,30 +61,37 @@ impl Sequence {
         s.interp = b.flag()?;
         b.skip(1)?;
         s.segmented = b.flag()?;
-        if b.flag()? {
-            b.skip(28)?;
-            if b.flag()? && b.get(4)? == 15 {
-                b.skip(16)?
-            }
-            if b.flag()? {
-                if b.flag()? {
-                    s.fps = (b.get(16)? + 1) as f64 / 32.
-                } else {
-                    let n = [0, 24000, 25000, 30000, 50000, 60000, 48000, 72000];
-                    let n = n.get(b.get(8)?).copied().unwrap_or(0);
-                    let d = if b.get(4)? == 2 { 1001. } else { 1000. };
-                    s.fps = n as f64 / d
-                }
-            }
-            if b.flag()? {
-                b.skip(24)?
-            }
-        }
+        s.display(&mut b)?;
         if b.flag()? {
             s.buckets = b.get(5)?;
             b.skip(8 + 32 * s.buckets)?
         }
         Some(s)
+    }
+
+    fn display(&mut self, b: &mut Bits) -> Option<()> {
+        if !b.flag()? {
+            return Some(());
+        }
+        b.skip(28)?;
+        if b.flag()? && b.get(4)? == 15 {
+            b.skip(16)?
+        }
+        if b.flag()? {
+            if b.flag()? {
+                self.fps = (b.get(16)? + 1) as f64 / 32.
+            } else {
+                let n = [0, 24000, 25000, 30000, 50000, 60000, 48000, 72000];
+                let n = n.get(b.get(8)?).copied().unwrap_or(0);
+                let d = if b.get(4)? == 2 { 1001. } else { 1000. };
+                self.fps = n as f64 / d
+            }
+        }
+        if b.flag()? {
+            b.skip(24)?
+        }
+
+        Some(())
     }
     pub(super) fn entry(&mut self, data: &[u8]) -> Option<()> {
         let mut b = Bits::new(data);
@@ -157,9 +169,27 @@ impl Params {
         };
         Some(())
     }
+
+    fn changes(&self, b: &mut Bits) -> Option<Light> {
+        let mut light = [None; 2];
+        // Both, the top or the bottom field.
+        let which = if !self.field() || b.flag()? {
+            3
+        } else {
+            1 << b.get(1)?
+        };
+        for (i, v) in light.iter_mut().enumerate() {
+            if which >> i & 1 != 0 && (i == 0 || self.field()) {
+                *v = Some(intensity(b)?)
+            }
+        }
+
+        Some(light)
+    }
+
     // Motion modes of progressive pictures and fields, and any changes of
     // the light: a mask of fields with a scale and an offset each.
-    pub(super) fn mode(&mut self, b: &mut Bits) -> Option<[Option<(i32, i32)>; 2]> {
+    pub(super) fn mode(&mut self, b: &mut Bits) -> Option<Light> {
         let bidir = self.kind == B;
         let mut mode = unary(b, false, if bidir { 3 } else { 4 })?;
         let mut light = [None; 2];
@@ -168,17 +198,7 @@ impl Params {
         } else if mode == 3 {
             mode = unary(b, false, 3)?;
             mode += usize::from(mode == 3);
-            // Both, the top or the bottom field.
-            let which = if !self.field() || b.flag()? {
-                3
-            } else {
-                1 << b.get(1)?
-            };
-            for (i, v) in light.iter_mut().enumerate() {
-                if which >> i & 1 != 0 && (i == 0 || self.field()) {
-                    *v = Some(intensity(b)?)
-                }
-            }
+            light = self.changes(b)?;
         }
         let low = self.q <= 12;
         self.mixed = mode == if low { 1 } else { 4 };

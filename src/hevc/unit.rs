@@ -194,6 +194,9 @@ impl Worker<'_> {
         self.state.delta = true;
         Some(())
     }
+}
+
+impl Worker<'_> {
     pub fn tree(&mut self, x: usize, y: usize, l: usize) -> Option<()> {
         let n = 1 << l;
         let s = self.s;

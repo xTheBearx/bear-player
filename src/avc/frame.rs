@@ -135,8 +135,7 @@ pub struct Canvas {
     _ends: [Finish; 2],
 }
 impl Canvas {
-    pub fn new(sps: &Sps, shop: &Shop) -> Self {
-        let n = sps.cols * sps.rows;
+    fn allocate(sps: &Sps, shop: &Shop, n: usize) -> Samples {
         let (sx, sy) = sps.shifts();
         let chroma = if sps.format == 0 {
             0
@@ -145,7 +144,7 @@ impl Canvas {
         };
         let sizes = [n * 256, chroma, chroma];
         let mut k = 0;
-        let samples = if sps.depth == [8, 8] {
+        if sps.depth == [8, 8] {
             Samples::Narrow(sizes.map(|n| {
                 k += 1;
                 shop.narrow[(k > 1) as usize].writer(n, 0)
@@ -155,7 +154,11 @@ impl Canvas {
                 k += 1;
                 shop.wide[(k > 1) as usize].writer(n, 0)
             }))
-        };
+        }
+    }
+    pub fn new(sps: &Sps, shop: &Shop) -> Self {
+        let n = sps.cols * sps.rows;
+        let samples = Self::allocate(sps, shop, n);
         let motion: Vec<_> = (0..if sps.separate { 3 } else { 1 })
             .map(|_| Motion::new(n, shop))
             .collect();
@@ -265,61 +268,69 @@ pub struct Order {
     number: i32,
 }
 impl Order {
+    fn least_significant(&mut self, sps: &Sps, h: &Header) -> [i32; 2] {
+        let size = 1 << sps.poc_bits;
+        let mut msb = self.msb;
+        if h.lsb < self.lsb && self.lsb - h.lsb >= size / 2 {
+            msb = msb.wrapping_add(size)
+        } else if h.lsb > self.lsb && h.lsb - self.lsb > size / 2 {
+            msb = msb.wrapping_sub(size)
+        }
+        let base = msb.wrapping_add(h.lsb);
+        let poc = [base, base.wrapping_add(h.delta_bottom)];
+        if h.reference != 0 {
+            self.msb = msb;
+            self.lsb = h.lsb
+        }
+        poc
+    }
+
+    fn cyclic(sps: &Sps, h: &Header, mut count: i32) -> [i32; 2] {
+        let n = sps.cycle.len() as i32;
+        if n == 0 {
+            count = 0
+        }
+        if h.reference == 0 && count > 0 {
+            count -= 1
+        }
+        let mut v = 0i32;
+        if count > 0 {
+            let sum: i32 = sps.cycle.iter().fold(0, |a, &b| a.wrapping_add(b));
+            v = ((count - 1) / n).wrapping_mul(sum);
+            for &d in &sps.cycle[..=((count - 1) % n) as usize] {
+                v = v.wrapping_add(d)
+            }
+        }
+        if h.reference == 0 {
+            v = v.wrapping_add(sps.offset_non_ref)
+        }
+        let top = v.wrapping_add(h.delta[0]);
+        // A single bottom field only has the first difference.
+        [
+            top,
+            top.wrapping_add(sps.offset_bottom).wrapping_add(h.delta[1]),
+        ]
+    }
     /// Top and bottom counts of a picture. Absent fields hold i32::MAX.
     pub fn next(&mut self, sps: &Sps, h: &Header) -> [i32; 2] {
         if h.idr {
             *self = Self::default()
         }
-        let mut poc;
-        if sps.poc_type == 0 {
-            let size = 1 << sps.poc_bits;
-            let mut msb = self.msb;
-            if h.lsb < self.lsb && self.lsb - h.lsb >= size / 2 {
-                msb = msb.wrapping_add(size)
-            } else if h.lsb > self.lsb && h.lsb - self.lsb > size / 2 {
-                msb = msb.wrapping_sub(size)
-            }
-            let base = msb.wrapping_add(h.lsb);
-            poc = [base, base.wrapping_add(h.delta_bottom)];
-            if h.reference != 0 {
-                self.msb = msb;
-                self.lsb = h.lsb
-            }
+
+        let mut poc = if sps.poc_type == 0 {
+            self.least_significant(sps, h)
         } else {
             if self.number > h.number {
                 self.offset = self.offset.wrapping_add(1 << sps.frame_bits)
             }
-            let mut count = self.offset.wrapping_add(h.number);
+            let count = self.offset.wrapping_add(h.number);
             if sps.poc_type == 2 {
                 let v = count.wrapping_mul(2) - (h.reference == 0) as i32;
-                poc = [if h.idr { 0 } else { v }; 2]
+                [if h.idr { 0 } else { v }; 2]
             } else {
-                let n = sps.cycle.len() as i32;
-                if n == 0 {
-                    count = 0
-                }
-                if h.reference == 0 && count > 0 {
-                    count -= 1
-                }
-                let mut v = 0i32;
-                if count > 0 {
-                    let sum: i32 = sps.cycle.iter().fold(0, |a, &b| a.wrapping_add(b));
-                    v = ((count - 1) / n).wrapping_mul(sum);
-                    for &d in &sps.cycle[..=((count - 1) % n) as usize] {
-                        v = v.wrapping_add(d)
-                    }
-                }
-                if h.reference == 0 {
-                    v = v.wrapping_add(sps.offset_non_ref)
-                }
-                let top = v.wrapping_add(h.delta[0]);
-                // A single bottom field only has the first difference.
-                poc = [
-                    top,
-                    top.wrapping_add(sps.offset_bottom).wrapping_add(h.delta[1]),
-                ];
+                Self::cyclic(sps, h, count)
             }
-        }
+        };
         self.number = h.number;
         match h.side {
             1 => poc[1] = i32::MAX,
@@ -365,3 +376,25 @@ impl Order {
 
 mod store;
 pub use store::Store;
+
+#[test]
+fn half_range_wrap_and_non_reference_order_updates_are_asymmetric() {
+    let mut sps = Sps::default();
+    (sps.poc_bits, sps.poc_type) = (4, 0);
+    let mut h = Header {
+        side: 3,
+        reference: 1,
+        lsb: 8,
+        ..Default::default()
+    };
+    let mut order = Order::default();
+    assert_eq!(order.next(&sps, &h), [8, 8]);
+    h.lsb = 0;
+    assert_eq!(order.next(&sps, &h), [16, 16]);
+    h.reference = 0;
+    h.lsb = 15;
+    assert_eq!(order.next(&sps, &h), [15, 15]);
+    h.side = 2;
+    h.lsb = 8;
+    assert_eq!(order.next(&sps, &h), [i32::MAX, 24]);
+}

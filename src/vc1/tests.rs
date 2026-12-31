@@ -83,7 +83,7 @@ fn reject_invalid_quantizer_signalling() {
     for byte in [0xe0, 0xc0] {
         assert!(
             QuantMap::Explicit
-                .block(&mut Bits::new(&[byte]), 29, 0, 0, 1, 1)
+                .block(&mut Bits::new(&[byte]), 29, (0, 0), (1, 1))
                 .is_none()
         );
     }
@@ -94,7 +94,7 @@ fn reject_invalid_quantizer_signalling() {
             .enumerate()
         {
             assert_eq!(
-                map.block(&mut Bits::new(&[]), 8, x, y, 3, 3),
+                map.block(&mut Bits::new(&[]), 8, (x, y), (3, 3)),
                 Some(if n == i { 17 } else { 8 })
             );
         }
@@ -177,7 +177,7 @@ fn quantizer_profiles_consume_only_their_own_bits() {
         (QuantMap::Boundary(4, 16), 16, 0),
     ] {
         let mut b = Bits::new(&[0xa0]);
-        assert_eq!(map.block(&mut b, 8, 2, 1, 3, 3), Some(expected));
+        assert_eq!(map.block(&mut b, 8, (2, 1), (3, 3)), Some(expected));
         assert_eq!(b.pos, width);
     }
 }

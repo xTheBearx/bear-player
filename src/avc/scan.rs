@@ -87,13 +87,7 @@ impl Decoder {
         match head & 31 {
             1 | 2 | 5 => (),
             6 => {
-                let mut data = vec![];
-                unescape(&nal[1..], &mut data);
-                for (kind, body) in messages(&data) {
-                    if kind == 6 {
-                        s.recovery = recovery(body)
-                    }
-                }
+                s.messages(nal);
                 return None;
             }
             7 | 8 => {
@@ -112,6 +106,43 @@ impl Decoder {
 }
 
 impl Scan {
+    fn messages(&mut self, nal: &[u8]) {
+        let mut data = vec![];
+        unescape(&nal[1..], &mut data);
+        for (kind, body) in messages(&data) {
+            if kind == 6 {
+                self.recovery = recovery(body)
+            }
+        }
+    }
+
+    fn count_picture(
+        &mut self,
+        h: &Header,
+        sps: &Sps,
+        second: bool,
+    ) -> Option<(i32, bool, bool, Option<i32>)> {
+        let size = 1 << sps.frame_bits;
+        let mut poc = self.order.next(sps, h);
+        let mut order = poc[0].min(poc[1]);
+        let point = self.recovery.take();
+        let hidden = !second && self.gate.hides(h, order, point, size);
+        let reset = h.resets();
+        if reset {
+            let base = order;
+            poc = poc.map(|v| v.wrapping_sub(base));
+            self.order.reset(if h.side == 2 { 0 } else { poc[0] });
+            self.gate.restart();
+            order = 0
+        }
+        if second && !reset {
+            order = order.min(self.last.as_ref()?.2)
+        }
+        let recovery = point.filter(|_| !h.idr);
+
+        Some((order, hidden, reset, recovery))
+    }
+
     fn track(&mut self, h: Header, sps: Arc<Sps>) -> Option<Position> {
         let same = h.redundant > 0 || self.last.as_ref().is_some_and(|(p, ..)| !h.starts(p));
         if same {
@@ -129,23 +160,7 @@ impl Scan {
                 .last
                 .as_ref()
                 .is_some_and(|(p, old, _)| Arc::ptr_eq(old, &sps) && h.completes(p));
-        let size = 1 << sps.frame_bits;
-        let mut poc = self.order.next(&sps, &h);
-        let mut order = poc[0].min(poc[1]);
-        let point = self.recovery.take();
-        let hidden = !second && self.gate.hides(&h, order, point, size);
-        let reset = h.resets();
-        if reset {
-            let base = order;
-            poc = poc.map(|v| v.wrapping_sub(base));
-            self.order.reset(if h.side == 2 { 0 } else { poc[0] });
-            self.gate.restart();
-            order = 0
-        }
-        if second && !reset {
-            order = order.min(self.last.as_ref()?.2)
-        }
-        let recovery = point.filter(|_| !h.idr);
+        let (order, hidden, reset, recovery) = self.count_picture(&h, &sps, second)?;
         self.open = h.field() && !second;
         let intra = sps.intra();
         self.last = Some((h.clone(), sps, order));

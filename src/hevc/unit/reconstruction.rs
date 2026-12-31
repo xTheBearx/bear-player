@@ -207,6 +207,9 @@ impl Worker<'_> {
         }
         weight
     }
+}
+
+impl Worker<'_> {
     fn intra(
         &mut self,
         x: usize,

@@ -34,9 +34,10 @@ fn fixtures() -> Vec<Vec<u8>> {
     .to_vec()
 }
 /// Units of every access unit and what the scanner says about them.
-fn units(b: &[u8]) -> Vec<(Vec<Vec<u8>>, Option<scan::Position>)> {
+type AccessUnit = (Vec<Vec<u8>>, Option<scan::Position>);
+fn units(b: &[u8]) -> Vec<AccessUnit> {
     let mut d = Decoder::default();
-    let mut out: Vec<(Vec<Vec<u8>>, Option<scan::Position>)> = vec![];
+    let mut out: Vec<AccessUnit> = vec![];
     let mut open = false;
     split(b, |nal| {
         let slice = matches!(nal.first().map(|v| v & 31), Some(1..=5));
@@ -96,6 +97,29 @@ fn damage(nals: &mut Vec<Vec<u8>>, i: usize, round: usize, next: &mut impl FnMut
     }
 }
 
+fn damaged_units(
+    units: &[AccessUnit],
+    round: usize,
+    recovery: bool,
+    next: &mut impl FnMut() -> usize,
+) {
+    let mut d = Decoder::default();
+    let mut m = Media {
+        recovery,
+        ..Media::default()
+    };
+    for (i, (nals, _)) in units.iter().enumerate() {
+        let mut nals = nals.clone();
+        damage(&mut nals, i, round, next);
+        let before = m.frames.len();
+        let _ = d.packet(&mut m, &join(&nals), 0);
+        assert!(m.frames.len() <= before + 1);
+        if round % 7 == 6 && i == 2 {
+            d.reset()
+        }
+    }
+}
+
 #[test]
 fn damaged_streams() {
     // Flip bits and drop or shorten units. Nothing may panic, and recovery
@@ -109,21 +133,7 @@ fn damaged_streams() {
         let units = units(&b);
         for round in 0..20 {
             for recovery in [false, true] {
-                let mut d = Decoder::default();
-                let mut m = Media {
-                    recovery,
-                    ..Media::default()
-                };
-                for (i, (nals, _)) in units.iter().enumerate() {
-                    let mut nals = nals.clone();
-                    damage(&mut nals, i, round, &mut next);
-                    let before = m.frames.len();
-                    let _ = d.packet(&mut m, &join(&nals), 0);
-                    assert!(m.frames.len() <= before + 1);
-                    if round % 7 == 6 && i == 2 {
-                        d.reset()
-                    }
-                }
+                damaged_units(&units, round, recovery, &mut next);
             }
         }
     }
@@ -211,7 +221,7 @@ impl Writer {
     }
 }
 /// Parameter sets. `groups` holds the macroblock group syntax.
-fn sets(profile: u32, separate: bool, gaps: bool, fields: bool, groups: &[u32]) -> Vec<u8> {
+fn sets((profile, separate): (u32, bool), gaps: bool, fields: bool, groups: &[u32]) -> Vec<u8> {
     let mut w = Writer::default();
     w.u(8, profile).u(8, 0).u(8, 30).ue(&[0]);
     if profile == 244 {
@@ -297,10 +307,9 @@ fn run(packets: &[Vec<u8>]) -> (Vec<std::sync::Arc<[u8]>>, Vec<bool>) {
     (m.frames.iter().map(|f| f[..].into()).collect(), damaged)
 }
 
-#[test]
-fn long_term_references() {
+fn retained_packets() -> Vec<Vec<u8>> {
     let intra = |number| Slice { number, ..SLICE };
-    let mut first = sets(66, false, false, false, &[0]);
+    let mut first = sets((66, false), false, false, &[0]);
     first.extend(intra(0).unit(|w| gray(w, 50)));
     let mut packets = vec![first];
     // Keep the first picture as long-term reference zero.
@@ -312,6 +321,11 @@ fn long_term_references() {
     for i in 2..7 {
         packets.push(intra(i).unit(|w| gray(w, 90 + 10 * i)))
     }
+    packets
+}
+
+fn prediction_packets(mut packets: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let intra = |number| Slice { number, ..SLICE };
     // Three short-term references come first in the list.
     let inter = Slice {
         inter: true,
@@ -332,6 +346,12 @@ fn long_term_references() {
             w.inter(0);
         })
     }));
+    packets
+}
+
+#[test]
+fn long_term_references() {
+    let packets = prediction_packets(retained_packets());
     let (frames, damaged) = run(&packets);
     assert!(!damaged.contains(&true));
     assert_eq!(frames[8], frames[0]);
@@ -346,7 +366,7 @@ fn long_term_references() {
 #[test]
 fn frame_number_gaps() {
     for gaps in [false, true] {
-        let mut first = sets(66, false, gaps, false, &[0]);
+        let mut first = sets((66, false), gaps, false, &[0]);
         first.extend(SLICE.unit(|w| gray(w, 50)));
         let second = Slice { number: 1, ..SLICE }.unit(|w| gray(w, 90));
         // Pictures two and three do not exist.
@@ -372,7 +392,7 @@ fn frame_number_gaps() {
 fn slice_groups_in_any_order() {
     // Dispersed groups. The second one comes first, followed by a redundant
     // slice with other contents.
-    let mut mixed = sets(66, false, false, false, &[1, 1]);
+    let mut mixed = sets((66, false), false, false, &[1, 1]);
     let part = |first, redundant, levels: [u32; 2]| {
         let s = Slice {
             first,
@@ -388,7 +408,7 @@ fn slice_groups_in_any_order() {
     mixed.extend(part(1, 0, [80, 110]));
     mixed.extend(part(0, 0, [50, 140]));
     mixed.extend(part(0, 1, [200, 200]));
-    let mut plain = sets(66, false, false, false, &[0]);
+    let mut plain = sets((66, false), false, false, &[0]);
     plain.extend(SLICE.unit(|w| {
         for v in [50, 80, 110, 140] {
             w.raw([v, 128, 128], 64);
@@ -400,7 +420,7 @@ fn slice_groups_in_any_order() {
 #[test]
 fn separate_colour_planes() {
     let levels = [70, 100, 150];
-    let mut split = sets(244, true, false, false, &[0]);
+    let mut split = sets((244, true), false, false, &[0]);
     for k in [2, 0, 1] {
         let s = Slice {
             extra: (2, k),
@@ -412,7 +432,7 @@ fn separate_colour_planes() {
             }
         }))
     }
-    let mut joint = sets(244, false, false, false, &[0]);
+    let mut joint = sets((244, false), false, false, &[0]);
     joint.extend(SLICE.unit(|w| {
         for _ in 0..4 {
             w.raw(levels, 256);
@@ -435,7 +455,7 @@ fn single_and_paired_fields() {
             })
         })
     };
-    let mut first = sets(77, false, false, true, &[0]);
+    let mut first = sets((77, false), false, true, &[0]);
     first.extend(field(0, (2, 2), [50, 90]));
     // The lone top field is followed by a pair.
     let mut pair = field(1, (2, 2), [50, 90]);
@@ -450,40 +470,4 @@ fn single_and_paired_fields() {
     }
 }
 
-#[test]
-fn group_maps() {
-    let b = &fixtures()[4];
-    let mut sps = None;
-    split(b, |nal| {
-        if nal[0] & 31 == 7 {
-            let mut data = vec![];
-            read::unescape(&nal[1..], &mut data);
-            sps = Sps::parse(&mut Reader::new(&data)).map(|v| v.1)
-        }
-    });
-    let mut sps = sps.unwrap();
-    (sps.cols, sps.rows, sps.frame_only) = (4, 3, true);
-    let groups = |kind, reverse| params::Groups {
-        count: 2,
-        kind,
-        runs: vec![3, 2],
-        boxes: vec![(1, 6)],
-        reverse,
-        rate: 2,
-        ids: vec![1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1],
-    };
-    for (kind, reverse, cycle, map) in [
-        (0, false, 0, [0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0]),
-        (1, false, 0, [0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1]),
-        (2, false, 0, [1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1]),
-        // Box out from the middle, clockwise.
-        (3, false, 2, [1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1]),
-        (4, false, 1, [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
-        (4, true, 1, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]),
-        (5, false, 2, [0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1]),
-        (6, false, 0, [1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1]),
-    ] {
-        let out = groups(kind, reverse).map(&sps, false, cycle);
-        assert_eq!(out, map, "type {kind}")
-    }
-}
+mod groups;

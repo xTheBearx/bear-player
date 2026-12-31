@@ -80,40 +80,43 @@ impl Decoder {
         self.store(P, copy);
         Some(())
     }
-    fn fields<'a>(
-        &mut self,
-        mut p: Params,
-        mut b: Bits<'a>,
-        mut light: Light,
-        rest: &'a [Unit],
-    ) -> Option<()> {
+    fn fields<'a>(&mut self, p: Params, b: Bits<'a>, light: Light, rest: &'a [Unit]) -> Option<()> {
         let mut frame = Frame::new(self.s.w, self.s.h, self.s.interlace);
         frame.interlaced = p.interlaced || p.field();
         let split = rest.iter().position(|u| u.0 == 12).unwrap_or(rest.len());
         let reference = p.kind;
         let mh = self.blocks(&p).1;
-        let mut first = None;
-        let parts = [&rest[..split], &rest[split..]];
-        for (i, part) in parts.into_iter().enumerate() {
-            if i == 1 {
-                let Some(pair) = p.pair else { break };
-                p = other_field(&p, pair[1]);
-                let Some((_, unit)) = part.first() else {
-                    repeat_field(&mut frame, p.bottom);
-                    self.concealed += 1;
-                    break;
-                };
-                b = Bits::new(unit);
-                light = self.common(&mut p, &mut b)?;
-                first = Some(frame.clone());
-            }
-            let slices = self.slice_rows(&p, b.clone(), part, mh)?;
-            self.picture((&p, light), &mut frame, first.as_mut(), slices)?;
-        }
-        if let Some(first) = first.filter(|f| f.shown.is_some()) {
-            retain_light(&mut frame, &first, p.bottom);
+
+        let slices = self.slice_rows(&p, b, &rest[..split], mh)?;
+        self.picture((&p, light), &mut frame, None, slices)?;
+        if let Some(pair) = p.pair {
+            let next = other_field(&p, pair[1]);
+            self.second_field(next, &mut frame, &rest[split..], mh)?;
         }
         self.store(reference, frame);
+        Some(())
+    }
+
+    fn second_field(
+        &mut self,
+        mut p: Params,
+        frame: &mut Frame,
+        part: &[Unit],
+        mh: usize,
+    ) -> Option<()> {
+        let Some((_, unit)) = part.first() else {
+            repeat_field(frame, p.bottom);
+            self.concealed += 1;
+            return Some(());
+        };
+        let mut b = Bits::new(unit);
+        let light = self.common(&mut p, &mut b)?;
+        let mut first = frame.clone();
+        let slices = self.slice_rows(&p, b, part, mh)?;
+        self.picture((&p, light), frame, Some(&mut first), slices)?;
+        if first.shown.is_some() {
+            retain_light(frame, &first, p.bottom);
+        }
         Some(())
     }
 
@@ -235,17 +238,41 @@ impl Decoder {
         } else {
             [self.refs[1].as_deref(), None]
         };
-        let (mw, mh) = self.blocks(p);
-        let own = usize::from(p.bottom);
-        Work {
+
+        Work::new(Picture {
             s: &self.s,
+            p,
+            frame,
+            refs,
+            first,
+            size: self.blocks(p),
+        })
+    }
+}
+
+/// All borrowed inputs of a single frame or field. Work owns its
+/// scratch arrays and borrows just this set of references.
+struct Picture<'a> {
+    s: &'a Sequence,
+    p: &'a Params,
+    frame: &'a mut Frame,
+    refs: [Option<&'a Frame>; 2],
+    first: Option<&'a Frame>,
+    size: (usize, usize),
+}
+
+impl<'a> Work<'a> {
+    fn new(input: Picture<'a>) -> Self {
+        let ((mw, mh), p) = (input.size, input.p);
+        Self {
+            s: input.s,
             p,
             quant: p.quant.unwrap_or(QuantMap::Fixed),
             mw,
             mh,
             top: 0,
-            refs,
-            pair: first,
+            refs: input.refs,
+            pair: input.first,
             wide: Default::default(),
             cells: [4, 1, 1].map(|n| vec![Cell::default(); n * mw * mh]),
             coded: vec![false; 4 * mw * mh],
@@ -260,9 +287,9 @@ impl Decoder {
             escape: [0; 2],
             shape: None,
             whole: None,
-            offset: if p.field() { own } else { 0 },
+            offset: if p.field() { usize::from(p.bottom) } else { 0 },
             step: if p.field() { 2 } else { 1 },
-            frame,
+            frame: input.frame,
         }
     }
 }
@@ -379,4 +406,26 @@ fn field_neighbours_stop_at_slice_boundaries_and_scale_by_distance() {
     assert_eq!(w.scale(300, 0, true, 0), 255);
     assert_eq!(w.scale(-31, 0, false, 0), -16);
     assert_eq!([w.direct(3, 0), w.direct(3, 1)], [2, -1]);
+}
+
+#[test]
+fn smoothing_never_crosses_a_slice_or_separate_field() {
+    let d = Decoder::new(&[0x46, 0xa1, 0x80, 0x0d], 16, 32).unwrap();
+    let boundary = |interlaced, starts: &[usize]| {
+        let p = Params {
+            overlap: true,
+            interlaced,
+            ..Default::default()
+        };
+        let mut frame = Frame::new(16, 32, true);
+        let mut w = d.start_picture(&p, &mut frame, None);
+        w.intra.fill(63);
+        w.wide = w.frame.planes.each_ref().map(|v| vec![0; v.len()]);
+        w.wide[0][256..].fill(8);
+        w.smooth(starts);
+        [frame.planes[0][240], frame.planes[0][256]]
+    };
+    assert_eq!(boundary(false, &[0]), [130, 134]);
+    assert_eq!(boundary(false, &[0, 1]), [128, 136]);
+    assert_eq!(boundary(true, &[0]), [128, 136]);
 }

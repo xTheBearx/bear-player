@@ -63,18 +63,21 @@ impl Default for Plan {
     }
 }
 impl Plan {
-    /// Parameter sets with these values.
-    pub fn sets(&self) -> Vec<Vec<u8>> {
+    fn profile(&self) -> usize {
         // Baseline streams have no flag for the larger transform.
         let simple = !self.cabac && !self.transform8 && self.frame_only;
         let main = !self.transform8 && !simple;
-        let profile = if self.transform8 {
+        if self.transform8 {
             100
         } else if main || self.weighted || self.bipred > 0 {
             77
         } else {
             66
-        };
+        }
+    }
+
+    fn sequence(&self) -> Vec<u8> {
+        let profile = self.profile();
         let mut w = Writer::default();
         w.put(8, 0x67)
             .put(8, profile)
@@ -96,6 +99,12 @@ impl Plan {
             w.flag(self.mbaff);
         }
         w.flag(self.direct8);
+
+        self.crop_and_timing(&mut w, field);
+        w.unit()
+    }
+
+    fn crop_and_timing(&self, w: &mut Writer, field: usize) {
         let [right, bottom] = self.crop;
         w.flag(self.crop != [0; 2]);
         if self.crop != [0; 2] {
@@ -105,7 +114,11 @@ impl Plan {
         w.flag(true).put(8, 0).flag(true).flag(true);
         w.ue(0).ue(0).ue(13).ue(11);
         w.ue(self.reorder.min(self.refs)).ue(self.refs);
-        let mut out = vec![w.unit()];
+    }
+
+    /// Parameter sets with these values.
+    pub fn sets(&self) -> Vec<Vec<u8>> {
+        let mut out = vec![self.sequence()];
         for &id in &self.ids {
             let mut w = Writer::default();
             w.put(8, 0x68).ue(id).ue(0);
@@ -371,4 +384,27 @@ pub fn area(set: &[u8]) -> Option<[usize; 2]> {
     let mut sets = sets::Sets::default();
     sets.add(set)?;
     Some(sets.shape()?.0)
+}
+
+#[test]
+fn recovered_sets_choose_the_lowest_profile_with_the_needed_flags() {
+    for (cabac, weighted, transform8, expected) in [
+        (false, false, false, 66),
+        (true, false, false, 77),
+        (false, true, false, 77),
+        (true, true, true, 100),
+    ] {
+        let plan = Plan {
+            cabac,
+            weighted,
+            transform8,
+            ..Default::default()
+        };
+        let (sps, pps) = plan.parsed().unwrap();
+        assert_eq!(sps.profile, expected);
+        assert_eq!(
+            (pps.cabac, pps.weighted, pps.transform8),
+            (cabac, weighted, transform8)
+        );
+    }
 }

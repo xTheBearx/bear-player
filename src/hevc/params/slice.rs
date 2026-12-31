@@ -187,7 +187,9 @@ impl Slice {
         };
         h.filters(r, s, p)
     }
+}
 
+impl Slice {
     fn collocated_reference(&mut self, r: &mut Bits) -> Option<()> {
         let h = self;
         if h.temporal {

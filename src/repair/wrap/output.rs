@@ -183,7 +183,7 @@ mod tests {
 
     fn header(file: &NamedTempFile) -> Front {
         let mut input = crate::repair::open(file.path()).unwrap();
-        matroska_front(&mut input, 0).unwrap()
+        crate::repair::wrap::headers::matroska_front(&mut input, 0).unwrap()
     }
 
     #[test]

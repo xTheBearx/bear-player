@@ -53,7 +53,7 @@ impl Player {
             let i = m.timeline.frame(self.pos, m.fps);
             let index = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
             let raw = &m.frames[index];
-            self.ui.adaptive.update(i, m.first_field, m.w, m.h, raw);
+            self.ui.adaptive.update(i, m.first_field, (m.w, m.h), raw);
             self.ui.picture.reveal(i, m, self.ui.adaptive.pixels(raw));
         }
         Ok(())

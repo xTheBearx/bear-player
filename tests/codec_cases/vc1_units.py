@@ -1,4 +1,12 @@
-"""Generate Advanced profile units and compare their decoded frames."""
+"""Generate VC-1 bitstreams and compare their decoded frames."""
+
+def compare_avi(rig, name, movie, count):
+    (rig.root / (name + ".avi")).write_bytes(movie)
+    rig.ff(
+        "-i", name + ".avi", "-c", "copy", "-packet_size", "512", name + ".wmv"
+    )
+    rig.compare_video(name + ".wmv", count)
+    rig.example("seek", name + ".wmv")
 
 
 def unit(kind,bits):

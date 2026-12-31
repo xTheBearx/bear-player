@@ -220,7 +220,9 @@ impl Express {
         }
         Some(())
     }
+}
 
+impl Express {
     fn decode_channels(
         &mut self,
         b: &mut Low,

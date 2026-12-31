@@ -25,7 +25,7 @@ DEFAULT_CASES = wma_cases.DEFAULT_CASES
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def arguments():
+def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode", choices=["generate", "capture", "replay", "self-test"]
@@ -50,6 +50,11 @@ def arguments():
         metavar="MODE",
         help="require a passing fixture with this decoder mode (repeatable)",
     )
+    return parser
+
+
+def arguments():
+    parser = _parser()
     args = parser.parse_args()
     if args.mode == "capture":
         if (
@@ -72,6 +77,22 @@ def arguments():
     return parser, args
 
 
+def _read_catalog(parser, folder):
+    try:
+        catalog = json.loads(
+            (folder / "formats.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as error:
+        parser.error(f"cannot read fixture inventory {error}")
+    if (
+        not isinstance(catalog, dict)
+        or not catalog
+        or not catalog.keys() <= CASES.keys()
+    ):
+        parser.error("invalid fixture inventory")
+    return catalog
+
+
 def open_inventory(parser, args, folder):
     names = tuple(dict.fromkeys(args.case or DEFAULT_CASES))
     catalog = None
@@ -88,29 +109,13 @@ def open_inventory(parser, args, folder):
         ) as error:
             parser.error(f"Windows reference capture failed: {error}")
     elif (folder / "formats.json").is_file():
-        try:
-            catalog = json.loads(
-                (folder / "formats.json").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError) as error:
-            parser.error(f"cannot read fixture inventory {error}")
-        if (
-            not isinstance(catalog, dict)
-            or not catalog
-            or not catalog.keys() <= CASES.keys()
-        ):
-            parser.error("invalid fixture inventory")
+        catalog = _read_catalog(parser, folder)
         if not args.case:
             names = tuple(catalog)
     return names, catalog
 
 
-def main():
-    parser, args = arguments()
-    examples = args.examples.resolve()
-    if args.mode == "self-test":
-        self_test(examples, args.require_mode)
-        return 0
+def _fixture_directory(parser, args):
     if not args.directory:
         parser.error("specify a fixture directory")
     folder = args.directory.resolve()
@@ -123,23 +128,18 @@ def main():
         folder.mkdir(parents=True, exist_ok=False)
         wma_cases.invoke(
             [
-                "cl",
-                "/nologo",
-                "/EHsc",
-                "/std:c++17",
-                "/O2",
+                "cl", "/nologo", "/EHsc", "/std:c++17", "/O2",
                 Path(__file__).with_suffix(".cpp").resolve(),
-                "wmvcore.lib",
-                "ole32.lib",
+                "wmvcore.lib", "ole32.lib",
             ],
             folder,
         )
     elif not folder.is_dir():
         parser.error("missing fixture directory")
-    names, catalog = open_inventory(parser, args, folder)
-    report = wma_cases.run_cases(
-        folder, examples, names, catalog, args.mode == "generate", verbose=True
-    )
+    return folder
+
+
+def _write_reports(folder, args, report):
     for key, result in report.items():
         if result["stage"] in ("inventory", "unavailable"):
             print(key, result)
@@ -159,6 +159,20 @@ def main():
         bool(summary["missing"])
         or not all(x["passed"] for x in report.values())
     )
+
+
+def main():
+    parser, args = arguments()
+    examples = args.examples.resolve()
+    if args.mode == "self-test":
+        self_test(examples, args.require_mode)
+        return 0
+    folder = _fixture_directory(parser, args)
+    names, catalog = open_inventory(parser, args, folder)
+    report = wma_cases.run_cases(
+        folder, examples, names, catalog, args.mode == "generate", verbose=True
+    )
+    return _write_reports(folder, args, report)
 
 
 if __name__ == "__main__":

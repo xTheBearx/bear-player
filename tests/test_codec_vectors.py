@@ -1,12 +1,55 @@
 """Verify bit-level boundaries used by the independent codec fixtures."""
 
+import struct
 import unittest
 
 from codec_cases import asf, reference, standard, standard_bands, voice_modes
-from codec_cases.wma_wave import peak_error, spectral_frames
+from codec_cases import vc1, vc1_transforms
+from codec_cases.standard_payload import Window
+from codec_cases.wma_wave import (
+    peak_error,
+    replace_frames,
+    spectral_frames,
+    wave_bytes,
+)
 
 
 class WmaFixtures(unittest.TestCase):
+    def test_wma1_escape_widens_only_the_run_field(self):
+        window = Window(8000, 512, 2, 18, 44100, 128, False)
+        codes = {"0": 0, "10": 1}
+        # Gain 45 means nine magnitude bits, then a nine-bit run and sign.
+        magnitude, run = "101011001", "000000110"
+        payload = "10" + magnitude + run + "10"
+        widened = window._widen_runs(codes, payload, 45)
+        self.assertEqual(widened, "10" + magnitude + "00" + run + "10")
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            window._widen_runs(codes, "1", 45)
+
+    def test_riff_padding_does_not_count_as_a_sample(self):
+        wave = bytearray(wave_bytes(bytes(22), b"old"))
+        for pad in (True, False):
+            replace_frames(wave, b"odd", pad=pad)
+            marker = wave.index(b"data")
+            size = int.from_bytes(wave[marker + 4 : marker + 8], "little")
+            self.assertEqual(size, 3)
+            self.assertEqual(wave[marker + 8 :], b"odd" + bytes(int(pad)))
+            self.assertEqual(int.from_bytes(wave[4:8], "little"), len(wave) - 8)
+
+    def test_split_packets_carry_tail_and_preserve_input_header(self):
+        fmt = struct.pack("<HHIIHHHHH", 0x160, 1, 8000, 125, 8, 16, 4, 0, 13)
+        frames = standard.WindowFrames(fmt, 512, [0, 1], 2, ["01101", "1010"])
+        wave = frames.split_wave(2)
+        self.assertEqual(wave[40], 15)
+        self.assertEqual(fmt[20], 13)
+        self.assertEqual(int.from_bytes(wave[32:34], "little"), 16)
+        packets = wave[wave.index(b"data") + 8 :]
+        self.assertEqual(len(packets), 32)
+        self.assertEqual(packets[0], 2)
+        self.assertEqual(packets[15] & 63, 0b011011)
+        # Two header bytes and one terminator bit leave 111 carry bits.
+        self.assertEqual(packets[16:19], bytes([17, 111, 0b01000000]))
+
     def test_fixed_and_low_rate_pcm_coverage(self):
         cases = asf._wma_cases()
         self.assertEqual(len(cases), 108)
@@ -93,3 +136,27 @@ class VideoFixtures(unittest.TestCase):
         actual[57600] = 9
         with self.assertRaises(AssertionError):
             reference._compare_idct("mpeg", actual, expected)
+
+
+class VC1Fixtures(unittest.TestCase):
+    def test_hybrid_prediction_uses_strict_threshold_and_alternates_side(self):
+        vectors = {(1, 0): (32, 0), (0, 1): (0, 0)}
+        self.assertEqual(vc1._range_predictor(vectors, 1, 1, 1), ("", (0, 0)))
+        vectors[1, 0] = (33, 0)
+        self.assertEqual(vc1._range_predictor(vectors, 1, 1, 0), ("0", (0, 0)))
+        self.assertEqual(vc1._range_predictor(vectors, 1, 1, 1), ("1", (33, 0)))
+
+    def test_split_escape_width_occurs_on_first_coefficient_only(self):
+        bits = vc1_transforms.split_coefficients(0, 2, 16, "10111")
+        self.assertEqual(
+            bits,
+            "0000011001"
+            + "10111"
+            + "000000000101"
+            + "0000011001"
+            + "000001000101",
+        )
+        last = vc1_transforms.split_coefficients(15, 2, 16, "10111")
+        self.assertEqual(
+            last, "0000011001" + "001111100101" + "0000011001" + "000000100101"
+        )

@@ -6,6 +6,92 @@ use super::*;
 pub struct Store {
     pub frames: Vec<Frame>,
 }
+
+type Available<'a> = (Option<usize>, &'a Frame);
+
+// Alternate between fields of the same and the opposite parity.
+fn split(list: &[Available], long: bool, out: &mut Vec<Entry>, h: &Header) {
+    let set = |f: &Frame| if long { f.long } else { f.short };
+    if !h.field() {
+        out.extend(list.iter().map(|&(frame, _)| Entry { frame, side: 3 }));
+        return;
+    }
+    let of = |side: u8| {
+        list.iter()
+            .filter(move |(_, f)| set(f) & side != 0)
+            .map(move |&(frame, _)| Entry { frame, side })
+    };
+    let (mut same, mut other) = (of(h.side), of(3 - h.side));
+    loop {
+        let Some(e) = same.next() else {
+            out.extend(other);
+            break;
+        };
+        out.push(e);
+        let Some(e) = other.next() else {
+            out.extend(same);
+            break;
+        };
+        out.push(e)
+    }
+}
+
+fn b_lists(short: &mut [Available], long: &[Available], h: &Header, order: i32) -> [Vec<Entry>; 2] {
+    let mut out = [vec![], vec![]];
+    let field = h.field();
+    let past = |f: &Frame| {
+        if field {
+            f.order() <= order
+        } else {
+            f.order() < order
+        }
+    };
+    for (k, out) in out.iter_mut().enumerate() {
+        short.sort_by_key(|(_, f)| {
+            let v = f.order() as i64;
+            let before = past(f);
+            (before == (k == 1), if before { -v } else { v })
+        });
+        split(short, false, out, h);
+        split(long, true, out, h)
+    }
+    if out[1].len() > 1 && out[0] == out[1] {
+        out[1].swap(0, 1)
+    }
+    out
+}
+
+struct Edits<'a> {
+    store: &'a Store,
+    h: &'a Header,
+    current: Option<&'a Frame>,
+    size: i32,
+    pred: i32,
+}
+impl Edits<'_> {
+    fn resolve(&mut self, op: u32, value: u32) -> Option<Entry> {
+        let h = self.h;
+        if op == 2 {
+            return self
+                .store
+                .find_long(value.min(1 << 20) as i32, h.side, self.current);
+        }
+        let field = h.field() as i32;
+        let limit = self.size << field;
+        let diff = (value & (limit as u32 - 1)) as i32 + 1;
+        let pred = self.pred;
+        self.pred = if op == 0 { pred - diff } else { pred + diff } & (limit - 1);
+        let number = h.number << field | field;
+        let wanted = if self.pred > number {
+            self.pred - limit
+        } else {
+            self.pred
+        };
+        self.store
+            .find_short(wanted, (h.number, self.size), h.side, self.current)
+    }
+}
+
 impl Store {
     /// Number of a frame relative to the current one, negative after a wrap.
     fn wrap(f: &Frame, number: i32, size: i32) -> i32 {
@@ -15,6 +101,15 @@ impl Store {
             f.number
         }
     }
+
+    fn available<'a>(&'a self, current: Option<&'a Frame>) -> impl Iterator<Item = Available<'a>> {
+        self.frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (Some(i), f))
+            .chain(current.map(|f| (None, f)))
+    }
+
     /// Initial reference lists. `current` is the first field of the frame
     /// being decoded when that can be referenced.
     pub fn lists(
@@ -25,123 +120,30 @@ impl Store {
         order: i32,
     ) -> [Vec<Entry>; 2] {
         let size = 1 << sps.frame_bits;
-        let all = || {
-            self.frames
-                .iter()
-                .enumerate()
-                .map(|(i, f)| (Some(i), f))
-                .chain(current.map(|f| (None, f)))
-        };
+        let all = || self.available(current);
         let field = h.field();
         let fit = |set: u8| if field { set != 0 } else { set == 3 };
         let mut long: Vec<_> = all().filter(|(_, f)| fit(f.long)).collect();
         long.sort_by_key(|(_, f)| f.long_index);
         let mut short: Vec<_> = all().filter(|(_, f)| fit(f.short)).collect();
-        let mut out = [vec![], vec![]];
-        // Alternate between fields of the same and the opposite parity.
-        let split = |list: &[(Option<usize>, &Frame)], long: bool, out: &mut Vec<Entry>| {
-            let set = |f: &Frame| if long { f.long } else { f.short };
-            if !field {
-                out.extend(list.iter().map(|&(frame, _)| Entry { frame, side: 3 }));
-                return;
-            }
-            let of = |side: u8| {
-                list.iter()
-                    .filter(move |(_, f)| set(f) & side != 0)
-                    .map(move |&(frame, _)| Entry { frame, side })
-            };
-            let (mut same, mut other) = (of(h.side), of(3 - h.side));
-            loop {
-                let Some(e) = same.next() else {
-                    out.extend(other);
-                    break;
-                };
-                out.push(e);
-                let Some(e) = other.next() else {
-                    out.extend(same);
-                    break;
-                };
-                out.push(e)
-            }
-        };
         if h.kind != Kind::B {
+            let mut out = [vec![], vec![]];
             short.sort_by_key(|(_, f)| -Self::wrap(f, h.number, size));
-            split(&short, false, &mut out[0]);
-            split(&long, true, &mut out[0]);
+            split(&short, false, &mut out[0], h);
+            split(&long, true, &mut out[0], h);
             return out;
         }
         // Inferred frames have no order count unless it follows the number.
         if sps.poc_type == 0 {
             short.retain(|(_, f)| !f.missing)
         }
-        let past = |f: &Frame| {
-            if field {
-                f.order() <= order
-            } else {
-                f.order() < order
-            }
-        };
-        for (k, out) in out.iter_mut().enumerate() {
-            short.sort_by_key(|(_, f)| {
-                let v = f.order() as i64;
-                let before = past(f);
-                (before == (k == 1), if before { -v } else { v })
-            });
-            split(&short, false, out);
-            split(&long, true, out)
-        }
-        if out[1].len() > 1 && out[0] == out[1] {
-            out[1].swap(0, 1)
-        }
-        out
+
+        b_lists(&mut short, &long, h, order)
     }
-    /// Apply the modifications of a slice header and fit the list length.
-    pub fn modify(
-        &self,
-        h: &Header,
-        sps: &Sps,
-        current: Option<&Frame>,
-        list: &mut Vec<Entry>,
-        k: usize,
-    ) -> bool {
-        let n = h.active[k];
-        let field = h.field() as i32;
-        let size = 1 << sps.frame_bits;
-        let limit = size << field;
-        let mut pred = h.number << field | field;
-        let mut out: Vec<Option<Entry>> = list.iter().map(|&e| Some(e)).collect();
-        out.resize(n, None);
-        let mut good = true;
-        let mut at = 0;
-        for &(op, value) in &h.edits[k] {
-            if at >= n {
-                break;
-            }
-            let found = if op == 2 {
-                self.find_long(value.min(1 << 20) as i32, h.side, current)
-            } else {
-                let diff = (value & (limit as u32 - 1)) as i32 + 1;
-                pred = if op == 0 { pred - diff } else { pred + diff } & (limit - 1);
-                let number = h.number << field | field;
-                let wanted = if pred > number { pred - limit } else { pred };
-                self.find_short(wanted, h.number, size, h.side, current)
-            };
-            // An unknown picture keeps its position in the list.
-            good &= found.is_some();
-            let Some(e) = found else {
-                at += 1;
-                continue;
-            };
-            out.insert(at, Some(e));
-            at += 1;
-            if let Some(i) = out[at..].iter().position(|v| *v == Some(e)) {
-                out.remove(at + i);
-            }
-        }
-        out.truncate(n);
+
+    fn conceal(&self, out: Vec<Option<Entry>>, list: &mut Vec<Entry>, side: u8) -> bool {
         // Conceal missing entries with the nearest picture.
         let spare = out.iter().flatten().next().copied().or_else(|| {
-            let side = h.side;
             let last = self.frames.iter().enumerate().max_by_key(|(_, f)| f.id);
             last.map(|(i, f)| Entry {
                 frame: Some(i),
@@ -152,10 +154,50 @@ impl Store {
                 },
             })
         });
-        good &= out.iter().all(|e| e.is_some());
+        let good = out.iter().all(|e| e.is_some());
         list.clear();
         list.extend(out.into_iter().filter_map(|e| e.or(spare)));
         good
+    }
+
+    fn edits<'a>(&'a self, h: &'a Header, sps: &Sps, current: Option<&'a Frame>) -> Edits<'a> {
+        let field = h.field() as i32;
+        Edits {
+            store: self,
+            h,
+            current,
+            size: 1 << sps.frame_bits,
+            pred: h.number << field | field,
+        }
+    }
+    /// Apply the modifications of a slice header and fit the list length.
+    pub fn modify(
+        &self,
+        h: &Header,
+        sps: &Sps,
+        current: Option<&Frame>,
+        (list, k): (&mut Vec<Entry>, usize),
+    ) -> bool {
+        let n = h.active[k];
+        let mut edits = self.edits(h, sps, current);
+        let mut out: Vec<Option<Entry>> = list.iter().map(|&e| Some(e)).collect();
+        out.resize(n, None);
+        let mut good = true;
+
+        for (at, &(op, value)) in h.edits[k].iter().take(n).enumerate() {
+            let found = edits.resolve(op, value);
+            good &= found.is_some();
+            let Some(e) = found else {
+                continue;
+            };
+            out.insert(at, Some(e));
+            let tail = at + 1;
+            if let Some(i) = out[tail..].iter().position(|v| *v == Some(e)) {
+                out.remove(tail + i);
+            }
+        }
+        out.truncate(n);
+        self.conceal(out, list, h.side) && good
     }
     /// Fields named by a picture number: the frame, or one of its fields.
     fn side(number: i32, side: u8) -> (i32, u8) {
@@ -168,8 +210,7 @@ impl Store {
     fn find_short(
         &self,
         number: i32,
-        now: i32,
-        size: i32,
+        (now, size): (i32, i32),
         side: u8,
         current: Option<&Frame>,
     ) -> Option<Entry> {
@@ -229,6 +270,9 @@ impl Store {
             }
         }
     }
+}
+
+impl Store {
     /// Apply explicit marking operations for the current picture. Returns
     /// false when an operation names an unknown picture.
     pub fn mark(&mut self, marks: &[Mark], h: &Header, sps: &Sps, current: &mut Frame) -> bool {
@@ -237,56 +281,68 @@ impl Store {
         let number = h.number << field | field;
         let mut good = true;
         for &op in marks {
-            match op {
-                Mark::DropShort(diff) => {
-                    let e = self.find_short(number - diff, h.number, size, h.side, Some(current));
-                    match e {
-                        Some(e) => self.pick(e, current).short &= !e.side,
-                        None => good = false,
-                    }
-                }
-                Mark::DropLong(n) => match self.find_long(n, h.side, Some(current)) {
-                    Some(e) => self.pick(e, current).long &= !e.side,
-                    None => good = false,
-                },
-                Mark::MakeLong(diff, index) => {
-                    let Some(e) =
-                        self.find_short(number - diff, h.number, size, h.side, Some(current))
-                    else {
-                        good = false;
-                        continue;
-                    };
-                    let id = self.pick(e, current).id;
-                    self.free(index, Some(id), current);
-                    let f = self.pick(e, current);
-                    f.short &= !e.side;
-                    f.long |= e.side;
-                    f.long_index = index
-                }
-                Mark::Limit(n) => {
-                    for f in self.frames.iter_mut().chain([&mut *current]) {
-                        if f.long_index >= n {
-                            f.long = 0
-                        }
-                    }
-                }
-                Mark::Reset => {
-                    for f in &mut self.frames {
-                        (f.short, f.long) = (0, 0)
-                    }
-                    (current.short, current.long) = (0, 0)
-                }
-                Mark::CurrentLong(index) => {
-                    self.free(index, Some(current.id), current);
-                    if current.long != 0 && current.long_index != index {
-                        current.long = 0
-                    }
-                    current.long |= h.side;
-                    current.long_index = index
-                }
-            }
+            good &= self.apply_mark(op, h, (number, size), current).is_some();
         }
         good
+    }
+
+    fn apply_mark(
+        &mut self,
+        op: Mark,
+        h: &Header,
+        (number, size): (i32, i32),
+        current: &mut Frame,
+    ) -> Option<()> {
+        let range = (h.number, size);
+        match op {
+            Mark::DropShort(diff) => {
+                let e = self.find_short(number - diff, range, h.side, Some(current))?;
+                self.pick(e, current).short &= !e.side;
+            }
+            Mark::DropLong(n) => {
+                let e = self.find_long(n, h.side, Some(current))?;
+                self.pick(e, current).long &= !e.side;
+            }
+            Mark::MakeLong(diff, index) => {
+                let e = self.find_short(number - diff, range, h.side, Some(current))?;
+                self.make_long(e, current, index)
+            }
+
+            Mark::Limit(n) => self.limit(n, current),
+            Mark::Reset => self.clear(current),
+            Mark::CurrentLong(index) => self.current_long(index, current, h.side),
+        }
+        Some(())
+    }
+
+    fn make_long(&mut self, e: Entry, current: &mut Frame, index: i32) {
+        let id = self.pick(e, current).id;
+        self.free(index, Some(id), current);
+        let f = self.pick(e, current);
+        f.short &= !e.side;
+        f.long |= e.side;
+        f.long_index = index
+    }
+    fn limit(&mut self, n: i32, current: &mut Frame) {
+        for f in self.frames.iter_mut().chain([&mut *current]) {
+            if f.long_index >= n {
+                f.long = 0
+            }
+        }
+    }
+    fn clear(&mut self, current: &mut Frame) {
+        for f in &mut self.frames {
+            (f.short, f.long) = (0, 0)
+        }
+        (current.short, current.long) = (0, 0)
+    }
+    fn current_long(&mut self, index: i32, current: &mut Frame, side: u8) {
+        self.free(index, Some(current.id), current);
+        if current.long != 0 && current.long_index != index {
+            current.long = 0
+        }
+        current.long |= side;
+        current.long_index = index
     }
     fn pick<'a>(&'a mut self, e: Entry, current: &'a mut Frame) -> &'a mut Frame {
         match e.frame {

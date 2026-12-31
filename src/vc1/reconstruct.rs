@@ -61,7 +61,7 @@ impl Work<'_> {
     }
     pub(super) fn quantizer(&self, b: &mut Bits, k: usize) -> Option<usize> {
         let (x, y) = (k % self.mw, k / self.mw);
-        self.quant.block(b, self.p.q, x, y, self.mw, self.mh)
+        self.quant.block(b, self.p.q, (x, y), (self.mw, self.mh))
     }
     pub(super) fn half(&self, q: usize) -> i32 {
         let explicit = matches!(self.quant, QuantMap::Explicit);
@@ -91,7 +91,7 @@ impl Work<'_> {
         }
         let mut out = [[128; 256]; 3];
         let dir = usize::from(self.refs[0].is_none());
-        let _ = self.compensate(k, dir, false, &mut out, false);
+        let _ = self.compensate(k, dir, false, (&mut out, false));
         self.put(k, &out);
         // Nothing is left to smooth.
         for j in 0..6 {
@@ -130,7 +130,7 @@ impl Work<'_> {
         let q = self.quantizer(b, k)?;
         let mask = self.luma_mask(k, mask);
         for j in 0..6 {
-            self.intra_block(b, k, j, q, mask & (32 >> j) != 0, ac)?
+            self.intra_block(b, k, j, Intra { q, mask, ac })?
         }
         Some(())
     }

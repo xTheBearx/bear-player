@@ -124,7 +124,7 @@ impl<'a> Driver<'a> {
     ) -> Result<bool, String> {
         let mut outputs_changed = false;
         for e in events.into_iter().map(zoom::event) {
-            match self.timing.handle(p, c, e, &self.ctx, typing)? {
+            match self.timing.handle(p, c, e, (&self.ctx, typing))? {
                 Outcome::Handled => (),
                 Outcome::Exit => return Ok(false),
                 Outcome::OutputsChanged => outputs_changed = true,

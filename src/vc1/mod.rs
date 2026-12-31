@@ -17,8 +17,10 @@ use planes::tile;
 use reconstruct::inverse;
 type Light = [Option<(i32, i32)>; 2];
 mod field;
+mod field_vectors;
 mod filter;
 mod inter;
+mod interlaced;
 mod prediction;
 mod residual;
 mod tables;
@@ -118,20 +120,16 @@ impl QuantMap {
         self,
         b: &mut Bits,
         q: usize,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
+
+        (x, y): (usize, usize),
+        (w, h): (usize, usize),
     ) -> Option<usize> {
         match self {
             Self::Fixed => Some(q),
             Self::Binary(alt) => Some(if b.flag()? { alt } else { q }),
             Self::Explicit => Self::delta(b, q),
-            Self::Implicit(alt) => Some(if x == 0 || x + 1 == w || y == 0 || y + 1 == h {
-                alt
-            } else {
-                q
-            }),
+
+            Self::Implicit(alt) => Some(if Self::boundary(x, y, w, h) { alt } else { q }),
             Self::Boundary(mask, alt) => {
                 let edges = (x == 0) as usize
                     | ((y == 0) as usize) << 1
@@ -140,6 +138,10 @@ impl QuantMap {
                 Some(if edges & mask != 0 { alt } else { q })
             }
         }
+    }
+
+    fn boundary(x: usize, y: usize, w: usize, h: usize) -> bool {
+        x == 0 || x + 1 == w || y == 0 || y + 1 == h
     }
 }
 
@@ -389,6 +391,14 @@ impl Decoder {
         self.present(m)
     }
 }
+/// Quantizer, coefficient mask and AC prediction shared by intra blocks.
+#[derive(Clone, Copy)]
+struct Intra {
+    q: usize,
+    mask: usize,
+    ac: bool,
+}
+
 /// What later intra blocks take from this one, before dequantization.
 #[derive(Clone, Copy, Default)]
 struct Cell {

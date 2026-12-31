@@ -122,7 +122,7 @@ impl Decoder {
         let mut lists = self.store.lists(&h, sps, near, order);
         let mut hurt = false;
         for (k, list) in lists.iter_mut().enumerate() {
-            hurt |= !self.store.modify(&h, sps, near, list, k) && h.active[k] > 0
+            hurt |= !self.store.modify(&h, sps, near, (list, k)) && h.active[k] > 0
         }
         let refs: [Vec<Ref>; 2] = lists.each_ref().map(|list| {
             list.iter()
