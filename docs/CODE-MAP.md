@@ -10,6 +10,9 @@
 | Change drawing, hit targets or overlays | `src/desktop/view/present.rs` in `present` and `layout` |
 | Keep the last picture visible while seeking | `src/desktop/view/stage.rs` in `stage` and `video`, tested in `src/desktop/view/seek.rs` |
 | Adjust still-image timing | `src/desktop/slideshow.rs`, `src/engine/slides.rs` and `src/desktop/view/still.rs`, tested in `src/desktop/exercise/slides.rs` |
+| Add a photo format or adjust image timing | `src/photos.rs`, `src/photos/series.rs`, `src/photos/xl.rs`, `src/photos/raster.rs` and `tests/photos.rs` |
+| Change photo zoom, pan or transparency | `src/desktop/picture/photo.rs`, `src/desktop/picture/pixels.rs`, `src/desktop/events.rs` and `src/desktop/exercise/slides.rs` |
+| Preserve image precision through playback and export | `src/engine/isolated/photo.rs`, `src/engine/pictures.rs`, `src/desktop/capture.rs` and `src/png.rs` |
 | Debug transport, seeking or cancellation | `src/engine.rs` in `open` and `src/engine/producer.rs` in `produce_segment` |
 | Change decoder worker messages | `src/engine/isolated.rs` in `send_part` and `read_news`, then the worker tests beside them |
 | Add a media type or find a decoder | `src/lib.rs` in `Media::open`, the format reader in `src/demux/` and the codec module below |
@@ -191,6 +194,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/mod.rs`](../src/desktop/mod.rs) | Own desktop state, queue operations and file selection for the player. |
 | [`src/desktop/modal.rs`](../src/desktop/modal.rs) | Windows runs a nested message loop while a window is being moved or sized. |
 | [`src/desktop/mpris_tests.rs`](../src/desktop/mpris_tests.rs) | Exercise MPRIS and tray callbacks without a desktop bus. |
+| [`src/desktop/picture/photo.rs`](../src/desktop/picture/photo.rs) | Magnify image files in the viewport and blend their alpha for display. |
+| [`src/desktop/picture/pixels.rs`](../src/desktop/picture/pixels.rs) | Prepare RGB display frames with rotation, tone and transparency. |
 | [`src/desktop/picture.rs`](../src/desktop/picture.rs) | Apply picture geometry, tone controls and display conversions. |
 | [`src/desktop/playlist.rs`](../src/desktop/playlist.rs) | Keep playlist addresses outside the playback queue until the user chooses. |
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
@@ -232,11 +237,13 @@ changing an opening description. Edit the source for changes below.
 | [`src/dts/tables.rs`](../src/dts/tables.rs) | Numeric tables of ETSI TS 102 114. |
 | [`src/dvd.rs`](../src/dvd.rs) | Linear DVD-Video titles. |
 | [`src/engine/isolated/part_tests.rs`](../src/engine/isolated/part_tests.rs) | Check partial worker playback while the index grows. |
+| [`src/engine/isolated/photo.rs`](../src/engine/isolated/photo.rs) | Carry opacity and original high-depth samples with each RGB picture. |
 | [`src/engine/isolated/process_tests.rs`](../src/engine/isolated/process_tests.rs) | Compare isolated playback with the local decoder on Linux. |
 | [`src/engine/isolated/speed_tests.rs`](../src/engine/isolated/speed_tests.rs) | Measure frame throughput in process and across the worker boundary. |
 | [`src/engine/isolated/tests.rs`](../src/engine/isolated/tests.rs) | Verify decoder message limits, validation and round trips. |
 | [`src/engine/isolated.rs`](../src/engine/isolated.rs) | Local file playback. |
 | [`src/engine/metadata.rs`](../src/engine/metadata.rs) | Load covers, slides and sidecar metadata for playback and previews. |
+| [`src/engine/pictures.rs`](../src/engine/pictures.rs) | Budget decoded pictures and advance their colour data together. |
 | [`src/engine/producer.rs`](../src/engine/producer.rs) | Produce pictures and PCM for local playback and worker requests. |
 | [`src/engine/slides.rs`](../src/engine/slides.rs) | Keep still-image timing independent of the decoder and video speed. |
 | [`src/engine/tests.rs`](../src/engine/tests.rs) | Exercise seeking, stalled playback and live streams. |
@@ -269,6 +276,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hls.rs`](../src/hls.rs) | RFC 8216. |
 | [`src/huffyuv.rs`](../src/huffyuv.rs) | HuffYUV and FFVHUFF. |
 | [`src/idct.rs`](../src/idct.rs) | Integer inverse 8 x 8 DCT shared by MPEG video and JPEG: 14-bit cosines, rows first with three extra bits, then columns. |
+| [`src/images/gif.rs`](../src/images/gif.rs) | Composite GIF rectangles and dispose colour and opacity together. |
 | [`src/images.rs`](../src/images.rs) | Decode bitmap and compressed images into player frames. |
 | [`src/index.rs`](../src/index.rs) | A cache miss always falls back to probing. |
 | [`src/inflate.rs`](../src/inflate.rs) | RFC 1951. |
@@ -312,10 +320,15 @@ changing an opening description. Edit the source for changes below.
 | [`src/output.rs`](../src/output.rs) | Where the sound goes: a device, or nowhere at the same pace. |
 | [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
 | [`src/pcm.rs`](../src/pcm.rs) | Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun audio. |
+| [`src/photos/jpeg.rs`](../src/photos/jpeg.rs) | Keep 12-bit JPEG samples through the same colour conversion as display. |
+| [`src/photos/raster.rs`](../src/photos/raster.rs) | Select a Windows icon or read a Targa raster, including RLE images. |
+| [`src/photos/series.rs`](../src/photos/series.rs) | Decode WebP, HEIF, AVIF, PNG/APNG and TIFF, including timed canvases. |
+| [`src/photos/xl.rs`](../src/photos/xl.rs) | Render JPEG XL keyframes with their native orientation and tick rate. |
+| [`src/photos.rs`](../src/photos.rs) | Recognize standalone pictures before probing audio and video streams. |
 | [`src/picture_digest.rs`](../src/picture_digest.rs) | Checksums of reconstructed planes for HEVC and VVC conformance. |
 | [`src/pieces.rs`](../src/pieces.rs) | Present scattered track segments as one seekable stream. |
 | [`src/planar.rs`](../src/planar.rs) | Decoded pictures held as planes of 16 bit samples, and their delivery. |
-| [`src/png.rs`](../src/png.rs) | RGB8 noninterlaced PNG with a zlib stream of stored DEFLATE blocks. |
+| [`src/png.rs`](../src/png.rs) | Verify PNG chunks and save RGB, transparent and high-precision frames. |
 | [`src/pool.rs`](../src/pool.rs) | Threads that decode pictures side by side. |
 | [`src/qmf/noise.rs`](../src/qmf/noise.rs) | ISO/IEC 14496-3 SBR complex noise sequence. |
 | [`src/qmf.rs`](../src/qmf.rs) | Synthesis window and offset tables for quadrature mirror filtering. |
@@ -501,6 +514,9 @@ changing an opening description. Edit the source for changes below.
 | [`tests/partial.py`](../tests/partial.py) | Play files with missing parts and compare them with the whole ones. |
 | [`tests/partial.rs`](../tests/partial.rs) | Files of which parts have not arrived yet: zeros in place of the data, or an end that is too early. |
 | [`tests/pcm_reference.py`](../tests/pcm_reference.py) | Compare seeded PCM vectors with exact, independently scaled sample pairs. |
+| [`tests/photos/generate.py`](../tests/photos/generate.py) | Rebuild the synthetic photo fixtures with Pillow, pillow-heif and FFmpeg. |
+| [`tests/photos/mod.rs`](../tests/photos/mod.rs) | Read synthetic images shared by the decoder and isolated worker tests. |
+| [`tests/photos.rs`](../tests/photos.rs) | Exercise photo dispatch and sample values with independent encoders. |
 | [`tests/playback.rs`](../tests/playback.rs) | Exercise media decoding, captions and playback state transitions. |
 | [`tests/quick.py`](../tests/quick.py) | Films that start before all of the file is known must show the same pictures and play the same sound as after a complete reading, from any place and whenever the rest becomes known. |
 | [`tests/repair.py`](../tests/repair.py) | Repair damaged movies and compare them with the originals. |

@@ -201,8 +201,8 @@ fn video(
     let (data, width, height, ratio) =
         p.ui.picture
             .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
-    let a = w.min((h as f64 * ratio).round() as i32).max(1);
-    let b = h.min((w as f64 / ratio).round() as i32).max(1);
+    let area = p.ui.picture.area((w, h), ratio);
+    let (a, b) = area.size();
     let place = p.ui.picture.place(m.w, m.h);
     // Software renderers otherwise convert the entire source texture
     // before shrinking it to the viewport. Sample only visible pixels.
@@ -213,7 +213,6 @@ fn video(
     } else {
         (width, height)
     };
-    let area = Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32);
     let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
     let program = m.planes.filter(|p| p.basic().is_none());
 

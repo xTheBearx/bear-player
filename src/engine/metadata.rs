@@ -2,13 +2,14 @@
 
 use super::*;
 
-/// Everything else that a player needs of an open file.
+/// Recognize stills from the decoded image, even without an extension.
 pub(super) fn slide_time(m: &mut Media, path: &std::path::Path, seconds: f64) -> bool {
-    let still = matches!(
+    let legacy = matches!(
         extension(path).as_str(),
         "bmp" | "gif" | "png" | "jpg" | "jpeg"
-    ) && m.frames.len() == 1
-        && !m.is_streaming();
+    );
+    let image = m.photo.is_some() || legacy;
+    let still = image && m.frames.len() == 1 && !m.is_streaming();
     if still {
         m.timeline = Default::default();
         m.fps = 1. / seconds;

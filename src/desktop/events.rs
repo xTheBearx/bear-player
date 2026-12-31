@@ -295,31 +295,40 @@ fn shortcut(
     let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
     // Together they are AltGr, which types letters.
     let only = ctrl && !keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-    let action = if let Some(binding) = p.ui.bindings.lookup(k, ctrl) {
-        binding
-    } else {
-        match k {
-            K::Escape if p.ui.pip.is_some() => Action::Key(K::Y),
-            K::Escape if p.ui.menu.is_some() => Action::Hide,
-            K::Escape if c.window().fullscreen_state() != FullscreenType::Off => Action::Key(K::F),
-            K::Escape => {
-                p.remember();
-                return Ok(Input::Exit);
-            }
-            K::Q if only => {
-                p.remember();
-                return Ok(Input::Exit);
-            }
-            K::V if only => {
-                if let Some(text) = paste(ctx)?.filter(|v| v.contains("://")) {
-                    p.ui.url = text
-                }
-                Action::Menu(Menu::Network)
-            }
-            _ => p.shortcut(k, keymod),
+    if let Some(binding) = p.ui.bindings.lookup(k, ctrl) {
+        return Ok(Input::Action(binding));
+    }
+    if only && p.zoom_key(k) {
+        return Ok(Input::Consumed);
+    }
+    match k {
+        K::Escape => Ok(escape(p, c)),
+        K::Q if only => {
+            p.remember();
+            Ok(Input::Exit)
         }
+        K::V if only => {
+            if let Some(text) = paste(ctx)?.filter(|v| v.contains("://")) {
+                p.ui.url = text
+            }
+            Ok(Input::Action(Action::Menu(Menu::Network)))
+        }
+        _ => Ok(Input::Action(p.shortcut(k, keymod))),
+    }
+}
+
+fn escape(p: &mut Player, c: &WindowCanvas) -> Input {
+    let action = if p.ui.pip.is_some() {
+        Action::Key(K::Y)
+    } else if p.ui.menu.is_some() {
+        Action::Hide
+    } else if c.window().fullscreen_state() != FullscreenType::Off {
+        Action::Key(K::F)
+    } else {
+        p.remember();
+        return Input::Exit;
     };
-    Ok(Input::Action(action))
+    Input::Action(action)
 }
 
 fn address_key(p: &mut Player, k: K, ctrl: bool, ctx: &sdl2::Sdl) -> Result<Input, String> {
@@ -369,13 +378,15 @@ fn library_key(p: &mut Player, k: K, menu: Menu) -> Input {
 }
 
 fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
-    let action = match e {
-        Event::MouseWheel { y, .. } => return wheel(p, y),
+    match e {
+        Event::MouseWheel { y, .. } => {
+            let held = c.window().subsystem().sdl().keyboard().mod_state();
+            return p.wheel(y, held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD));
+        }
         Event::MouseMotion {
             x, y, mousestate, ..
         } => {
             motion(p, c, x, y, mousestate.left());
-            return None;
         }
         Event::MouseButtonDown {
             x,
@@ -383,92 +394,59 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
             clicks,
             mouse_btn: sdl2::mouse::MouseButton::Left,
             ..
-        } => match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
-            Some(Action::Line) => {
-                p.grab_line((x, y), clicks % 2 == 0);
-                return None;
-            }
-            Some(Action::Slide(dial)) => {
-                p.grab(dial, (x, y), clicks % 2 == 0);
-                return None;
-            }
-            Some(Action::Track(i)) => {
-                p.ui.drag = Some(i);
-                p.ui.hover = Some(i);
-                return None;
-            }
-            Some(Action::Volume) => {
-                let area = p.ui.buttons.iter().find(|b| matches!(b.1, Action::Volume));
-                p.ui.dial = area.map(|(r, _)| (r.x() + 4, r.width() as i32 - 8));
-                p.slide(x);
-                return None;
-            }
-            Some(a @ (Action::Seek | Action::Interval)) => {
-                p.grab_track(a, x, clicks);
-                return None;
-            }
-            Some(a) => a,
-            None => Action::Hide,
-        },
+        } => return press(p, x, y, clicks),
         Event::Window {
             win_event: sdl2::event::WindowEvent::FocusLost,
             ..
-        } => {
-            p.let_go();
-            return None;
-        }
-        Event::MouseButtonUp { x, y, .. } => {
-            let drag = p.ui.drag;
-            p.let_go();
-            if let Some(i) = drag
-                && let Some(Action::Track(j)) = p.hit(x, y)
-            {
-                if i != j {
-                    p.reorder(i, j);
-                    return None;
-                }
-                Action::Track(i)
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-
-    Some(action)
+        } => p.let_go(),
+        Event::MouseButtonUp { x, y, .. } => return release(p, x, y),
+        _ => (),
+    }
+    None
 }
 
-fn wheel(p: &mut Player, y: i32) -> Option<Action> {
-    let (x, top) = p.ui.mouse;
-    let volume = Action::Key(if y > 0 { K::Up } else { K::Down });
-    let action = match y {
-        0 => return None,
-        _ if p.interval_wheel(y) => return None,
-        _ if matches!(p.hit(x, top), Some(Action::Volume)) => volume,
-        _ if p.ui.menu.is_none() && p.ui.bindings.wheel(y).is_some() => {
-            p.ui.bindings.wheel(y).unwrap()
+fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
+    let double = clicks.is_multiple_of(2);
+    match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
+        Some(Action::Line) => p.grab_line((x, y), double),
+        Some(Action::Slide(dial)) => p.grab(dial, (x, y), double),
+        Some(Action::Track(i)) => {
+            p.ui.drag = Some(i);
+            p.ui.hover = Some(i);
         }
-        _ if p.on_film(x, top) => volume,
-        _ if p.ui.menu.is_some() && p.roll(y) => return None,
-        _ => {
-            if p.ui.menu.is_some() {
-                // The view limits this to the length of the menu.
-                p.ui.page = p.ui.page.saturating_add_signed(-(y as isize))
-            } else if p.ui.over.unwrap_or(p.ui.facts && !p.ui.full) {
-                // The view limits this to the length of the text.
-                p.ui.scroll = p.ui.scroll.saturating_add_signed(-3 * y as isize)
-            } else {
-                // The view limits this to the length of the list.
-                p.ui.offset = p.ui.offset.saturating_add_signed(-(y as isize))
-            }
-            return None;
+        Some(Action::Volume) => {
+            let mut buttons = p.ui.buttons.iter();
+            let area = buttons.find(|b| matches!(b.1, Action::Volume));
+            p.ui.dial = area.map(|(r, _)| (r.x() + 4, r.width() as i32 - 8));
+            p.slide(x);
         }
+        Some(a @ (Action::Seek | Action::Interval)) => {
+            p.grab_track(a, x, clicks);
+        }
+        Some(a) => return Some(a),
+        None => return Some(Action::Hide),
+    }
+    None
+}
+
+fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
+    let drag = p.ui.drag;
+    p.let_go();
+    let (Some(i), Some(Action::Track(j))) = (drag, p.hit(x, y)) else {
+        return None;
     };
-    Some(action)
+    if i == j {
+        return Some(Action::Track(i));
+    }
+    p.reorder(i, j);
+    None
 }
 
 fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
     p.ui.mouse = (x, y);
+    if left && p.pan_image(x, y) {
+        return;
+    }
     if left {
         p.slide(x)
     } else {

@@ -16,6 +16,15 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
+heifer = { version = "1.12.1", default-features = false, features = [
+    "webp", "heic", "avif", "png", "tiff",
+] }
+heifer-isobmff = "1.11.0"
+png-codec = { package = "png", version = "0.18" }
+jxl-oxide = { version = "0.12.6", default-features = false }
+image = { version = "0.25.10", default-features = false, features = [
+    "ico", "tga",
+] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

@@ -132,14 +132,15 @@ impl Player {
             step,
             limit: high,
         };
+        let pic = &self.ui.picture;
         let db = |v: i8| level(v as i32, -12, 12, 0, 1);
         match dial {
             Dial::Interval => {
                 let end = engine::SLIDE_SECONDS.len() as i32 - 1;
                 level(self.loader.interval as i32, 0, end, 0, 1)
             }
-            Dial::Tone(i) => level(self.ui.picture.tone(i), -10, 10, 0, 1),
-            Dial::Zoom => level(self.ui.picture.zoom(), 100, 200, 100, 25),
+            Dial::Tone(i) => level(pic.tone(i), -10, 10, 0, 1),
+            Dial::Zoom => level(pic.zoom(), 100, pic.zoom_limit(), 100, 25),
             Dial::Bass => db(self.sound.bass),
             Dial::Treble => db(self.sound.treble),
             Dial::Band(i) => db(self.sound.band(i)),
@@ -218,12 +219,8 @@ impl Player {
     fn plot(&self) -> Option<Rect> {
         let mut all = self.ui.buttons.iter();
         let (r, _) = all.find(|(_, a)| matches!(a, Action::Line))?;
-        Some(Rect::new(
-            r.x() + 8,
-            r.y() + 8,
-            r.width() - 16,
-            r.height() - 16,
-        ))
+        let (w, h) = r.size();
+        Some(Rect::new(r.x() + 8, r.y() + 8, w - 16, h - 16))
     }
     /// Take hold of a slider. A second press puts it back.
     pub(super) fn grab(&mut self, dial: Dial, (x, y): (i32, i32), again: bool) {
@@ -299,9 +296,9 @@ impl Player {
         self.ui.held = Some(Held::Line { plot, last: (x, y) })
     }
     pub(super) fn release(&mut self) {
-        if let Some(Held::Slider {
-            dial: Dial::Delay, ..
-        }) = self.ui.held.take()
+        self.ui.picture.release_photo();
+        if let Some(Held::Slider { dial, .. }) = self.ui.held.take()
+            && dial == Dial::Delay
         {
             self.shift_sound()
         }

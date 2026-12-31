@@ -145,3 +145,61 @@ fn worker_deadline_and_cancellation() {
         );
     }
 }
+
+#[path = "../../../tests/photos/mod.rs"]
+mod photos;
+
+fn check_frame(m: &mut Playback, source: &Media, index: usize) {
+    let t = source.timeline.start(index, source.fps);
+    m.seek(t);
+    assert!(m.photo.is_none());
+    let start = Instant::now();
+    while !m.poll(t).unwrap() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(m.shown, Some(index));
+    assert_eq!(m.frames[0], source.frames[index]);
+    assert_eq!(m.photo.as_ref(), source.photo_at(index));
+}
+
+const PHOTO_FIXTURES: [&str; 13] = [
+    "still.webp",
+    "bars.webp",
+    "motion.webp",
+    "bars.heic",
+    "bars.avif",
+    "motion.apng",
+    "blend.apng",
+    "deep.tiff",
+    "deep.jxl",
+    "sizes.ico",
+    "still.tga",
+    "deep.png",
+    "right.jpg",
+];
+
+#[test]
+#[ignore = "requires BEAR_TEST_WORKER pointing at the desktop executable"]
+fn images_keep_precision_alpha_and_animation_in_the_worker() {
+    assert!(enabled());
+    let dir = tempfile::tempdir().unwrap();
+    for name in PHOTO_FIXTURES {
+        let path = dir.path().join(name);
+        fs::write(&path, photos::fixture(name)).unwrap();
+        let reference = Media::open(&path).unwrap();
+        let playback = for_preview(&path);
+        let mut worker = playback.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let count = reference.frames.len();
+        assert_eq!(worker.still, count == 1, "{name}");
+        let end = if worker.still {
+            5.
+        } else {
+            reference.duration()
+        };
+        assert!((worker.duration() - end).abs() < 1e-9, "{name}");
+        for index in (0..count).rev() {
+            check_frame(&mut worker, &reference, index);
+        }
+    }
+}

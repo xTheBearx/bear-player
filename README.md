@@ -73,7 +73,8 @@ Press **F1** or choose **Help → How to use Bear Player** for a quick guide. **
 |---|---|
 | Video | MP4, MKV, WebM, MOV, AVI, WMV, MPEG and unencrypted DVD folders |
 | Music | MP3, AAC, M4A, FLAC, WAV, Ogg Vorbis and Opus |
-| Images and slideshows | JPEG, PNG, BMP and animated GIF |
+| Photos and slideshows | JPEG, PNG, BMP, GIF, WebP, HEIC / HEIF, AVIF, APNG, TIFF, JPEG XL (JXL), ICO and TGA |
+| Animated images | GIF, WebP, APNG, JPEG XL and supported HEIF and AVIF sequences |
 | Playlists | M3U, M3U8 and PLS |
 
 Files with the same extension can use different audio and video formats. If a file won't play, press **Ctrl+I** to see its details and compare them with the [full format list](DECODERS.md#playback). You can copy the details even if playback fails.
@@ -89,6 +90,9 @@ Files with the same extension can use different audio and video formats. If a fi
 | Adjust volume, up to 150% | **↑** or **↓**, or scroll over the picture |
 | Mute or unmute | **M** |
 | Previous / next item | **P** / **N** |
+| Zoom in or out on an image | **Ctrl** + mouse wheel, **Ctrl++** or **Ctrl+−** |
+| Fit and center an image | **Ctrl+0** |
+| Pan a zoomed image | Drag with the left mouse button |
 | Slower / faster | **−** / **+** |
 | Step back / forward one frame | Comma / period |
 | Mark the start and end of a loop | `[` then `]` |
@@ -105,7 +109,7 @@ Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a fu
 
 Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** restores the original settings. Press **J** to choose a chapter or **Page Up** and **Page Down** to move between chapters.
 
-**F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews from a single local video. Both go beside the video, so the folder must be writable.
+**F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews from a single local video. Both go beside the original file, so the folder must be writable.
 
 ### Audio
 
@@ -131,13 +135,21 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
 - **Bookmark a moment.** Press **Ctrl+B** to name a position. **Ctrl+L** opens the menu with bookmarks, saved playlists and sorting options.
 - **Shuffle or repeat.** Press **X** to shuffle. Press **R** to cycle through repeating one item, repeating the queue and turning repeat off.
 
+### Viewing photos
+
+Drop a photo or a folder onto the window. Choose **Images** in the queue filter to find pictures in a mixed playlist. Bear Player uses the orientation stored by the camera. For a multipage TIFF it shows the first page. For an ICO file it picks one high-quality icon.
+
+- **Look closer.** Hold **Ctrl** and scroll over a detail, or use **Video → Zoom**. You can zoom up to eight times the fitted size. Drag to move around the image. **Ctrl+0** or **Video → Fit image** brings the whole picture back into view. The next picture starts fitted and centered.
+- **Inspect transparency.** Choose **Video → Background** to cycle through checkerboard, black and white. The choice carries over to other images in the session.
+- **Save a frame.** Press **F8** to save the current image as a PNG. It keeps the file's orientation and transparency. Zoom, background and picture adjustments only affect the view. The display uses 8 bits per channel. Higher-precision images save as 16-bit PNGs.
+
 ### Slideshows
 
 Still images open in **Manual** mode by default. The picture stays on screen until you click **Previous** or **Next**, press **P** or **N**, or choose another file.
 
 For a slideshow, drag **Auto-advance** to 1, 2, 3, 5, 10, 15 or 30 seconds. This slider replaces the timeline only for still images. Click **Play** or press **Space** in Manual mode to start at five seconds per picture. Press **Space** again to pause or resume.
 
-Press **I** to cycle through the settings. Double-click the slider or move it all the way left to return to **Manual**. Videos and animated GIFs keep their usual timeline.
+Press **I** to cycle through the settings. Double-click the slider or move it all the way left to return to **Manual**. Videos and animated images keep their own timing and timeline. To loop an animation, press **R** until repeat is set to one item.
 
 ## Partly downloaded files
 

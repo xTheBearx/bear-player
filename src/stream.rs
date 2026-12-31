@@ -336,6 +336,10 @@ impl Media {
         Some(m)
     }
     pub fn playback(path: &Path) -> Result<Self, String> {
+        // Photo containers also look like MP4, AVI or elementary video.
+        if crate::photos::probe(path) {
+            return Self::open_whole(path);
+        }
         if let Some(mut s) = Stream::probe(path) {
             let mut m = Self::default();
             s.fill(&mut m, 0).ok_or("Invalid stream")?;

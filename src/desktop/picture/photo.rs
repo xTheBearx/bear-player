@@ -1,0 +1,269 @@
+//! Magnify image files in the viewport and blend their alpha for display.
+
+use super::*;
+
+const MAXIMUM: i32 = 800;
+const STEP: i32 = 25;
+
+#[derive(Clone, Copy, Default)]
+enum Background {
+    #[default]
+    Checks,
+    Black,
+    White,
+}
+
+impl Background {
+    fn next(self) -> Self {
+        match self {
+            Self::Checks => Self::Black,
+            Self::Black => Self::White,
+            Self::White => Self::Checks,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Checks => "Checkerboard",
+            Self::Black => "Black",
+            Self::White => "White",
+        }
+    }
+
+    fn shade(self, i: usize, w: usize) -> u8 {
+        match self {
+            Self::Black => 0,
+            Self::White => 255,
+            Self::Checks => [155, 210][((i / w) / 16 + (i % w) / 16) % 2],
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct View {
+    pub(super) active: bool,
+    steps: i32,
+    // Fractions of the magnified image, independent of DPI and window size.
+    offset: [f64; 2],
+    held: Option<(i32, i32)>,
+    background: Background,
+}
+
+impl View {
+    pub(super) fn new(active: bool) -> Self {
+        Self {
+            active,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.steps = 0;
+        self.offset = [0.; 2];
+        self.held = None;
+    }
+
+    pub(super) fn change_background(&mut self) {
+        self.background = self.background.next()
+    }
+
+    pub(super) fn background(self) -> String {
+        format!("Background    {}", self.background.name())
+    }
+
+    pub(super) fn shade(self, i: usize, w: usize) -> u8 {
+        self.background.shade(i, w)
+    }
+
+    pub(super) fn scale(self) -> i32 {
+        100 + self.steps * STEP
+    }
+
+    pub(super) fn zoom(&mut self, value: i32) {
+        self.steps = (value.clamp(100, MAXIMUM) - 100) / STEP;
+        if self.steps == 0 {
+            self.reset();
+        }
+    }
+
+    fn lengths(self, (w, h): (i32, i32), ratio: f64) -> [i32; 2] {
+        let width = w.min((h as f64 * ratio).round() as i32);
+        let height = h.min((w as f64 / ratio).round() as i32);
+        [width, height].map(|n| (n.max(1) * self.scale() + 50) / 100)
+    }
+
+    fn bound(part: f64, span: i32, window: i32) -> f64 {
+        let edge = (span - window).max(0) as f64 / (2. * span as f64);
+        part.clamp(-edge, edge)
+    }
+
+    fn area(self, (w, h): (i32, i32), ratio: f64) -> Rect {
+        let [a, b] = self.lengths((w, h), ratio);
+        let place = |i: usize, span: i32, limit: i32| {
+            let center = Self::bound(self.offset[i], span, limit);
+            let shift = (center * span as f64).round() as i32;
+            if span <= limit {
+                (limit - span) / 2
+            } else {
+                ((limit - span) / 2 + shift).clamp(limit - span, 0)
+            }
+        };
+        Rect::new(place(0, a, w), place(1, b, h), a as u32, b as u32)
+    }
+
+    fn move_by(&mut self, delta: [i32; 2], window: (i32, i32), ratio: f64) {
+        let lengths = self.lengths(window, ratio);
+        for (i, size) in [window.0, window.1].into_iter().enumerate() {
+            let span = lengths[i];
+            let old = Self::bound(self.offset[i], span, size);
+            let new = old + delta[i] as f64 / span as f64;
+            self.offset[i] = Self::bound(new, span, size);
+        }
+    }
+
+    // Keep the image point under the pointer when possible.
+    fn wheel(&mut self, steps: i32, film: Rect, at: (i32, i32), ratio: f64) {
+        let (w, h) = (film.width() as i32, film.height() as i32);
+        let old = self.lengths((w, h), ratio);
+        let count = (MAXIMUM - 100) / STEP;
+        self.zoom(self.scale() + steps.clamp(-count, count) * STEP);
+        let new = self.lengths((w, h), ratio);
+        let cursor = [at.0 - film.center().x, at.1 - film.center().y];
+        for (i, limit) in [w, h].into_iter().enumerate() {
+            let value = Self::bound(self.offset[i], old[i], limit);
+            let change = 1. / new[i] as f64 - 1. / old[i] as f64;
+            let next = value + cursor[i] as f64 * change;
+            self.offset[i] = Self::bound(next, new[i], limit);
+        }
+    }
+}
+
+impl Picture {
+    pub(in crate::desktop) fn zoom_limit(&self) -> i32 {
+        if self.photo.active { MAXIMUM } else { 200 }
+    }
+
+    pub(in crate::desktop) fn area(&self, wh: (i32, i32), ratio: f64) -> Rect {
+        self.photo.area(wh, ratio)
+    }
+
+    pub(in crate::desktop) fn release_photo(&mut self) {
+        self.photo.held = None;
+    }
+
+    pub(in crate::desktop) fn grab_photo(&mut self, x: i32, y: i32) {
+        if self.photo.steps > 0 {
+            self.photo.held = Some((x, y));
+        }
+    }
+
+    fn ratio(&self, m: &Playback) -> f64 {
+        self.image(&[], m.w, m.h).3
+    }
+}
+
+impl Player {
+    pub(in crate::desktop) fn zoom_key(&mut self, key: K) -> bool {
+        if !self.ui.picture.photo.active || self.media.is_none() {
+            return false;
+        }
+        let current = self.ui.picture.photo.scale();
+        let value = match key {
+            K::Plus | K::Equals | K::KpPlus => current + STEP,
+            K::Minus | K::KpMinus => current - STEP,
+            K::Num0 | K::Kp0 => 100,
+            _ => return false,
+        };
+        self.ui.picture.photo.zoom(value);
+        true
+    }
+
+    pub(in crate::desktop) fn zoom_wheel(&mut self, n: i32) -> bool {
+        let (Some(m), Some(film)) = (&self.media, self.ui.film) else {
+            return false;
+        };
+        let (x, y) = self.ui.mouse;
+        if !self.ui.picture.photo.active || !self.on_film(x, y) {
+            return false;
+        }
+        let ratio = self.ui.picture.ratio(m);
+        self.ui.picture.photo.wheel(n, film, (x, y), ratio);
+        true
+    }
+
+    pub(in crate::desktop) fn pan_image(&mut self, x: i32, y: i32) -> bool {
+        let (Some(m), Some(film)) = (&self.media, self.ui.film) else {
+            return false;
+        };
+        let picture = &mut self.ui.picture;
+        let Some((left, top)) = picture.photo.held else {
+            return false;
+        };
+        let ratio = picture.ratio(m);
+        let size = (film.width() as i32, film.height() as i32);
+        let delta = [x - left, y - top];
+        picture.photo.move_by(delta, size, ratio);
+        picture.photo.held = Some((x, y));
+        if delta != [0, 0] {
+            self.ui.pressed = false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnify_about_cursor_and_clamp_drag_to_edges() {
+        let mut view = View::new(true);
+        let size = (400, 200);
+        let film = Rect::new(20, 35, 400, 200);
+        view.wheel(4, film, (120, 185), 2.);
+        assert_eq!(view.area(size, 2.), Rect::new(-100, -150, 800, 400));
+        view.move_by([-900, 999], size, 2.);
+        assert_eq!(view.area(size, 2.), Rect::new(-400, 0, 800, 400));
+        view.move_by([1, -1], size, 2.);
+        assert_eq!(view.area(size, 2.), Rect::new(-399, -1, 800, 400));
+        // Resizing still leaves no blank space around a magnified picture.
+        let resized = view.area((200, 100), 2.);
+        assert!(resized.x() <= 0 && resized.right() >= 200);
+        assert!(resized.y() <= 0 && resized.bottom() >= 100);
+        view.wheel(-99, film, (20, 35), 2.);
+        assert_eq!(view.area(size, 2.), Rect::new(0, 0, 400, 200));
+    }
+
+    #[test]
+    fn letterbox_axis_stays_centered_until_it_fills_the_window() {
+        let mut view = View::new(true);
+        let size = (200, 120);
+        view.zoom(200);
+        view.move_by([100, 100], size, 0.5);
+        assert_eq!(view.area(size, 0.5), Rect::new(40, 0, 120, 240));
+        view.zoom(9999);
+        assert_eq!(view.scale(), 800);
+        view.move_by([800, 800], size, 0.5);
+        assert_eq!(view.area(size, 0.5), Rect::new(0, 0, 480, 960));
+    }
+
+    #[test]
+    fn next_picture_fits_and_preserves_video_settings() {
+        use Adjustment::*;
+        let mut p = Picture::default();
+        p.adjust(Zoom(175));
+        p.photo.active = true;
+        p.adjust(Background);
+        p.adjust(Zoom(675));
+        p.grab_photo(50, 30);
+        assert_eq!(p.zoom(), 675);
+        p.turn(0, 1.);
+        assert!(!p.photo.active);
+        p.photo.active = true;
+        assert_eq!(p.zoom(), 100);
+        assert!(p.photo.held.is_none());
+        assert!(p.photo.background().contains("Black"));
+        p.photo.active = false;
+        assert_eq!((p.zoom(), p.zoom_limit()), (175, 200));
+    }
+}

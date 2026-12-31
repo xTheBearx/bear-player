@@ -930,7 +930,15 @@ own full decode.
 | MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
 | FLV | H.264, H.265, H.266, AV1, VP9, VP6 or Sorenson Spark with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
 | JPG / JPEG | Baseline, extended and progressive, 8 and 12 bits, every subsampling, restart markers, gray, YCbCr, RGB and CMYK |
-| PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
+| PNG | Grayscale, RGB, indexed and alpha images, including packed and 16-bit samples and Adam7 |
+| WebP | Lossy VP8, lossless VP8L, alpha and animation with frame delays |
+| HEIC / HEIF | HEVC pictures including tiled grids, clean aperture, rotation, reflection and supported image sequences |
+| AVIF | AV1 pictures and supported sequences, including 10-bit stills |
+| APNG | Animated PNG under either extension, including alpha blend, disposal, variable delays and 16-bit canvases |
+| TIFF | First page, including LZW and deep samples. Color profiles and extra pages are not displayed separately |
+| JPEG XL | Raw codestream or JXL container, gray or RGB with optional alpha, animation ticks, orientation and up to 16-bit output. No CMYK |
+| ICO | One icon, preferring higher bit depth then larger area. PNG and Windows bitmap entries |
+| TGA | Targa raster or run-length encoding, including bottom-up and transparent images |
 | BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
 | GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
 | Y4M | Planar 420, 422, 440, 444, 411 or mono with 8 to 16 bits |
@@ -938,7 +946,26 @@ own full decode.
 | SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
-Audio is decoded to mono or stereo. Pictures are displayed at 8 bits per channel, with HDR mapped to standard range. The player supports MP4 tx3g and Matroska UTF-8, ASS and SSA text captions. See [DVD folders](README.md#dvd-folders) for disc navigation. Video decoding on the graphics card is optional. Bear Player does not transcode files.
+Audio is decoded to mono or stereo. Video is displayed at 8 bits per channel, with HDR mapped to standard range. The player supports MP4 tx3g and Matroska UTF-8, ASS and SSA text captions. See [DVD folders](README.md#dvd-folders) for disc navigation. Video decoding on the graphics card is optional. Bear Player does not transcode files.
+
+### Standalone images
+
+Image signatures take precedence over movie and sound probes. WebP shares
+RIFF with WAVE and AVI, and HEIF shares the ISO container with MP4.
+Early TGA files can lack a signature, so the reader also uses the file
+extension and raster layout. The isolated worker accepts images up to
+8192 pixels on either side. Decoded sequences must fit the 512 MiB frame
+budget, including alpha and high-depth samples, with at most 100,000 frames.
+
+Single-frame pictures use the slideshow clock. Animations play through once
+per queue item with their own presentation times. A zero delay uses 100 ms.
+A container rotation or reflection takes precedence over duplicate EXIF
+orientation. JPEG XL uses its codestream orientation. Normalized RGBA16
+preserves decoded integer samples deeper than 8 bits through the worker
+and PNG export. The display composites transparency before rounding to RGB8.
+PNG export takes the oriented image before display effects. It does not
+copy EXIF, color profiles, HDR gain maps or animation into the saved frame.
+This is a standard-range viewer, with no HDR display or ICC matching for photos.
 
 ### Caption styles and bitmap subtitles
 

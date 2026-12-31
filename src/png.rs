@@ -1,4 +1,4 @@
-// RGB8 noninterlaced PNG with a zlib stream of stored DEFLATE blocks.
+//! Verify PNG chunks and save RGB, transparent and high-precision frames.
 use std::io::{self, Write};
 fn crc(data: impl Iterator<Item = u8>) -> u32 {
     let mut c = !0u32;
@@ -10,6 +10,25 @@ fn crc(data: impl Iterator<Item = u8>) -> u32 {
     }
     !c
 }
+/// The decoder may finish as soon as the last pixels are available.
+/// Verify every chunk up to and including IEND before accepting the image.
+pub(crate) fn verify(data: &[u8]) -> Option<()> {
+    let mut bytes = data.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    loop {
+        crate::index::active()?;
+        let len = crate::be(bytes, 0)?;
+        let payload = bytes.get(4..8 + len)?;
+        let expected = crate::be(bytes, 8 + len)? as u32;
+        if crc(payload.iter().copied()) != expected {
+            return None;
+        }
+        if payload.starts_with(b"IEND") {
+            return (len == 0).then_some(());
+        }
+        bytes = bytes.get(12 + len..)?;
+    }
+}
+
 pub(super) fn adler(data: &[u8]) -> u32 {
     let (mut a, mut b) = (1u32, 0u32);
     for chunk in data.chunks(5552) {
@@ -72,171 +91,6 @@ fn checksums() {
     assert_eq!(&out[out.len() - 4..], &[174, 66, 96, 130]);
 }
 
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let p = a as i32 + b as i32 - c as i32;
-    [a, b, c]
-        .into_iter()
-        .min_by_key(|&x| (p - x as i32).abs())
-        .unwrap()
-}
-pub(crate) fn decode(m: &mut crate::Media, b: &[u8]) -> Option<()> {
-    if !b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return None;
-    }
-    let mut s = &b[8..];
-    let mut idat = vec![];
-    let mut palette = &[][..];
-    let mut alpha = &[][..];
-    let mut header = None;
-    loop {
-        let n = crate::be(s, 0)?;
-        let tag = s.get(4..8)?;
-        let data = s.get(8..8 + n)?;
-        if crc(s[4..8 + n].iter().copied()) != crate::be(s, 8 + n)? as u32 {
-            return None;
-        }
-        s = &s[12 + n..];
-        match tag {
-            b"IHDR" if header.is_none() && n == 13 => header = Some(data),
-            b"IDAT" => idat.extend_from_slice(data),
-            b"PLTE" => palette = data,
-            b"tRNS" => alpha = data,
-            b"IEND" if n == 0 => break,
-            _ if tag[0] & 32 != 0 => (),
-            _ => return None,
-        }
-    }
-    let header = header?;
-    let (w, h) = (crate::be(header, 0)?, crate::be(header, 4)?);
-    m.dimensions(w, h, 0.2)?;
-    let depth = header[8] as usize;
-    let kind = header[9];
-    let channels = match kind {
-        0 | 3 => 1,
-        2 => 3,
-        4 => 2,
-        6 => 4,
-        _ => return None,
-    };
-    if !matches!(depth, 1 | 2 | 4 | 8 | 16)
-        || depth < 8 && channels != 1
-        || depth == 16 && kind == 3
-        || header[10..12] != [0, 0]
-        || header[12] > 1
-    {
-        return None;
-    }
-    let passes: &[(usize, usize, usize, usize)] = if header[12] == 0 {
-        &[(0, 0, 1, 1)]
-    } else {
-        &[
-            (0, 0, 8, 8),
-            (4, 0, 8, 8),
-            (0, 4, 4, 8),
-            (2, 0, 4, 4),
-            (0, 2, 2, 4),
-            (1, 0, 2, 2),
-            (0, 1, 1, 2),
-        ]
-    };
-    let mut layout = vec![];
-    let mut size = 0;
-    for &(x, y, dx, dy) in passes {
-        if x >= w || y >= h {
-            continue;
-        }
-        let cols = (w - x).div_ceil(dx);
-        let stride = (cols * channels * depth).div_ceil(8);
-        size += (stride + 1) * (h - y).div_ceil(dy);
-        layout.push((x, y, dx, dy, stride));
-    }
-    if size > crate::LIMIT {
-        return None;
-    }
-    let bytes = crate::inflate::unpack(&idat, size)?;
-    let mut cursor = 0;
-    let mut rgb = vec![0; 3 * w * h];
-    let step = (channels * depth).div_ceil(8);
-    for (x0, y0, dx, dy, stride) in layout {
-        let mut above = vec![0; stride];
-        let mut row = vec![0; stride];
-        for y in (y0..h).step_by(dy) {
-            let filter = bytes[cursor];
-            cursor += 1;
-            for i in 0..stride {
-                let (a, c) = if i >= step {
-                    (row[i - step], above[i - step])
-                } else {
-                    (0, 0)
-                };
-                let b = above[i];
-                row[i] = bytes[cursor + i].wrapping_add(match filter {
-                    0 => 0,
-                    1 => a,
-                    2 => b,
-                    3 => ((a as u16 + b as u16) / 2) as u8,
-                    4 => paeth(a, b, c),
-                    _ => return None,
-                });
-            }
-            cursor += stride;
-            for (i, x) in (x0..w).step_by(dx).enumerate() {
-                let sample = |k: usize| -> usize {
-                    let bit = (i * channels + k) * depth;
-                    if depth == 16 {
-                        u16::from_be_bytes([row[bit / 8], row[bit / 8 + 1]]) as usize
-                    } else {
-                        (row[bit / 8] as usize >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
-                    }
-                };
-                let color = |k| (sample(k) * 255 / ((1 << depth) - 1)) as u8;
-                let transparent = |n: usize| {
-                    alpha.len() == 2 * n
-                        && (0..n).all(|k| {
-                            sample(k)
-                                == u16::from_be_bytes([alpha[2 * k], alpha[2 * k + 1]]) as usize
-                        })
-                };
-                let (pixel, opacity) = match kind {
-                    3 => {
-                        let j = sample(0);
-                        (
-                            <[u8; 3]>::try_from(palette.get(3 * j..3 * j + 3)?).ok()?,
-                            alpha.get(j).copied().unwrap_or(255),
-                        )
-                    }
-                    0 | 4 => (
-                        [color(0); 3],
-                        if kind == 4 {
-                            color(1)
-                        } else if transparent(1) {
-                            0
-                        } else {
-                            255
-                        },
-                    ),
-                    _ => (
-                        [color(0), color(1), color(2)],
-                        if kind == 6 {
-                            color(3)
-                        } else if transparent(3) {
-                            0
-                        } else {
-                            255
-                        },
-                    ),
-                };
-                let off = 3 * (y * w + x);
-                rgb[off..off + 3].copy_from_slice(
-                    &pixel.map(|v| ((v as u16 * opacity as u16 + 127) / 255) as u8),
-                );
-            }
-            std::mem::swap(&mut above, &mut row);
-        }
-    }
-    m.frames.push(rgb);
-    Some(())
-}
 #[test]
 fn roundtrip() {
     let pixels = (0..(257 * 100 * 3))
@@ -248,4 +102,97 @@ fn roundtrip() {
     assert_eq!(m.frames[0], pixels);
     out[50] ^= 1;
     assert!(crate::Media::decode(&out).is_none());
+}
+
+/// Export a picture's straight alpha and normalized samples, without the
+/// display background. Stream one row at a time even for large photos.
+pub fn encode_photo(
+    out: impl Write,
+    (w, h): (usize, usize),
+    rgb: &[u8],
+    photo: &crate::Photo,
+) -> io::Result<()> {
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let deep = photo.depth > 8;
+    if !deep && photo.alpha.is_empty() {
+        return encode(out, w, h, rgb);
+    }
+    use png_codec::BitDepth::{Eight, Sixteen};
+    use png_codec::{ColorType, Encoder};
+    let mut header = Encoder::new(out, w as u32, h as u32);
+    header.set_color(ColorType::Rgba);
+    header.set_depth(if deep { Sixteen } else { Eight });
+    let mut writer = header.write_header()?;
+    let mut stream = writer.stream_writer()?;
+    if deep {
+        write_words(&mut stream, (w, h), &photo.rgba16)?;
+    } else {
+        write_alpha(&mut stream, (w, h), rgb, &photo.alpha)?;
+    }
+    stream.finish()?;
+    writer.finish()?;
+    Ok(())
+}
+
+fn write_words(
+    output: &mut impl Write,
+    (width, height): (usize, usize),
+    samples: &[u16],
+) -> io::Result<()> {
+    if samples.len() != 4 * width * height {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut row = Vec::with_capacity(width * 8);
+    for words in samples.chunks_exact(width * 4) {
+        row.clear();
+        row.extend(words.iter().flat_map(|s| s.to_be_bytes()));
+        output.write_all(&row)?;
+    }
+    Ok(())
+}
+
+fn write_alpha(
+    out: &mut impl Write,
+    (w, h): (usize, usize),
+    rgb: &[u8],
+    alpha: &[u8],
+) -> io::Result<()> {
+    if rgb.len() != 3 * w * h || alpha.len() != w * h {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut row = Vec::with_capacity(w * 4);
+    for y in 0..h {
+        row.clear();
+        for (i, &a) in alpha.iter().enumerate().skip(y * w).take(w) {
+            row.extend_from_slice(&rgb[3 * i..3 * i + 3]);
+            row.push(a);
+        }
+        out.write_all(&row)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn exported_photos_keep_transparency_and_word_precision() {
+    let rgb = [21, 44, 55, 19, 25, 27];
+    let words = [1234, 1235, 1236, 256, 0, 65535, 0, 65535];
+    for depth in [8, 16] {
+        let mut out = vec![];
+        let mut photo = crate::Photo {
+            depth,
+            alpha: vec![1, 255],
+            ..Default::default()
+        };
+        if depth == 16 {
+            photo.rgba16 = words.into();
+        }
+        encode_photo(&mut out, (2, 1), &rgb, &photo).unwrap();
+        let decoded = crate::Media::decode(&out).unwrap();
+        assert_eq!(decoded.photo.as_ref(), Some(&photo));
+        if depth == 8 {
+            assert_eq!(decoded.frames[0], rgb);
+        }
+    }
 }

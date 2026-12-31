@@ -3,7 +3,9 @@
 //! all paths, URLs, SDL devices and the queue. Never retry a failed child
 //! with an in-process decoder.
 use super::*;
+mod photo;
 use crate::isolation::{OPEN, STEP, Session};
+use photo::Layout;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
@@ -114,8 +116,9 @@ struct Part {
     last: bool,
     micros: u64,
     news: Option<News>,
-    image: Option<(usize, Option<usize>, Option<Inspector>)>,
+    image: Option<ImageHeader>,
 }
+type ImageHeader = (usize, Option<usize>, Option<Inspector>);
 #[derive(Serialize, Deserialize)]
 struct Inspector {
     kind: String,
@@ -255,21 +258,7 @@ fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
         }
     }
     if let Some(im) = chunk.image {
-        if let Some(info) = im.info {
-            let mut buf = Vec::with_capacity(20 * info.blocks.len());
-            for block in &info.blocks {
-                buf.extend(block.qp.to_le_bytes());
-                buf.push(block.large as u8);
-                buf.push(block.motion[0].is_some() as u8 | (block.motion[1].is_some() as u8) << 1);
-                for m in block.motion {
-                    for v in m.unwrap_or_default() {
-                        buf.extend(v.to_le_bytes())
-                    }
-                }
-            }
-            write_bytes(out, &buf, 20 << 20)?;
-        }
-        write_bytes(out, &im.pixels, MAX_PICTURE)?;
+        photo::send_image(out, im)?;
     }
     let raw = |v: &[f32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
     let pcm = &chunk.pcm;
@@ -295,33 +284,31 @@ fn read_picture(
     }
     Ok((pixels, planes))
 }
-/// `size` is nothing without video.
-fn part(src: &mut dyn Read, size: Option<(usize, usize)>, card: Card) -> ResultIo<Output> {
-    let header: Result<Part, String> = read_json(src, MAX_INFO)?;
+/// Every part uses the layout declared when opening the file.
+fn part(r: &mut dyn Read, pic: Option<Layout>, card: Card) -> ResultIo<Output> {
+    let header: Result<Part, String> = read_json(r, MAX_INFO)?;
     let h = match header {
         Ok(h) => h,
         Err(e) => return Ok(Err(e)),
     };
-    let known = h.news.map(|news| read_news(news, src)).transpose()?;
-    let image = if let Some((index, field, info)) = h.image {
-        let size = size.ok_or_else(bad)?;
-        if index > i64::MAX as usize || field.is_some_and(|x| x > 1) {
-            return Err(bad());
-        }
-        let info = info.map(|item| item.read(src)).transpose()?;
-        let (pixels, planes) = read_picture(src, size, card)?;
-        Some(Image {
-            index,
-            field,
-            info,
-            planes,
-            pixels,
-        })
-    } else {
-        None
+    let known = h.news.map(|news| read_news(news, r)).transpose()?;
+    let image = match h.image {
+        Some(header) => Some(pic.ok_or_else(bad)?.image(r, card, header)?),
+        None => None,
     };
+    let pcm = read_pcm(r, image.is_none() && !h.last)?;
+    Ok(Ok(Chunk {
+        known,
+        image,
+        pcm,
+        recovered: h.recovered,
+        elapsed: Duration::from_micros(h.micros),
+        last: h.last,
+    }))
+}
+fn read_pcm(src: &mut dyn Read, required: bool) -> ResultIo<Pcm> {
     let raw = bytes(src, 4096 * 8)?;
-    if raw.len() % 8 != 0 || (image.is_none() && raw.is_empty() && !h.last) {
+    if raw.len() % 8 != 0 || (required && raw.is_empty()) {
         return Err(bad());
     }
     let full = bytes(src, 4096 * 32)?;
@@ -346,14 +333,7 @@ fn part(src: &mut dyn Read, size: Option<(usize, usize)>, card: Card) -> ResultI
     for (&pair, &all) in pairs.iter().zip(all) {
         pcm.push_full(pair, all)
     }
-    Ok(Ok(Chunk {
-        known,
-        image,
-        pcm,
-        recovered: h.recovered,
-        elapsed: Duration::from_micros(h.micros),
-        last: h.last,
-    }))
+    Ok(pcm)
 }
 const FPS: std::ops::RangeInclusive<f64> = 0.000001..=1_000_000.;
 const LENGTH: std::ops::RangeInclusive<f64> = 0.0..=u32::MAX as f64;
@@ -608,7 +588,7 @@ fn relay(
     mut session: Session,
     commands: Receiver<Seek>,
     stop: Arc<AtomicBool>,
-    size: Option<(usize, usize)>,
+    layout: Option<Layout>,
     wish: Arc<Mutex<Wish>>,
     mut rest: Rest,
 ) {
@@ -643,7 +623,7 @@ fn relay(
             let answer = session.request(limit, &stop, |w, r| {
                 write_json(w, &pull, 1024)?;
                 w.flush()?;
-                part(r, size, card)
+                part(r, layout, card)
             });
             let mut result = match answer {
                 Ok(output) => output,
@@ -755,7 +735,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         track: job.track,
         rest: more,
     };
-    let mut tell = None;
+    let (mut tell, mut layout) = (None, None);
     let (mut state, commands, stop) = session.request(OPEN, &job.cancel, |w, r| {
         write_json(w, &init, 4096)?;
         w.flush()?;
@@ -767,6 +747,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
             Err(e) => return Ok(Err(e)),
         };
         validate(&desc)?;
+        layout = Layout::new(&desc)?;
         let timeline = read_timeline(r, open.end)?;
         let (mut state, commands, stop) = Playback::channel(desc, timeline, vec![]);
         state.replay = open.replay.clamp(-100., 100.);
@@ -778,7 +759,6 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         state.art = open.art.map(|size| read_art(r, size)).transpose()?;
         Ok(Ok((state, commands, stop)))
     })??;
-    let size = state.video.then_some((state.w, state.h));
     let wish = state.wish.clone();
     let rest = Rest {
         tell,
@@ -790,7 +770,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         .name("bear-ipc".into())
         .spawn(move || {
             let _working = working;
-            relay(temp, session, commands, stop, size, wish, rest);
+            relay(temp, session, commands, stop, layout, wish, rest);
         })
         .map_err(|e| e.to_string())?;
     if !remote && state.audio && !state.video && state.art.is_none() {

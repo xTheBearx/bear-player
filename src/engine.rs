@@ -3,6 +3,7 @@
 use super::*;
 pub(crate) mod isolated;
 mod metadata;
+mod pictures;
 mod producer;
 mod slides;
 pub use slides::SLIDE_SECONDS;
@@ -147,6 +148,7 @@ struct Image {
     field: Option<usize>,
     /// The colours, unless the pixels are RGB.
     planes: Option<Planes>,
+    photo: Option<bear_player::Photo>,
     pixels: Vec<u8>,
 }
 /// What the decoder knows of the file from a chunk on, which may be more than
@@ -234,6 +236,8 @@ pub struct Playback {
     pub video: bool,
     pub live: bool,
     pub still: bool,
+    /// Per-frame source precision and optional opacity.
+    pub photo: Option<bear_player::Photo>,
     pub art: Option<Art>,
     pub replay: f32,
     pub delay: i32,
@@ -287,6 +291,7 @@ struct Description {
     audio: bool,
     video: bool,
     still: bool,
+    photo_depth: Option<u8>,
     streamed: bool,
     chapters: Vec<(f64, String)>,
     languages: Vec<String>,
@@ -310,6 +315,7 @@ impl Description {
             audio: !m.samples.is_empty() || m.has_rtp_audio(),
             video: !m.frames.is_empty(),
             still,
+            photo_depth: m.photo.as_ref().map(|p| p.depth),
             streamed: m.is_streaming(),
             chapters: m.chapters().to_vec(),
             languages: m.languages().to_vec(),
@@ -327,8 +333,7 @@ impl Playback {
         timeline: bear_player::Timeline,
         fonts: Vec<Arc<Font>>,
     ) -> (Self, Receiver<Seek>, Arc<AtomicBool>) {
-        let size = (media.w, media.h);
-        let capacity = (48 * 1024 * 1024 / (size.0 * size.1 * 3).max(1)).clamp(1, 6);
+        let capacity = media.queue_capacity();
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
         let state = Self {
@@ -354,6 +359,7 @@ impl Playback {
             failure: None,
             video: media.video,
             still: media.still,
+            photo: None,
             art: None,
             replay: 0.,
             delay: 0,
@@ -495,6 +501,7 @@ impl Playback {
         self.wide = false;
         self.frames.clear();
         self.planes = None;
+        self.photo = None;
         self.shown = None;
         self.end = false;
         self.failure = None;
@@ -507,11 +514,6 @@ impl Playback {
     }
     pub fn buffered(&self) -> usize {
         self.queue.len()
-    }
-    pub fn bytes(&self) -> usize {
-        let queue = self.queue.iter().map(|image| &image.pixels);
-        let pixels: usize = self.frames.iter().chain(queue).map(Vec::len).sum();
-        pixels + self.samples.bytes()
     }
     pub fn sample(&self, index: usize) -> Option<[f32; 2]> {
         self.samples.get(index.checked_sub(self.origin)?).copied()
@@ -632,23 +634,6 @@ impl Playback {
             } else {
                 (self.origin + self.samples.len()) as f64 / self.rate as f64
             }
-        }
-    }
-    fn show_through(&mut self, target: usize) {
-        while self
-            .queue
-            .front()
-            .is_some_and(|image| image.index <= target)
-        {
-            let image = self.queue.pop_front().unwrap();
-            if let Some(last) = self.shown {
-                self.dropped += image.index.saturating_sub(last + 1) as u64;
-            }
-            self.info = image.info;
-            self.shown = Some(image.index);
-            self.first_field = image.field;
-            self.planes = image.planes;
-            self.frames = vec![image.pixels];
         }
     }
 }

@@ -14,12 +14,37 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
     let gif = animation(dir);
     p.ingest(vec![image.clone(), image, movie, gif], true);
     p.wait_ready();
+    photo_controls(p, c, f);
     manual(p, c, f);
     stops(p, c, f);
     gestures(p);
     shortcuts(p, c);
     timing(p, c);
     mixed_queue(p, c, f);
+}
+
+fn photo_controls(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
+    view::draw(c, f, p).unwrap();
+    let center = p.ui.film.unwrap().center();
+    let (x, y) = (center.x, center.y);
+    p.ui.mouse = (x, y);
+    assert!(matches!(p.wheel(1, false), Some(Action::Key(K::Up))));
+    assert!(p.wheel(4, true).is_none());
+    assert_eq!(p.ui.picture.zoom(), 200);
+    assert!(p.press_film(x, y, 1).is_none());
+    assert!(p.pan_image(x + 20, y - 10));
+    view::draw(c, f, p).unwrap();
+    p.let_go();
+    assert!(!p.pan_image(x + 50, y));
+    assert!(p.zoom_key(K::Minus));
+    assert_eq!(p.ui.picture.zoom(), 175);
+    assert!(p.zoom_key(K::KpPlus));
+    assert!(p.zoom_key(K::Num0));
+    assert_eq!(p.ui.picture.zoom(), 100);
+    assert!(!p.playing && p.loader.interval == 0);
+    p.repaint(picture::Adjustment::Zoom(800));
+    p.prepare_video().unwrap();
+    view::draw(c, f, p).unwrap();
 }
 
 fn manual(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
@@ -32,6 +57,7 @@ fn manual(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
         press(p, c, &|a| matches!(a, Action::Key(key) if *key == k));
         p.wait_ready();
         assert_eq!(p.idx, index);
+        assert_eq!(p.ui.picture.zoom(), 100);
         assert!(p.is_still() && !p.playing);
     }
 }
@@ -145,6 +171,7 @@ fn mixed_queue(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
         let x = left + width / 2;
         assert!(matches!(p.hit(x, top + 14), Some(Action::Seek)));
         if i == 2 {
+            assert!(!p.zoom_key(K::Plus));
             p.scrub(x);
             assert!((p.pos - 10.).abs() < 0.1);
             p.key(K::N);

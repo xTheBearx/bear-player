@@ -90,6 +90,34 @@ packets. `tests/test_rtp_video.py` checks those properties without a socket.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
+### Photo playback and export
+
+Cargo builds the Rust photo readers with the application. Heifer supplies
+WebP, HEIC / HEIF, AVIF, PNG / APNG and TIFF. The HEIF property reader
+prevents a second EXIF rotation. JPEG XL uses jxl-oxide, and ICO and TGA
+use the corresponding image crate features. The png crate streams RGBA
+exports. No additional native codec installation is needed.
+
+```sh
+cargo test --locked --test photos
+cargo test --locked --lib photos::
+cargo test --locked --lib png::
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy cargo test --locked --bin bear-player tests::transport
+python3 tests/local.py "isolated playback"
+```
+
+The [synthetic fixtures](tests/photos/README.md) check dimensions, sample
+values, frame delays, EXIF transforms and disposal without a network or
+installed encoders. The Linux worker test also seeks backward through each
+sequence and compares the RGB, alpha and deep samples. See the
+[standalone image limits](DECODERS.md#standalone-images).
+
+For a desktop check, open a transparent picture. Cycle **Video → Background**,
+zoom over an edge with **Ctrl** and the wheel, drag, then press **Ctrl+0**.
+Switch to a timed animation and check that the timeline returns. Save a
+deep or transparent image with **F8** and reopen it to check that its samples
+and alpha survive without the selected background.
+
 ### Decoder isolation checks
 
 On Linux, run `python3 tests/local.py isolated` for the isolated playback check. To run the worker and transport tests directly, build the desktop executable first because the Rust test harness replaces the application's entry point. Use an absolute path to the executable if you have a custom Cargo target directory.

@@ -64,6 +64,17 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (2, "gif", "image/gif"),
     (2, "jpg jpeg", "image/jpeg"),
     (2, "png", "image/png"),
+    (2, "webp", "image/webp"),
+    (2, "heic", "image/heic"),
+    (2, "heif", "image/heif"),
+    (2, "heics", "image/heic-sequence"),
+    (2, "heifs", "image/heif-sequence"),
+    (2, "avif avifs", "image/avif image/avif-sequence"),
+    (2, "apng", "image/apng"),
+    (2, "tif tiff", "image/tiff"),
+    (2, "jxl", "image/jxl"),
+    (2, "ico", "image/vnd.microsoft.icon image/x-icon"),
+    (2, "tga", "image/x-tga"),
     (
         3,
         "m3u m3u8",
@@ -96,6 +107,12 @@ pub(super) fn media_extension(ext: &str) -> bool {
         && FORMATS
             .iter()
             .any(|&(group, names, _)| group != 3 && names.split_whitespace().any(|v| v == ext))
+}
+pub(super) fn image_extension(ext: &str) -> bool {
+    let matches = |names: &str| names.split_whitespace().any(|v| v == ext);
+    FORMATS
+        .iter()
+        .any(|&(group, names, _)| group == 2 && matches(names))
 }
 #[derive(Default)]
 pub(super) struct Picker {
@@ -326,6 +343,19 @@ fn apply(_: &Path, _: &[Format]) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn photo_associations_and_queue_filter_agree() {
+        use super::super::library::category;
+        let names = "WEBP HEIC HEIF heics heifs avif avifs png apng \
+                     tif tiff jxl ico tga gif jpg bmp";
+        for ext in names.split_whitespace() {
+            let name = format!("file.{ext}");
+            assert!(media_extension(&ext.to_lowercase()));
+            assert_eq!(category(Path::new(&name)), 3, "{name}");
+        }
+        assert_eq!(category(Path::new("film.mp4")), 2);
+    }
+
     #[test]
     fn distinct_extensions_and_mime_aliases() {
         let windows = choices(true);

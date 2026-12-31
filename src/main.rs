@@ -312,9 +312,7 @@ impl Player {
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
             self.ui.adaptive.update(i, m.first_field, m.w, m.h, raw);
-            self.ui
-                .picture
-                .update(i, m.w, m.h, self.ui.adaptive.pixels(raw));
+            self.ui.picture.reveal(i, m, self.ui.adaptive.pixels(raw));
         }
         Ok(())
     }

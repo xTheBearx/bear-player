@@ -338,5 +338,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Test on real AMD and NVIDIA cards with Windows
 - [ ] Test on Intel cards, on Linux, and with AV1, then on by default
 - [ ] Show pictures of the graphics card without copying them to memory
-- [ ] AVIF, WebP and JPEG XL still images
+- [x] WebP, HEIC / HEIF, AVIF, APNG, TIFF, JPEG XL, ICO and TGA images
+- [x] Photo orientation, zoom, panning, alpha backgrounds and deep PNG export
 - [ ] Frame-parallel or slice-parallel decoding for 4K

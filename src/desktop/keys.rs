@@ -85,6 +85,39 @@ impl Player {
             _ => return Action::Key(k),
         })
     }
+    pub(super) fn wheel(&mut self, y: i32, ctrl: bool) -> Option<Action> {
+        if y == 0 || self.interval_wheel(y) || ctrl && self.zoom_wheel(y) {
+            return None;
+        }
+        let (x, top) = self.ui.mouse;
+        let volume = Action::Key(if y > 0 { K::Up } else { K::Down });
+        if matches!(self.hit(x, top), Some(Action::Volume)) {
+            return Some(volume);
+        }
+        if self.ui.menu.is_none() {
+            if let Some(binding) = self.ui.bindings.wheel(y) {
+                return Some(binding);
+            }
+            if self.on_film(x, top) {
+                return Some(volume);
+            }
+        }
+        self.scroll_panel(y);
+        None
+    }
+    /// The view clamps the scroll offset to the content size.
+    fn scroll_panel(&mut self, y: i32) {
+        let rows = -(y as isize);
+        if self.ui.menu.is_some() {
+            if !self.roll(y) {
+                self.ui.page = self.ui.page.saturating_add_signed(rows)
+            }
+        } else if self.ui.over.unwrap_or(self.ui.facts && !self.ui.full) {
+            self.ui.scroll = self.ui.scroll.saturating_add_signed(3 * rows)
+        } else {
+            self.ui.offset = self.ui.offset.saturating_add_signed(rows)
+        }
+    }
     /// Whether the mouse is on the bare picture.
     pub(super) fn on_film(&self, x: i32, y: i32) -> bool {
         let inside = |r: &Rect| r.contains_point((x, y));
@@ -101,6 +134,9 @@ impl Player {
             return Some(Action::Key(if self.ui.pip.is_some() { K::Y } else { K::F }));
         }
         self.ui.pressed = self.on_film(x, y);
+        if self.ui.pressed {
+            self.ui.picture.grab_photo(x, y);
+        }
         None
     }
 }

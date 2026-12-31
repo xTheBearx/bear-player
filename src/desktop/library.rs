@@ -81,9 +81,9 @@ fn add_bookmark(
 }
 
 pub const FILTERS: [&str; 4] = ["All", "Audio", "Video", "Images"];
-fn category(p: &Path) -> usize {
+pub(super) fn category(p: &Path) -> usize {
     match extension(p).as_str() {
-        "png" | "bmp" | "gif" | "jpg" | "jpeg" => 3,
+        ext if super::associations::image_extension(ext) => 3,
         "mp4" | "ivf" | "ts" | "mpg" | "mpeg" | "vob" | "m1v" | "m2v" | "m2ts" | "mts" | "mov"
         | "mkv" | "avi" | "y4m" | "264" | "h264" | "h265" | "265" | "hevc" | "avc" | "divx"
         | "flv" | "m4v" | "3gp" | "3g2" | "h263" | "263" | "webm" | "wmv" | "asf" | "ogv"

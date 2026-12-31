@@ -1,11 +1,17 @@
 //! Verify decoder message limits, validation and round trips.
 
 use super::*;
+
+const ONE: Option<Layout> = Some(Layout {
+    size: (1, 1),
+    depth: None,
+});
+
 #[test]
 fn rejects_incomplete_or_oversized_worker_messages() {
     for n in [0, 2, 5, u32::MAX] {
         let data = n.to_le_bytes();
-        assert!(part(&mut &data[..], Some((1, 1)), Card::Nothing).is_err());
+        assert!(part(&mut &data[..], ONE, Card::Nothing).is_err());
     }
     let mut data = Vec::new();
     let chunk = Chunk {
@@ -15,6 +21,7 @@ fn rejects_incomplete_or_oversized_worker_messages() {
             index: 0,
             field: None,
             planes: None,
+            photo: None,
             pixels: vec![1, 2],
         }),
         recovered: 0,
@@ -23,7 +30,7 @@ fn rejects_incomplete_or_oversized_worker_messages() {
         last: true,
     };
     send_part(&mut data, chunk).unwrap();
-    assert!(part(&mut data.as_slice(), Some((1, 1)), Card::Nothing).is_err());
+    assert!(part(&mut data.as_slice(), ONE, Card::Nothing).is_err());
 }
 /// A picture of 2×2 pixels, 8 bits and 4:2:0 as BT.709.
 const PLANES: [u8; 14] = [16, 90, 160, 235, 100, 140, 8, 1, 0, 1, 1, 1, 0, 0];
@@ -149,6 +156,7 @@ fn playback_data_roundtrip() {
             field: None,
             info: Some(Arc::new(info)),
             planes: None,
+            photo: None,
             pixels: vec![8, 7, 6],
         }),
         pcm: {
@@ -161,7 +169,7 @@ fn playback_data_roundtrip() {
         elapsed: Duration::from_micros(43),
     };
     send_part(&mut b, c).unwrap();
-    let c = part(&mut b.as_slice(), Some((1, 1)), Card::Nothing)
+    let c = part(&mut b.as_slice(), ONE, Card::Nothing)
         .unwrap()
         .unwrap();
     assert_eq!(c.pcm, [[0.25, -0.9], [0.5, 0.5]]);
@@ -170,9 +178,7 @@ fn playback_data_roundtrip() {
     let k = c.known.unwrap();
     assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
     assert_eq!((k.fps, k.moved, k.captions), (2., -3, Some(vec![vec![]])));
-    assert_eq!(
-        c.image.unwrap().info.unwrap().blocks[0].motion,
-        [None, Some([21, -7])]
-    );
+    let info = c.image.unwrap().info.unwrap();
+    assert_eq!(info.blocks[0].motion, [None, Some([21, -7])]);
     assert!(c.last);
 }

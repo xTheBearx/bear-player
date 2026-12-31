@@ -68,6 +68,8 @@ pub mod network;
 mod opus;
 mod packets;
 mod pcm;
+mod photos;
+pub use photos::Photo;
 mod picture_digest;
 mod pieces;
 mod planar;
@@ -152,6 +154,9 @@ pub struct Media {
     pub samples: Pcm,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
+    /// Still or animated image data for the first RGB frame.
+    pub photo: Option<Photo>,
+    more_photos: Vec<Photo>,
     pub w: usize,
     pub h: usize,
     /// Width of a pixel over its height, or 0 if unknown.
@@ -237,6 +242,8 @@ impl Default for Media {
             samples: Pcm::default(),
             first_field: None,
             frames: vec![],
+            photo: None,
+            more_photos: vec![],
             w: 0,
             h: 0,
             pixel: 0.,
@@ -288,7 +295,7 @@ impl Media {
         if b.len() > LIMIT {
             return Err("File exceeds 512 MiB".into());
         }
-        Self::decode(&b).ok_or_else(|| {
+        Self::decode_file(&b, photos::targa(path)).ok_or_else(|| {
             let start = &b[..b.len().min(1 << 16)];
             match pcm::disguised(start).filter(|_| b.starts_with(b"RIFF")) {
                 Some(name) => {
@@ -301,61 +308,74 @@ impl Media {
         })
     }
     pub fn decode(b: &[u8]) -> Option<Self> {
+        Self::decode_file(b, false)
+    }
+    fn decode_file(b: &[u8], tga: bool) -> Option<Self> {
+        if let Some(kind) = photos::detect(b, tga) {
+            return photos::decode(kind, b);
+        }
         let mut m = Self::default();
         match b.get(..4)? {
-            _ if b.starts_with(&[255, 216, 255]) => images::jpeg(&mut m, b)?,
             [0x30, 0x26, 0xb2, 0x75] => asf::decode(&mut m, b)?,
-            b"GIF8" => images::gif(&mut m, b)?,
-            _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
-            b"\x89PNG" => png::decode(&mut m, b)?,
             _ if wmv::vc1::probe(b) => wmv::vc1::decode(&mut m, b)?,
             b"ID3\x02" | b"ID3\x03" | b"ID3\x04"
                 if b.get(mp3::offset(b)?..)?.starts_with(b"fLaC") =>
             {
                 flac::decode(&mut m, b)?
             }
-            _ if b.starts_with(b"ID3")
-                || ac3::header(b).is_some()
-                || aac::header(b).is_some()
-                || mp2::header(b).is_some()
-                || mp3::header(b).is_some()
-                || mp3::free(b).is_some() =>
-            {
-                packets::decode(&mut m, b)?
-            }
-            b"OggS" => {
-                // Video or index streams may precede the sound.
-                let start = &b[..b.len().min(4096)];
-                let has = |key: &[u8]| start.windows(key.len()).any(|w| w == key);
-                if has(b"\x01vorbis") {
-                    vorbis::decode(&mut m, b)?
-                } else if has(b"OpusHead") {
-                    let mut r = std::io::Cursor::new(b);
-                    let mut t = opus::Track::ogg(&mut r)?;
-                    let n = t.samples().filter(|&n| n <= LIMIT / 8)?;
-                    m.rate = 48000;
-                    t.load(&mut r, &mut m, 0, n)?
-                } else {
-                    flac::ogg(&mut m, b)?
-                }
-            }
+            _ if Self::packet_audio(b) => packets::decode(&mut m, b)?,
+            b"OggS" => m.decode_ogg(b)?,
             b"fLaC" => flac::decode(&mut m, b)?,
-            _ if pcm::Hidden::open(&mut std::io::Cursor::new(b)).is_some() => {
-                movie::Movie::decode(&mut m, b)?
-            }
-            b".snd" | b"FORM" | b"RF64" | b"BW64" | b"riff" => pcm::decode(&mut m, b)?,
-            b"RIFF" if b.get(8..12)? == b"WAVE" => pcm::decode(&mut m, b)?,
-            b"YUV4" => m.y4m(b)?,
-            _ => {
-                if movie::Movie::decode(&mut m, b).is_none() {
-                    packets::searchable(b).then_some(())?;
-                    // Self-framing sound may follow unrelated bytes.
-                    m = Self::default();
-                    packets::decode(&mut m, b)?
-                }
-            }
+            _ => m.decode_container(b)?,
         }
         (m.duration() > 0. && m.duration().is_finite()).then_some(m)
+    }
+    fn decode_container(&mut self, b: &[u8]) -> Option<()> {
+        match b.get(..4)? {
+            _ if pcm::Hidden::open(&mut std::io::Cursor::new(b)).is_some() => {
+                movie::Movie::decode(self, b)?
+            }
+            b".snd" | b"FORM" | b"RF64" | b"BW64" | b"riff" => {
+                return pcm::decode(self, b);
+            }
+            b"RIFF" if b.get(8..12)? == b"WAVE" => pcm::decode(self, b)?,
+            b"YUV4" => self.y4m(b)?,
+            _ => self.movie_or_audio(b)?,
+        }
+        Some(())
+    }
+    fn packet_audio(b: &[u8]) -> bool {
+        b.starts_with(b"ID3")
+            || ac3::header(b).is_some()
+            || aac::header(b).is_some()
+            || mp2::header(b).is_some()
+            || mp3::header(b).is_some()
+            || mp3::free(b).is_some()
+    }
+    fn decode_ogg(&mut self, b: &[u8]) -> Option<()> {
+        // Video or index streams may precede the sound.
+        let start = &b[..b.len().min(4096)];
+        let has = |key: &[u8]| start.windows(key.len()).any(|w| w == key);
+        if has(b"\x01vorbis") {
+            vorbis::decode(self, b)
+        } else if has(b"OpusHead") {
+            let mut r = std::io::Cursor::new(b);
+            let mut t = opus::Track::ogg(&mut r)?;
+            let n = t.samples().filter(|&n| n <= LIMIT / 8)?;
+            self.rate = 48000;
+            t.load(&mut r, self, 0, n)
+        } else {
+            flac::ogg(self, b)
+        }
+    }
+    fn movie_or_audio(&mut self, b: &[u8]) -> Option<()> {
+        if movie::Movie::decode(self, b).is_none() {
+            packets::searchable(b).then_some(())?;
+            // Self-framing sound may follow unrelated bytes.
+            *self = Self::default();
+            packets::decode(self, b)?
+        }
+        Some(())
     }
     fn wave(&mut self, f: &[u8], d: &[u8]) -> Option<()> {
         let raw = f;

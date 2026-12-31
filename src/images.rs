@@ -333,98 +333,20 @@ fn table<'a>(b: &mut &'a [u8], flags: u8) -> Option<&'a [u8]> {
         Some(&[])
     }
 }
+mod gif;
 pub(super) fn gif(m: &mut Media, mut b: &[u8]) -> Option<()> {
-    let header = take(&mut b, 13)?;
-    if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
-        return None;
-    }
-    let (w, h) = (word(header, 6)?, word(header, 8)?);
-    m.dimensions(w, h, 10.)?;
-    let global = table(&mut b, header[10])?;
-    let bg = header[11] as usize * 3;
-    let background = global.get(bg..bg + 3).unwrap_or(&[0, 0, 0]);
-    let mut canvas = background.repeat(w * h);
-    let mut transparent = None;
-    let mut disposal = 0;
-    let mut delay = 0.1;
+    let mut canvas = gif::Canvas::new(m, &mut b)?;
     let mut times = vec![];
     let mut elapsed = 0.;
     let mut tail = 0.1;
     loop {
         match take(&mut b, 1)?[0] {
             0x3b => break,
-            0x21 => {
-                let kind = take(&mut b, 1)?[0];
-                let ext = blocks(&mut b)?;
-                if kind == 0xf9 {
-                    let control = *ext.first()?;
-                    disposal = (control >> 2) & 7;
-                    transparent = if control & 1 != 0 {
-                        Some(*ext.get(3)?)
-                    } else {
-                        None
-                    };
-                    let cs = word(&ext, 1)?;
-                    delay = if cs == 0 { 0.1 } else { cs as f64 / 100. };
-                }
-            }
+            0x21 => canvas.extension(&mut b)?,
             0x2c => {
-                if (m.frames.len() + 1) * w * h * 3 > LIMIT || m.frames.len() >= 100000 {
-                    return None;
-                }
-                let d = take(&mut b, 9)?;
-                let (x, y, cols, rows) = (word(d, 0)?, word(d, 2)?, word(d, 4)?, word(d, 6)?);
-                if cols == 0 || rows == 0 || x + cols > w || y + rows > h {
-                    return None;
-                }
-                let local = table(&mut b, d[8])?;
-                let palette = if local.is_empty() { global } else { local };
-                let bits = take(&mut b, 1)?[0] as usize;
-                let values = lzw(&blocks(&mut b)?, bits, cols * rows)?;
-                let saved = (disposal == 3).then(|| canvas.clone());
-                if times.is_empty() && transparent.is_some() {
-                    canvas.fill(0)
-                }
-                let passes: &[(usize, usize)] = if d[8] & 64 == 0 {
-                    &[(0, 1)]
-                } else {
-                    &[(0, 8), (4, 8), (2, 4), (1, 2)]
-                };
-                let mut pos = 0;
-                for &(start, step) in passes {
-                    for row in (start..rows).step_by(step) {
-                        for col in 0..cols {
-                            let v = values[pos];
-                            pos += 1;
-                            if Some(v) == transparent {
-                                continue;
-                            }
-                            let off = 3 * ((row + y) * w + x + col);
-                            let j = 3 * v as usize;
-                            canvas[off..off + 3].copy_from_slice(palette.get(j..j + 3)?)
-                        }
-                    }
-                }
                 times.push(elapsed);
-                elapsed += delay;
-                tail = delay;
-                m.frames.push(canvas.clone());
-                if let Some(old) = saved {
-                    canvas = old
-                } else if disposal == 2 {
-                    for row in y..y + rows {
-                        for i in row * w + x..row * w + x + cols {
-                            canvas[3 * i..3 * i + 3].copy_from_slice(if transparent.is_some() {
-                                &[0, 0, 0]
-                            } else {
-                                background
-                            });
-                        }
-                    }
-                }
-                disposal = 0;
-                transparent = None;
-                delay = 0.1;
+                tail = canvas.frame(m, &mut b)?;
+                elapsed += tail;
             }
             _ => return None,
         }
@@ -441,6 +363,9 @@ pub(super) fn jpeg(m: &mut Media, data: &[u8]) -> Option<()> {
     m.recovered += u64::from(p.damaged);
     p.upright();
     m.dimensions(p.w, p.h, 0.2)?;
+    if p.depth > 8 {
+        m.push_photo(crate::photos::deep_jpeg(&p)?);
+    }
     p.show(m)
 }
 

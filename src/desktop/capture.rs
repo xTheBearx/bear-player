@@ -99,21 +99,61 @@ fn tile(m: &mut Preview, t: f64, width: usize, height: usize) -> Result<Vec<u8>,
     }
     Ok(out)
 }
-fn save(path: &Path, kind: &str, w: usize, h: usize, data: &[u8]) -> Result<String, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let name = path.with_file_name(format!(
-        "{}-{kind}-{stamp}.png",
-        path.file_stem().unwrap_or_default().to_string_lossy()
-    ));
-    let f = fs::File::create_new(&name).map_err(|e| e.to_string())?;
-    if let Err(e) = bear_player::png::encode(f, w, h, data) {
-        let _ = fs::remove_file(name);
-        return Err(e.to_string());
+struct Snapshot {
+    size: (usize, usize),
+    data: Vec<u8>,
+    photo: Option<bear_player::Photo>,
+}
+impl Snapshot {
+    fn video(w: usize, h: usize, data: Vec<u8>) -> Self {
+        Self {
+            size: (w, h),
+            data,
+            photo: None,
+        }
     }
-    Ok(format!("Saved {}", name.display()))
+
+    fn frame(p: &Player, m: &Playback) -> Self {
+        let raw = &m.frames[0];
+        if let Some(photo) = &m.photo {
+            // Export the original oriented image, never the UI matte.
+            let data = if photo.depth > 8 { vec![] } else { raw.clone() };
+            return Self {
+                data,
+                size: (m.w, m.h),
+                photo: Some(photo.clone()),
+            };
+        }
+        let rgb = m.planes.and_then(|planes| planes.rgb(raw, m.w, m.h));
+        let raw = match &rgb {
+            Some(rgb) => rgb,
+            None => p.ui.adaptive.pixels(raw),
+        };
+        let (data, w, h) = p.ui.picture.still(m.w, m.h, raw);
+        Self::video(w, h, data)
+    }
+
+    fn save(self, path: &Path, kind: &str) -> Result<String, String> {
+        let Self { size, data, photo } = self;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let name = path.with_file_name(format!(
+            "{}-{kind}-{stamp}.png",
+            path.file_stem().unwrap_or_default().to_string_lossy()
+        ));
+        let f = fs::File::create_new(&name).map_err(|e| e.to_string())?;
+        let write = match &photo {
+            Some(p) => bear_player::png::encode_photo(f, size, &data, p),
+            None => bear_player::png::encode(f, size.0, size.1, &data),
+        };
+        if let Err(e) = write {
+            let _ = fs::remove_file(name);
+            return Err(e.to_string());
+        }
+        Ok(format!("Saved {}", name.display()))
+    }
 }
 fn sheet(path: &Path) -> Result<String, String> {
     let mut m = Preview::open(path)?;
@@ -126,7 +166,7 @@ fn sheet(path: &Path) -> Result<String, String> {
             pixels[at..at + 960].copy_from_slice(row)
         }
     }
-    save(path, "sheet", 1280, 540, &pixels)
+    Snapshot::video(1280, 540, pixels).save(path, "sheet")
 }
 struct Pending {
     index: usize,
@@ -161,19 +201,11 @@ impl Player {
         let path = self.list[self.idx].clone();
         let (tx, rx) = mpsc::channel();
         self.ui.capture.export = Some(rx);
-        let snapshot = (!contact).then(|| {
-            let raw = &m.frames[0];
-            let rgb = m.planes.and_then(|p| p.rgb(raw, m.w, m.h));
-            let raw = match &rgb {
-                Some(rgb) => rgb,
-                None => self.ui.adaptive.pixels(raw),
-            };
-            self.ui.picture.still(m.w, m.h, raw)
-        });
+        let snapshot = (!contact).then(|| Snapshot::frame(self, m));
         self.msg = "Saving PNG…".into();
         std::thread::spawn(move || {
             let result = match snapshot {
-                Some((data, w, h)) => save(&path, "frame", w, h, &data),
+                Some(frame) => frame.save(&path, "frame"),
                 None => sheet(&path),
             };
             let _ = tx.send(result);

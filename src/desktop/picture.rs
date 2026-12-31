@@ -1,8 +1,11 @@
 //! Apply picture geometry, tone controls and display conversions.
 
 use super::*;
+mod photo;
+mod pixels;
 #[derive(Clone, Copy)]
 pub enum Adjustment {
+    Background,
     Rotate,
     Mirror,
     Crop,
@@ -19,6 +22,7 @@ pub struct Picture {
     turns: usize,
     mirror: bool,
     crop: usize,
+    photo: photo::View,
     zoom: usize,
     aspect: usize,
     tone: [i32; 4],
@@ -90,14 +94,23 @@ impl Place {
 }
 impl Picture {
     pub fn aligned(&self) -> bool {
-        self.turns == 0 && !self.mirror && self.crop == 0 && self.zoom == 0
+        let cropped = self.crop != 0 || self.video_zoom() != 0;
+        self.turns == 0 && !self.mirror && !cropped
     }
     pub fn reset_frame(&mut self) {
         self.last = None;
     }
     pub fn adjust(&mut self, a: Adjustment) {
+        // The viewport changes without rebuilding the source pixels.
+        if let Adjustment::Zoom(v) = a
+            && self.photo.active
+        {
+            self.photo.zoom(v);
+            return;
+        }
         self.reset_frame();
         match a {
+            Adjustment::Background => self.photo.change_background(),
             Adjustment::Rotate => self.turns = (self.turns + 1) % 4,
             Adjustment::Mirror => self.mirror = !self.mirror,
             Adjustment::Crop => self.crop = (self.crop + 1) % RATIOS.len(),
@@ -106,6 +119,7 @@ impl Picture {
             Adjustment::Tone(i, v) => self.tone[i] = v.clamp(-10, 10),
             Adjustment::Reset => {
                 *self = Self {
+                    photo: photo::View::new(self.photo.active),
                     card: self.card,
                     pixel: self.pixel,
                     ..Self::default()
@@ -116,27 +130,43 @@ impl Picture {
     pub(super) fn menu(&self) -> Vec<(String, Action, bool)> {
         use Adjustment::*;
         let mirror = if self.mirror { "On" } else { "Off" };
-        [
+        let mut items: Vec<_> = [
             (format!("Rotate    {}°", 90 * self.turns), Rotate),
             (format!("Mirror    {mirror}"), Mirror),
             (format!("Crop    {}", RATIOS[self.crop].0), Crop),
             (format!("Aspect    {}", RATIOS[self.aspect].0), Aspect),
         ]
         .map(|(label, a)| (label, Action::Adjust(a), false))
-        .into()
+        .into();
+        if self.photo.active {
+            let label = self.photo.background();
+            items.push((label, Action::Adjust(Background), false));
+            let fit = "Fit image    Ctrl+0".into();
+            items.push((fit, Action::Adjust(Zoom(100)), false));
+        }
+        items
     }
     pub fn tone(&self, i: usize) -> i32 {
         self.tone[i]
     }
     /// In percent.
     pub fn zoom(&self) -> i32 {
-        100 + 25 * self.zoom as i32
+        if self.photo.active {
+            self.photo.scale()
+        } else {
+            100 + 25 * self.zoom as i32
+        }
+    }
+    fn video_zoom(&self) -> usize {
+        if self.photo.active { 0 } else { self.zoom }
     }
     fn pixel(&self) -> f64 {
         if self.pixel > 0. { self.pixel } else { 1. }
     }
     /// The turn and the shape of pixels a new file asks for.
     pub fn turn(&mut self, turns: usize, pixel: f64) {
+        self.photo.reset();
+        self.photo.active = false;
         self.turns = turns;
         self.pixel = pixel;
         self.last = None
@@ -153,7 +183,7 @@ impl Picture {
             cw = cw.min((h as f64 * r).round() as usize);
             ch = ch.min((w as f64 / r).round() as usize);
         }
-        let part = |n: usize| (n * 4 / (4 + self.zoom)).max(1);
+        let part = |n: usize| (n * 4 / (4 + self.video_zoom())).max(1);
         (part(cw), part(ch))
     }
     /// What is left for the graphics card to do.
@@ -191,49 +221,7 @@ impl Picture {
         }
     }
     pub fn update(&mut self, index: usize, w: usize, h: usize, raw: &[u8]) {
-        if self.last == Some(index) {
-            return;
-        }
-        self.last = Some(index);
-        self.pixels.clear();
-        if !self.toned() && (self.card || self.aligned()) {
-            return;
-        }
-        let (cw, ch) = self.window(w, h);
-        let (dw, dh) = if self.turns % 2 == 0 {
-            (cw, ch)
-        } else {
-            (ch, cw)
-        };
-        self.width = dw;
-        self.height = dh;
-        self.pixels.resize(dw * dh * 3, 0);
-        let [light, contrast, sat, gamma] = self.tone;
-        let lut: [u8; 256] = std::array::from_fn(|v| {
-            let n =
-                ((v as f32 - 127.5) * (1. + contrast as f32 / 10.) + 127.5 + light as f32 * 12.75)
-                    / 255.;
-            (n.clamp(0., 1.).powf(2f32.powf(-gamma as f32 / 10.)) * 255.).round() as u8
-        });
-        for y in 0..ch {
-            for x in 0..cw {
-                let off = 3 * ((y + (h - ch) / 2) * w + x + (w - cw) / 2);
-                let (dx, dy) = match self.turns {
-                    0 => (x, y),
-                    1 => (ch - 1 - y, x),
-                    2 => (cw - 1 - x, ch - 1 - y),
-                    _ => (y, cw - 1 - x),
-                };
-                let dx = if self.mirror { dw - 1 - dx } else { dx };
-                let dest = 3 * (dy * dw + dx);
-                let rgb = &raw[off..off + 3];
-                let gray = (77 * rgb[0] as i32 + 150 * rgb[1] as i32 + 29 * rgb[2] as i32) >> 8;
-                for j in 0..3 {
-                    let v = rgb[j] as i32;
-                    self.pixels[dest + j] = lut[(v + (v - gray) * sat / 10).clamp(0, 255) as usize];
-                }
-            }
-        }
+        self.render(index, (w, h), raw, None);
     }
     pub fn image<'a>(&'a self, raw: &'a [u8], w: usize, h: usize) -> (&'a [u8], usize, usize, f64) {
         let done = self.last.is_some() && !self.pixels.is_empty();

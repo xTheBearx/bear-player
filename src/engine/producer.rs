@@ -1,6 +1,7 @@
 //! Produce pictures and PCM for local playback and worker requests.
 
 use super::*;
+use bear_player::Photo;
 
 /// The colours of a picture, unless it is RGB. What follows relies on the size
 /// of the picture, and the graphics card reads it without looking.
@@ -26,6 +27,11 @@ pub(super) struct Segment {
     pub live: bool,
 }
 
+fn rtp_samples(media: &Media, index: usize) -> usize {
+    let at = |i: usize| (i as f64 * media.rate as f64 / media.fps).round();
+    at(index + 1) as usize - at(index) as usize
+}
+
 fn radio_video(
     media: &mut Media,
     job: &Seek,
@@ -42,14 +48,14 @@ fn radio_video(
                 info: media.info.clone(),
                 field: media.first_field,
                 planes: planes(&pixels, size)?,
+                photo: None,
                 pixels,
             }),
             None => None,
         };
         let last = image.is_none();
         let pcm = if audio && !last {
-            let boundary = |i: usize| (i as f64 * media.rate as f64 / media.fps).round() as usize;
-            let n = boundary(index + 1) - boundary(index);
+            let n = rtp_samples(media, index);
             if n > media.rate as usize * 2 {
                 return Err("Invalid RTP video interval".into());
             }
@@ -171,6 +177,17 @@ pub(super) fn produce(
     }
 }
 
+fn photo_frame(m: &Media, index: usize) -> Result<Option<Photo>, String> {
+    let Some(first) = &m.photo else {
+        return Ok(None);
+    };
+    let p = m.photo_at(index).ok_or("Missing photo data")?;
+    if p.depth != first.depth {
+        return Err("Image depth changed during playback".into());
+    }
+    Ok(Some(p.clone()))
+}
+
 impl Segment {
     fn picture(
         &self,
@@ -182,8 +199,7 @@ impl Segment {
         media.keep_planes(card);
         media.decode_on_card(decode);
         media.prepare(frame)?;
-        let device = media.decoding_device();
-        wish.lock().unwrap().device = device;
+        wish.lock().unwrap().device = media.decoding_device();
         let index = frame.saturating_sub(media.origin()).min(
             media
                 .frames
@@ -196,6 +212,7 @@ impl Segment {
             info: media.info.clone(),
             field: media.first_field,
             planes: planes(&media.frames[index], self.size)?,
+            photo: photo_frame(media, index)?,
             // Fixed-stride Y4M can always reload the same frame on a seek.
             pixels: if media.is_streaming()
                 && media.frames.len() == 1
