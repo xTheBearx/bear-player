@@ -47,7 +47,7 @@ gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /Sta
     --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
 gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem \
     --method "$prop.Get" org.kde.StatusNotifierItem IconPixmap |
-    grep -q '(32, 32, \[byte 0x00'
+    grep -F '(32, 32, [byte 0x00' >/dev/null
 wait_property PlaybackStatus Playing
 # Verify command routing on the same stereo/visual cue used on real devices.
 call_player "$player.Next"

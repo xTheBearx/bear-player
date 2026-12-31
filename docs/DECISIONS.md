@@ -24,8 +24,9 @@ Test the platform adapter independently of the headless model.
 
 ## 2026-12-31 · Visual identity
 
-Use the registered yellow mark on square dark green, replacing the
-orange rounded tile. The interface keeps the standard blue accent.
+Use Bear Design's white mark on a rounded orange ground from
+revision `45834831`. Keep the alpha channel in the generated icons,
+the window and both sizes of the Linux tray image. The interface keeps the standard blue accent.
 Bundle typefaces with their notices to make text measurements repeatable.
 Use the dark SDL capture in the README so the example reflects the renderer.
 

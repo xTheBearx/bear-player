@@ -243,7 +243,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/gallery/tests.rs`](../src/desktop/gallery/tests.rs) | Check page ownership, navigation, filtering and real desktop selection. |
 | [`src/desktop/gallery.rs`](../src/desktop/gallery.rs) | Browse a local photo folder without blocking playback or replacing a queue. |
 | [`src/desktop/health.rs`](../src/desktop/health.rs) | Bounded, path-free UI heartbeat. |
-| [`src/desktop/icon.rs`](../src/desktop/icon.rs) | The registered Bear Player mark is opaque, including the square corners. |
+| [`src/desktop/icon.rs`](../src/desktop/icon.rs) | Decode the embedded orange Bear Player mark with transparent rounded corners. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
 | [`src/desktop/keys/catalog.rs`](../src/desktop/keys/catalog.rs) | A single source for shortcut dispatch, menu labels and offline Help. |
 | [`src/desktop/keys.rs`](../src/desktop/keys.rs) | What the keys and the picture under the mouse do. |

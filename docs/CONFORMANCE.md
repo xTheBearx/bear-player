@@ -145,7 +145,7 @@ matrix](#native-verification-matrix) is still open.
 | 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Remove remaining Clippy warnings and local allowances. |
 | 38 | Document library exports and add executable examples. | Rustdoc passed with missing documentation denied. Two executable examples passed. |
 | 39 | Separate desktop event, storage, presentation and update responsibilities. | Review [cyclic module groups](MODULES.md) and controller coupling. |
-| 40 | Restore the registered green and yellow square icon. | Check the installed shortcuts and taskbar at multiple sizes. |
+| 40 | Use the registered rounded orange icon and preserve transparent corners. | Check the installed shortcuts and taskbar at multiple sizes. |
 | 41 | Add a dark SDL capture and link the current guide and limits. | Retake after visible changes and verify links. |
 | 42 | Move long references and measurements. Add decisions, templates and release fragments. | Review the generated [map](CODE-MAP.md). |
 | 43 | Specify checkout rules and verify generated files. | Compare native Windows and Linux worktrees. |

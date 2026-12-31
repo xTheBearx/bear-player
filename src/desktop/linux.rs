@@ -340,6 +340,21 @@ fn pictures() -> Vec<(i32, i32, Vec<u8>)> {
     vec![scaled(32), scaled(64)]
 }
 
+#[test]
+fn tray_pixmaps_keep_argb_order_and_rounded_corners_at_both_sizes() {
+    let images = pictures();
+    assert_eq!(images.len(), 2);
+    for ((w, h, data), n) in images.into_iter().zip([32usize, 64]) {
+        assert_eq!((w as usize, h as usize, data.len()), (n, n, 4 * n * n));
+        let pixels = data.as_chunks::<4>().0;
+        for i in [0, n - 1, n * (n - 1), n * n - 1] {
+            assert_eq!(pixels[i][0], 0);
+        }
+        assert_eq!(pixels[n / 2 * (n + 1)], [255, 232, 115, 12]);
+        assert!(pixels.iter().filter(|p| p[0] == 255).count() * 10 >= 9 * n * n);
+    }
+}
+
 /// What the thread of the bus wakes up for.
 enum Task {
     Tell(Option<i64>, Option<State>),
