@@ -114,6 +114,54 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     }
 });
 
+/// A level suffix uses a special width for long unary prefixes.
+#[inline(always)]
+fn level_code(r: &mut Reader, suffix: usize) -> Option<i32> {
+    let word = r.word();
+    let prefix = word.leading_zeros() as usize;
+    if prefix > 25 {
+        return None;
+    }
+    let size = match prefix {
+        14 if suffix == 0 => 4,
+        0..15 => suffix,
+        _ => prefix - 3,
+    };
+    r.pos += prefix + 1;
+    let mut code = ((prefix.min(15) << suffix) as u32 + r.get(size)) as i32;
+    if prefix >= 15 && suffix == 0 {
+        code += 15
+    }
+    if prefix >= 16 {
+        code += (1 << (prefix - 3)) - 4096
+    }
+    Some(code)
+}
+
+#[inline(always)]
+fn read_levels(r: &mut Reader, n: usize, ones: usize) -> Option<[i32; 16]> {
+    let mut levels = [0i32; 16];
+    let signs = r.get(ones);
+    for (i, v) in levels[..ones].iter_mut().enumerate() {
+        *v = 1 - 2 * (signs >> (ones - 1 - i) & 1) as i32
+    }
+    let mut suffix = usize::from(n > 10 && ones < 3);
+    for (i, level) in levels[..n].iter_mut().enumerate().skip(ones) {
+        let mut code = level_code(r, suffix)?;
+        if i == ones && ones < 3 {
+            code += 2
+        }
+        let size = (code >> 1) + 1;
+        let sign = -(code & 1);
+        *level = (size ^ sign) - sign;
+        suffix = suffix.max(1);
+        if suffix < 6 && size > 3 << (suffix - 1) {
+            suffix += 1
+        }
+    }
+    Some(levels)
+}
+
 /// Read one block. `around` is the predicted coefficient count, or 17 and 18
 /// for chroma DC blocks with four and eight coefficients. `put` receives scan
 /// positions and levels. Returns the coefficient count.
@@ -134,42 +182,7 @@ pub fn block(
     if n > max {
         return None;
     }
-    let mut levels = [0i32; 16];
-    let signs = r.get(ones);
-    for (i, v) in levels[..ones].iter_mut().enumerate() {
-        *v = 1 - 2 * (signs >> (ones - 1 - i) & 1) as i32
-    }
-    let mut suffix = usize::from(n > 10 && ones < 3);
-    for i in ones..n {
-        let word = r.word();
-        let prefix = word.leading_zeros() as usize;
-        if prefix > 25 {
-            return None;
-        }
-        let size = match prefix {
-            14 if suffix == 0 => 4,
-            0..15 => suffix,
-            _ => prefix - 3,
-        };
-        r.pos += prefix + 1;
-        let mut code = ((prefix.min(15) << suffix) as u32 + r.get(size)) as i32;
-        if prefix >= 15 && suffix == 0 {
-            code += 15
-        }
-        if prefix >= 16 {
-            code += (1 << (prefix - 3)) - 4096
-        }
-        if i == ones && ones < 3 {
-            code += 2
-        }
-        let size = (code >> 1) + 1;
-        let sign = -(code & 1);
-        levels[i] = (size ^ sign) - sign;
-        suffix = suffix.max(1);
-        if suffix < 6 && size > 3 << (suffix - 1) {
-            suffix += 1
-        }
-    }
+    let levels = read_levels(r, n, ones)?;
     let mut zeros = 0;
     if n < max {
         let group = match max {

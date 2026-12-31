@@ -155,13 +155,9 @@ impl<P: Sample> Slice<'_, '_, P> {
                 let (plane, start) = self.planes[p].tail();
                 intra::chroma(
                     plane,
-                    base - start,
-                    step,
-                    8,
-                    chroma,
-                    near,
-                    left,
-                    self.max[1],
+                    (base - start, step, 8),
+                    (chroma, self.max[1]),
+                    (near, left),
                 )?
             }
             self.switch_chroma()

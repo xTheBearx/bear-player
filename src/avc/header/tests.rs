@@ -33,7 +33,7 @@ fn list_edits_weights_and_memory_operations_stay_in_bitstream_order() {
     let mut r = Reader::new(&bytes);
     assert_eq!(Header::set(&r), 9);
     assert_eq!(r.pos, 0);
-    let h = Header::parse(&mut r, 0x41, &sps, &pps, false).unwrap();
+    let h = Header::parse(&mut r, 0x41, (&sps, &pps), false).unwrap();
     assert_eq!(r.pos, r.end);
     assert_eq!((h.first, h.kind, h.number, h.lsb), (3, Kind::B, 8, 13));
     assert!(h.spatial);
@@ -57,7 +57,7 @@ fn strict_mode_requires_the_entire_header_before_the_stop_bit() {
     for end in 0..full.end {
         let mut r = Reader { end, ..full };
         assert!(
-            Header::parse(&mut r, 0x41, &sps, &pps, false).is_none(),
+            Header::parse(&mut r, 0x41, (&sps, &pps), false).is_none(),
             "{end}"
         );
     }
@@ -71,11 +71,11 @@ fn truncated_idr_can_identify_the_picture_but_cannot_decode_it() {
     let short = payload(&mut w);
     let mut r = Reader::new(&short);
     let start = r;
-    let h = Header::parse(&mut r, 0x65, &sps, &pps, true).unwrap();
+    let h = Header::parse(&mut r, 0x65, (&sps, &pps), true).unwrap();
     assert_eq!((h.kind, h.idr_id, h.number, h.lsb), (Kind::I, 3, 7, 11));
     assert!(r.over());
     let mut strict = start;
-    assert!(Header::parse(&mut strict, 0x65, &sps, &pps, false).is_none());
+    assert!(Header::parse(&mut strict, 0x65, (&sps, &pps), false).is_none());
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn switching_field_omits_bottom_delta_and_preserves_following_data() {
     w.put(5, 19);
     let data = payload(&mut w);
     let mut r = Reader::new(&data);
-    let h = Header::parse(&mut r, 2, &sps, &pps, false).unwrap();
+    let h = Header::parse(&mut r, 2, (&sps, &pps), false).unwrap();
     assert!(h.switching && h.partitioned);
     assert_eq!((h.side, h.delta, h.qp, h.qs), (2, [-2, 0], 27, 25));
     assert_eq!(r.get(5), 19);

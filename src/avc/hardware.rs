@@ -299,12 +299,8 @@ impl Current {
             let long = |f: &Frame| ((f.long != 0) as usize) << 7;
             b.b(frame_at(i).map_or(255, |f| f.surface() as usize | long(f)));
         }
-        for k in 0..2 {
-            b.d(if h.side >> k & 1 != 0 {
-                known(frame.poc[k])
-            } else {
-                0
-            });
+        for (k, poc) in frame.poc.into_iter().enumerate() {
+            b.d(if h.side >> k & 1 != 0 { known(poc) } else { 0 });
         }
         let mut fields = 0;
         for i in 0..16 {

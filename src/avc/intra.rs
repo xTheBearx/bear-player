@@ -273,45 +273,49 @@ pub fn sixteen<P: Sample>(
     }
     Some(())
 }
+fn chroma_dc<P: Sample>(
+    p: &mut [P],
+    (at, stride, h): (usize, usize, usize),
+    max: i32,
+    (near, left): (Near, [bool; 2]),
+) {
+    for y in (0..h).step_by(4) {
+        for x in [0, 4] {
+            let at = at + y * stride + x;
+            let top = || {
+                let i = at - y * stride - stride;
+                p[i..i + 4].iter().map(|v| v.int()).sum::<i32>()
+            };
+            let side = || {
+                (0..4)
+                    .map(|i| p[at - x + i * stride - 1].int())
+                    .sum::<i32>()
+            };
+            let ok = left[2 * y / h];
+            // Corner blocks prefer their own edge over an average.
+            let v = match (near.top, ok) {
+                (false, false) => (max + 1) / 2,
+                (true, true) if (x > 0) == (y > 0) => (top() + side() + 4) >> 3,
+                (true, true) if x > 0 => (top() + 2) >> 2,
+                (_, true) => (side() + 2) >> 2,
+                _ => (top() + 2) >> 2,
+            };
+            rows(p, at, stride, 4, 4, v)
+        }
+    }
+}
+
 /// Chroma prediction for 4:2:0 and 4:2:2. Constrained prediction beside a
 /// macroblock pair can make only one half of the left edge available.
-#[allow(clippy::too_many_arguments)]
 pub fn chroma<P: Sample>(
     p: &mut [P],
-    at: usize,
-    stride: usize,
-    h: usize,
-    mode: u8,
-    near: Near,
-    left: [bool; 2],
-    max: i32,
+    (at, stride, h): (usize, usize, usize),
+    (mode, max): (u8, i32),
+    (near, left): (Near, [bool; 2]),
 ) -> Option<()> {
     match mode {
         0 => {
-            for y in (0..h).step_by(4) {
-                for x in [0, 4] {
-                    let at = at + y * stride + x;
-                    let top = || {
-                        let i = at - y * stride - stride;
-                        p[i..i + 4].iter().map(|v| v.int()).sum::<i32>()
-                    };
-                    let side = || {
-                        (0..4)
-                            .map(|i| p[at - x + i * stride - 1].int())
-                            .sum::<i32>()
-                    };
-                    let ok = left[2 * y / h];
-                    // Corner blocks prefer their own edge over an average.
-                    let v = match (near.top, ok) {
-                        (false, false) => (max + 1) / 2,
-                        (true, true) if (x > 0) == (y > 0) => (top() + side() + 4) >> 3,
-                        (true, true) if x > 0 => (top() + 2) >> 2,
-                        (_, true) => (side() + 2) >> 2,
-                        _ => (top() + 2) >> 2,
-                    };
-                    rows(p, at, stride, 4, 4, v)
-                }
-            }
+            chroma_dc(p, (at, stride, h), max, (near, left));
         }
         1 if near.left => straight(p, at, stride, (8, h), false),
         2 if near.top => straight(p, at, stride, (8, h), true),

@@ -106,42 +106,49 @@ impl Decoder {
         unescape(&nal[1..nal.len().min(1024)], &mut data);
         let mut r = Reader::new(&data);
         let (sps, pps) = Arc::make_mut(&mut self.sets).get(Header::set(&r))?;
-        let h = Header::parse(&mut r, head, &sps, &pps, true)?;
-        let same = h.redundant > 0 || s.last.as_ref().is_some_and(|(p, ..)| !h.starts(p));
+        let h = Header::parse(&mut r, head, (&sps, &pps), true)?;
+        s.track(h, sps)
+    }
+}
+
+impl Scan {
+    fn track(&mut self, h: Header, sps: Arc<Sps>) -> Option<Position> {
+        let same = h.redundant > 0 || self.last.as_ref().is_some_and(|(p, ..)| !h.starts(p));
         if same {
             return Some(Position {
                 start: false,
                 key: false,
                 fresh: false,
-                poc: s.last.as_ref().map_or(0, |p| p.2),
+                poc: self.last.as_ref().map_or(0, |p| p.2),
                 hidden: false,
                 refresh: None,
             });
         }
-        let second = s.open
-            && s.last
+        let second = self.open
+            && self
+                .last
                 .as_ref()
                 .is_some_and(|(p, old, _)| Arc::ptr_eq(old, &sps) && h.completes(p));
         let size = 1 << sps.frame_bits;
-        let mut poc = s.order.next(&sps, &h);
+        let mut poc = self.order.next(&sps, &h);
         let mut order = poc[0].min(poc[1]);
-        let point = s.recovery.take();
-        let hidden = !second && s.gate.hides(&h, order, point, size);
+        let point = self.recovery.take();
+        let hidden = !second && self.gate.hides(&h, order, point, size);
         let reset = h.resets();
         if reset {
             let base = order;
             poc = poc.map(|v| v.wrapping_sub(base));
-            s.order.reset(if h.side == 2 { 0 } else { poc[0] });
-            s.gate.restart();
+            self.order.reset(if h.side == 2 { 0 } else { poc[0] });
+            self.gate.restart();
             order = 0
         }
         if second && !reset {
-            order = order.min(s.last.as_ref()?.2)
+            order = order.min(self.last.as_ref()?.2)
         }
         let recovery = point.filter(|_| !h.idr);
-        s.open = h.field() && !second;
+        self.open = h.field() && !second;
         let intra = sps.intra();
-        s.last = Some((h.clone(), sps, order));
+        self.last = Some((h.clone(), sps, order));
         Some(Position {
             start: !second,
             key: !second && (h.idr || recovery == Some(0) || intra),

@@ -71,6 +71,14 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             return Some(self.i.sps.direct8);
         }
         self.clear_diffs([0, 0, 4, 4]);
+
+        if ty < 22 {
+            self.b_partitions(ty, counts)
+        } else {
+            self.b_subpartitions(counts)
+        }
+    }
+    fn b_partitions(&mut self, ty: usize, counts: [usize; 2]) -> Option<bool> {
         // Lists used by both partitions, one bit each.
         const USED: [[u8; 2]; 9] = [
             [1, 1],
@@ -83,45 +91,46 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             [3, 2],
             [3, 3],
         ];
-        if ty < 22 {
-            let (shapes, used, shape): (&[[u8; 4]], [u8; 2], usize) = if ty < 4 {
-                (&[[0, 0, 4, 4]], [ty as u8; 2], 0)
-            } else if ty % 2 == 0 {
-                (&[[0, 0, 4, 2], [0, 2, 4, 2]], USED[ty / 2 - 2], 1)
-            } else {
-                (&[[0, 0, 2, 4], [2, 0, 2, 4]], USED[ty / 2 - 2], 2)
-            };
-            for l in 0..2 {
-                let mut known = [0i8; 4];
-                for (s, used) in shapes.iter().zip(used) {
-                    let k = s[0] as usize / 2 + s[1] as usize;
-                    let r = if used >> l & 1 != 0 {
-                        self.ref_index(l, k, counts[l], &known)?
-                    } else {
-                        -1
-                    };
-                    known[k] = r;
-                    if shape != 2 {
-                        known[k + 1] = r
-                    }
-                    self.fill_ref(l, *s, r)
+
+        let (shapes, used, shape): (&[[u8; 4]], [u8; 2], usize) = if ty < 4 {
+            (&[[0, 0, 4, 4]], [ty as u8; 2], 0)
+        } else if ty % 2 == 0 {
+            (&[[0, 0, 4, 2], [0, 2, 4, 2]], USED[ty / 2 - 2], 1)
+        } else {
+            (&[[0, 0, 2, 4], [2, 0, 2, 4]], USED[ty / 2 - 2], 2)
+        };
+        for (l, count) in counts.into_iter().enumerate() {
+            let mut known = [0i8; 4];
+            for (s, used) in shapes.iter().zip(used) {
+                let k = s[0] as usize / 2 + s[1] as usize;
+                let r = if used >> l & 1 != 0 {
+                    self.ref_index(l, k, count, &known)?
+                } else {
+                    -1
+                };
+                known[k] = r;
+                if shape != 2 {
+                    known[k + 1] = r
                 }
+                self.fill_ref(l, *s, r)
             }
-            for l in 0..2 {
-                for (&s, used) in shapes.iter().zip(used) {
-                    if used >> l & 1 != 0 {
-                        self.vector(l, s, shape)
-                    } else {
-                        self.fill_vector(l, s, [0; 2])
-                    }
-                }
-            }
-            self.set_parts(shapes);
-            if shape > 0 {
-                self.kind |= SPLIT
-            }
-            return Some(true);
         }
+        for l in 0..2 {
+            for (&s, used) in shapes.iter().zip(used) {
+                if used >> l & 1 != 0 {
+                    self.vector(l, s, shape)
+                } else {
+                    self.fill_vector(l, s, [0; 2])
+                }
+            }
+        }
+        self.set_parts(shapes);
+        if shape > 0 {
+            self.kind |= SPLIT
+        }
+        Some(true)
+    }
+    fn b_subpartitions(&mut self, counts: [usize; 2]) -> Option<bool> {
         self.kind |= SPLIT;
         // Lists and shape of the sub-macroblock types.
         const SUBS: [(u8, usize); 13] = [
@@ -151,14 +160,14 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
         if direct != 0 {
             self.direct(direct)
         }
-        for l in 0..2 {
+        for (l, count) in counts.into_iter().enumerate() {
             let mut known = [0i8; 4];
             for k in 0..4 {
                 if direct >> k & 1 != 0 {
                     continue;
                 }
                 known[k] = if subs[k].0 >> l & 1 != 0 {
-                    self.ref_index(l, k, counts[l], &known)?
+                    self.ref_index(l, k, count, &known)?
                 } else {
                     -1
                 };

@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod luma;
 impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
     /// Read coefficient counts around the macroblock.
     fn count_borders(&mut self, planes: usize) {
@@ -110,6 +111,10 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             self.chroma_residual(cbp, &mut flags)?
         }
         self.grid.cbp[at] = flags;
+        self.store_counts(at, planes, large);
+        Some(())
+    }
+    fn store_counts(&mut self, at: usize, planes: usize, large: bool) {
         let counts = &mut self.grid.counts[at];
         for p in 0..planes {
             for y in 0..4 {
@@ -130,7 +135,6 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             }
         }
         self.grid.coded[at] = coded;
-        Some(())
     }
     /// Whether samples are coded without transform and quantization.
     pub fn lossless(&self) -> bool {
@@ -147,137 +151,6 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             self.bias[0],
             self.bias[1],
         )
-    }
-    fn luma_residual(&mut self, p: usize, cbp: usize, whole: bool, flags: &mut u16) -> Fault {
-        let field = self.s.field as usize;
-        let cabac = self.i.pps.cabac;
-        let intra = self.kind & INTRA != 0;
-        let q = if p == 0 {
-            self.qp
-        } else {
-            self.chroma_quantizer(p)
-        };
-        // Keep plain levels when the reconstruction does the scaling.
-        let plain = self.lossless() || self.switching();
-        let shift = (q / 6) as u32;
-        // Lists for the planes of 4:4:4 pictures follow each other.
-        let list = p + if self.i.sps.separate {
-            self.luma_plane()
-        } else {
-            0
-        };
-        let pps = self.i.pps;
-        let four = &pps.scales.four[list + if intra { 0 } else { 3 }][q as usize % 6];
-        let category = [0, 6, 10][p];
-        // Intra residuals of partitioned slices come from another reader.
-        let source = if !self.i.header.partitioned {
-            0
-        } else if intra {
-            1
-        } else {
-            2
-        };
-        let coeffs: &mut [i32; 256] = (&mut self.coeffs[p * 256..][..256]).try_into().unwrap();
-        let counts = &mut self.counts[p];
-        let scan = &SCAN4[field];
-        if whole {
-            let mut dc = [0; 16];
-            let put = |i: usize, v: i32| dc[scan[i & 15] as usize] = v;
-            let n = if cabac {
-                let near = |m: Option<usize>| {
-                    m.map_or(intra, |m| self.grid.cbp[m] >> (8 + p) & 1 != 0) as usize
-                };
-                let c =
-                    CODED_BASE[category] + near(self.s.left.map(|m| m[0])) + 2 * near(self.s.top);
-                if self.e.bin(&mut self.ctx[c]) != 0 {
-                    self.e.block(&mut self.ctx, category, self.s.field, 16, put)
-                } else {
-                    0
-                }
-            } else {
-                vlc::block(&mut self.r[source], nearby(counts, 12), 16, put)?
-            };
-            if n > 0 {
-                *flags |= 256 << p;
-                if !plain {
-                    dc = super::super::transform::luma_dc(&dc, four[0] << shift)
-                }
-                for (k, c) in coeffs.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                    let (x, y) = BLOCK[k];
-                    c[0] = dc[y * 4 + x]
-                }
-            }
-        }
-        if self.kind & LARGE != 0 {
-            let eight = &pps.scales.eight[list * 2 + !intra as usize][q as usize % 6];
-            let scan = &SCAN8[field];
-            for k in 0..4 {
-                if cbp >> k & 1 == 0 {
-                    continue;
-                }
-                let (x, y) = BLOCK[k * 4];
-                let at = cell(x, y);
-                let c: &mut [i32; 64] = (&mut coeffs[k * 64..][..64]).try_into().unwrap();
-                let mut put = |i: usize, v: i32| {
-                    let i = scan[i & 63] as usize;
-                    c[i] = if plain {
-                        v
-                    } else {
-                        (v.wrapping_mul(eight[i]) << shift).wrapping_add(32) >> 6
-                    }
-                };
-                if cabac {
-                    let category = [5, 9, 13][p];
-                    let mut n = 0;
-                    if self.format != 3 || {
-                        let c = (counts[at - 1] != 0) as usize + 2 * (counts[at - 8] != 0) as usize;
-                        self.e.bin(&mut self.ctx[CODED_BASE[category] + c]) != 0
-                    } {
-                        n = self.e.block(&mut self.ctx, category, self.s.field, 64, put)
-                    }
-                    for at in [at, at + 1, at + 8, at + 9] {
-                        counts[at] = n as u8
-                    }
-                } else {
-                    for (j, at) in [at, at + 1, at + 8, at + 9].into_iter().enumerate() {
-                        let near = nearby(counts, at);
-                        let n =
-                            vlc::block(&mut self.r[source], near, 16, |i, v| put(4 * i + j, v))?;
-                        counts[at] = n as u8
-                    }
-                }
-            }
-            return Some(());
-        }
-        let first = whole as usize;
-        for k in 0..16 {
-            if cbp >> (k / 4) & 1 == 0 {
-                continue;
-            }
-            let (x, y) = BLOCK[k];
-            let at = cell(x, y);
-            let c: &mut [i32; 16] = (&mut coeffs[k * 16..][..16]).try_into().unwrap();
-            let put = |i: usize, v: i32| {
-                let i = scan[(i + first) & 15] as usize;
-                c[i] = if plain {
-                    v
-                } else {
-                    (v.wrapping_mul(four[i]) << shift).wrapping_add(8) >> 4
-                }
-            };
-            counts[at] = if cabac {
-                let category = category + 2 - first;
-                let c = (counts[at - 1] != 0) as usize + 2 * (counts[at - 8] != 0) as usize;
-                if self.e.bin(&mut self.ctx[CODED_BASE[category] + c]) == 0 {
-                    continue;
-                }
-                self.e
-                    .block(&mut self.ctx, category, self.s.field, 16 - first, put)
-            } else {
-                vlc::block(&mut self.r[source], nearby(counts, at), 16 - first, put)?
-            } as u8
-        }
-        Some(())
     }
     fn chroma_residual(&mut self, cbp: usize, flags: &mut u16) -> Fault {
         let cabac = self.i.pps.cabac;

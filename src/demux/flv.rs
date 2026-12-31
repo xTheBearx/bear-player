@@ -55,6 +55,114 @@ pub struct Reader {
     last: [i64; 2],
     count: usize,
 }
+struct Tag<'a> {
+    h: &'a [u8],
+    body: u64,
+    n: u64,
+    time: f64,
+}
+
+fn video_header(h: &[u8]) -> Option<(Codec, String, u8, u64)> {
+    let first = h[11];
+    Some(if first & 128 != 0 {
+        let four = h.get(12..16)?;
+        let codec = match four {
+            b"avc1" => Codec::Avc,
+            b"hvc1" => Codec::Hevc,
+            b"av01" => Codec::Av1,
+            b"vp09" => Codec::Vp9,
+            b"vp08" => Codec::Vp8,
+            b"vvc1" => Codec::Vvc,
+            _ => Codec::Other("Unknown video".into()),
+        };
+        let tag = String::from_utf8_lossy(four).into_owned();
+        (codec, tag, first & 15, 5)
+    } else {
+        legacy_video(first, h[12])
+    })
+}
+fn legacy_video(first: u8, second: u8) -> (Codec, String, u8, u64) {
+    let codec = match first & 15 {
+        7 => Codec::Avc,
+        12 => Codec::Hevc,
+        2 => Codec::Mpeg4(Flavour::Flash),
+        4 => Codec::Vp6(Form::Flash),
+        5 => Codec::Vp6(Form::Alpha),
+        3 | 6 => Codec::Other("Screen video".into()),
+        _ => Codec::Other("Unknown video".into()),
+    };
+    let (packet, at) = match first & 15 {
+        7 | 12 => (second, 2),
+        // A byte tells what to trim.
+        4 | 5 => (1, 2),
+        _ => (1, 1),
+    };
+    (codec, format!("{}", first & 15), packet, at)
+}
+fn configure(t: &mut Track, b: &[u8]) {
+    let mut data = b.to_vec();
+    if t.codec == Codec::Av1 {
+        data.drain(..4.min(data.len()));
+    }
+    if t.private.is_empty() {
+        t.private = data
+    } else if t.private != data && t.changes.last().is_none_or(|c| c.1 != data) && !data.is_empty()
+    {
+        t.changes.push((t.packets.len(), data))
+    }
+}
+fn audio_header(h: &[u8]) -> Option<(Codec, u8, u64)> {
+    let first = h[11];
+    let format = first >> 4;
+    Some(match format {
+        10 => (Codec::Aac, h[12], 2),
+        2 | 14 => (Codec::Mpa, 1, 1),
+        0 | 1 | 3 | 7 | 8 => (Codec::Pcm, 1, 1),
+        9 => {
+            let codec = extended_audio(h.get(12..16)?);
+            (codec, first & 15, 5)
+        }
+        4..=6 => (Codec::Other("Nellymoser".into()), 1, 1),
+        11 => (Codec::Other("Speex".into()), 1, 1),
+        _ => (Codec::Other("Unknown audio".into()), 1, 1),
+    })
+}
+
+fn extended_audio(four: &[u8]) -> Codec {
+    match four {
+        b"Opus" => Codec::Opus,
+        b"fLaC" => Codec::Flac,
+        b"ac-3" | b"ec-3" => Codec::Dolby,
+        b".mp3" => Codec::Mpa,
+        b"mp4a" => Codec::Aac,
+        _ => Codec::Other("Unknown audio".into()),
+    }
+}
+fn sound(first: u8, codec: Codec) -> Track {
+    let format = first >> 4;
+    let mut t = Track::new(codec, format!("{format}"));
+    t.id = 1;
+    t.rate = [5512, 11025, 22050, 44100][(first >> 2 & 3) as usize];
+    t.channels = 1 + (first & 1) as usize;
+    if t.codec == Codec::Pcm {
+        let (kind, bits) = match format {
+            7 => (6, 8),
+            8 => (7, 8),
+            _ => (1, 8 << (first >> 1 & 1)),
+        };
+        if kind != 1 {
+            t.rate = 8000
+        }
+        t.bits = bits;
+        t.pcm = pcm::Format::new(t.rate, bits, kind, false, mix::wave_order(t.channels));
+        if format == 1 {
+            t.codec = Codec::Other("Flash ADPCM".into())
+        }
+    }
+
+    t
+}
+
 impl Reader {
     pub fn new(input: &mut Input) -> Self {
         Self {
@@ -72,42 +180,49 @@ impl Reader {
             count: 0,
         }
     }
+
     fn tag(&mut self, input: &mut Input) -> Option<()> {
-        let end = self.end;
-        let Self {
-            layout,
-            pos,
-            gaps,
-            wide,
-            audio,
-            video,
-            last,
-            count,
-            ..
-        } = self;
-        let h = input.peek(*pos, 32).to_vec();
+        let h = input.peek(self.pos, 32).to_vec();
         if !plausible(&h) {
-            layout.damaged = true;
-            *gaps += 1;
-            match input.find(*pos + 1, end, 32, |b| {
-                plausible(b) && matches!(b[0], 8 | 9) && number(&b[1..4]) > 4
-            }) {
-                Some(p) => *pos = p,
-                None => *pos = end,
-            }
+            self.resync(input);
             return Some(());
         }
         let n = number(&h[1..4]);
-        let body = *pos + 11;
-        *pos = body + n + 4;
-        if body + n > end {
-            layout.damaged = true;
+        let body = self.pos + 11;
+        self.pos = body + n + 4;
+        if body + n > self.end {
+            self.layout.damaged = true;
             return Some(());
         }
-        *count += 1;
-        if *count > COUNT {
+        self.count += 1;
+        if self.count > COUNT {
             return None;
         }
+        let time = self.timestamp(&h);
+        let tag = Tag {
+            h: &h,
+            body,
+            n,
+            time,
+        };
+        match h[0] {
+            18 => script(&mut self.layout, input.get(body, n as usize)?),
+            9 => self.video_tag(input, tag)?,
+            _ => self.audio_tag(input, tag)?,
+        }
+        Some(())
+    }
+    fn resync(&mut self, input: &mut Input) {
+        self.layout.damaged = true;
+        self.gaps += 1;
+        self.pos = input
+            .find(self.pos + 1, self.end, 32, |b| {
+                plausible(b) && matches!(b[0], 8 | 9) && number(&b[1..4]) > 4
+            })
+            .unwrap_or(self.end);
+    }
+    fn timestamp(&mut self, h: &[u8]) -> f64 {
+        let Self { wide, last, .. } = self;
         let stamp = (h[7] as i64) << 24 | number(&h[4..7]) as i64;
         let kind = (h[0] == 9) as usize;
         let mut ms = stamp + *wide;
@@ -116,135 +231,69 @@ impl Reader {
             ms += 1 << 32
         }
         last[kind] = ms;
-        let time = ms as f64 / 1000.;
+        ms as f64 / 1000.
+    }
+
+    fn video_tag(&mut self, input: &mut Input, tag: Tag) -> Option<()> {
+        let Tag { h, body, n, time } = tag;
+        let Self {
+            layout,
+            gaps,
+            video,
+            ..
+        } = self;
         let first = h[11];
-        if h[0] == 18 {
-            let b = input.get(body, n as usize)?.to_vec();
-            script(layout, &b);
+        let key = first >> 4 & 7 == 1;
+        let (codec, tag, packet, mut at) = video_header(h)?;
+        if first >> 4 & 7 == 5 {
             return Some(());
         }
-        if h[0] == 9 {
-            // Frame type, codec or packet type, and where its data begins.
-            let key = first >> 4 & 7 == 1;
-            let (codec, tag, packet, mut at) = if first & 128 != 0 {
-                let four = &h[12..16];
-                let codec = match four {
-                    b"avc1" => Codec::Avc,
-                    b"hvc1" => Codec::Hevc,
-                    b"av01" => Codec::Av1,
-                    b"vp09" => Codec::Vp9,
-                    b"vp08" => Codec::Vp8,
-                    b"vvc1" => Codec::Vvc,
-                    _ => Codec::Other("Unknown video".into()),
-                };
-                let tag = String::from_utf8_lossy(four).into_owned();
-                (codec, tag, first & 15, 5)
-            } else {
-                let codec = match first & 15 {
-                    7 => Codec::Avc,
-                    12 => Codec::Hevc,
-                    2 => Codec::Mpeg4(Flavour::Flash),
-                    4 => Codec::Vp6(Form::Flash),
-                    5 => Codec::Vp6(Form::Alpha),
-                    3 | 6 => Codec::Other("Screen video".into()),
-                    _ => Codec::Other("Unknown video".into()),
-                };
-                let (packet, at) = match first & 15 {
-                    7 | 12 => (h[12], 2),
-                    // A byte tells what to trim.
-                    4 | 5 => (1, 2),
-                    _ => (1, 1),
-                };
-                (codec, format!("{}", first & 15), packet, at)
-            };
-            if first >> 4 & 7 == 5 {
-                return Some(());
-            }
-            let (i, seen) = *video.get_or_insert_with(|| {
-                layout.tracks.push(Track::new(codec.clone(), tag));
-                (layout.tracks.len() - 1, 0)
-            });
-            let t = &mut layout.tracks[i];
-            if t.codec != codec {
-                return Some(());
-            }
-            if let (Codec::Vp6(_), 0) = (&codec, t.packets.len()) {
-                t.private = vec![h[12]]
-            }
-            let mut shift = 0;
-            let nals = matches!(codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
-            if nals && (first & 128 == 0 || packet == 1) {
-                shift = (number(&h[11 + at as usize..14 + at as usize]) as i32) << 8 >> 8;
-                at += 3
-            }
-            let size = n.saturating_sub(at);
-            match packet {
-                0 => {
-                    let mut data = input.get(body + at, size as usize)?.to_vec();
-                    if codec == Codec::Av1 {
-                        data.drain(..4.min(data.len()));
-                    }
-                    if t.private.is_empty() {
-                        t.private = data
-                    } else if t.private != data
-                        && t.changes.last().is_none_or(|c| c.1 != data)
-                        && !data.is_empty()
-                    {
-                        t.changes.push((t.packets.len(), data))
-                    }
-                }
-                1 | 3 if size > 0 => {
-                    let mut p = Packet::new(body + at, size as usize, time + shift as f64 / 1000.);
-                    p.key = key;
-                    p.broken = seen != *gaps;
-                    *video = Some((i, *gaps));
-                    t.packets.push(p)
-                }
-                _ => (),
-            }
+        let (i, seen) = *video.get_or_insert_with(|| {
+            layout.tracks.push(Track::new(codec.clone(), tag));
+            (layout.tracks.len() - 1, 0)
+        });
+        let t = &mut layout.tracks[i];
+        if t.codec != codec {
             return Some(());
         }
-        let format = first >> 4;
-        let (codec, packet, at) = match format {
-            10 => (Codec::Aac, h[12], 2),
-            2 | 14 => (Codec::Mpa, 1, 1),
-            0 | 1 | 3 | 7 | 8 => (Codec::Pcm, 1, 1),
-            9 => {
-                let codec = match &h[12..16] {
-                    b"Opus" => Codec::Opus,
-                    b"fLaC" => Codec::Flac,
-                    b"ac-3" | b"ec-3" => Codec::Dolby,
-                    b".mp3" => Codec::Mpa,
-                    b"mp4a" => Codec::Aac,
-                    _ => Codec::Other("Unknown audio".into()),
-                };
-                (codec, first & 15, 5)
+        if let (Codec::Vp6(_), 0) = (&codec, t.packets.len()) {
+            t.private = vec![h[12]]
+        }
+        let mut shift = 0;
+        let nals = matches!(codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
+        if nals && (first & 128 == 0 || packet == 1) {
+            shift = (number(h.get(11 + at as usize..14 + at as usize)?) as i32) << 8 >> 8;
+            at += 3
+        }
+        let size = n.saturating_sub(at);
+        match packet {
+            0 => {
+                configure(t, input.get(body + at, size as usize)?);
             }
-            4..=6 => (Codec::Other("Nellymoser".into()), 1, 1),
-            11 => (Codec::Other("Speex".into()), 1, 1),
-            _ => (Codec::Other("Unknown audio".into()), 1, 1),
-        };
+            1 | 3 if size > 0 => {
+                let mut p = Packet::new(body + at, size as usize, time + shift as f64 / 1000.);
+                p.key = key;
+                p.broken = seen != *gaps;
+                *video = Some((i, *gaps));
+                t.packets.push(p)
+            }
+            _ => (),
+        }
+
+        Some(())
+    }
+    fn audio_tag(&mut self, input: &mut Input, tag: Tag) -> Option<()> {
+        let Tag { h, body, n, time } = tag;
+        let Self {
+            layout,
+            gaps,
+            audio,
+            ..
+        } = self;
+        let first = h[11];
+        let (codec, packet, at) = audio_header(h)?;
         let (i, seen) = *audio.get_or_insert_with(|| {
-            let mut t = Track::new(codec.clone(), format!("{format}"));
-            t.id = 1;
-            t.rate = [5512, 11025, 22050, 44100][(first >> 2 & 3) as usize];
-            t.channels = 1 + (first & 1) as usize;
-            if codec == Codec::Pcm {
-                let (kind, bits) = match format {
-                    7 => (6, 8),
-                    8 => (7, 8),
-                    _ => (1, 8 << (first >> 1 & 1)),
-                };
-                if kind != 1 {
-                    t.rate = 8000
-                }
-                t.bits = bits;
-                t.pcm = pcm::Format::new(t.rate, bits, kind, false, mix::wave_order(t.channels));
-                if format == 1 {
-                    t.codec = Codec::Other("Flash ADPCM".into())
-                }
-            }
-            layout.tracks.push(t);
+            layout.tracks.push(sound(first, codec.clone()));
             (layout.tracks.len() - 1, 0)
         });
         let t = &mut layout.tracks[i];
@@ -319,7 +368,7 @@ impl Walk for Reader {
             // The size of a tag follows it once more.
             loop {
                 pos = input.find(pos, self.end, 32, plausible)?;
-                let n = 11 + number(&input.get(pos + 1, 3)?.to_vec());
+                let n = 11 + number(input.get(pos + 1, 3)?);
                 if input.get(pos + n, 4).is_some_and(|b| number(b) == n) {
                     break;
                 }
@@ -343,4 +392,25 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut reader = Reader::new(input);
     while reader.step(input)? {}
     reader.finish()
+}
+
+#[test]
+fn truncated_enhanced_headers_do_not_consume_the_next_tag() {
+    let mut h = [0; 15];
+    h[11] = 0x91;
+    assert!(audio_header(&h).is_none());
+    assert!(video_header(&h).is_none());
+}
+
+#[test]
+fn tag_clock_rolls_forward_independently_of_the_codec() {
+    let mut input = Input::new(Box::new(std::io::Cursor::new(Vec::<u8>::new()))).unwrap();
+    let mut reader = Reader::new(&mut input);
+    let mut header = [0; 12];
+    header[0] = 9;
+    header[4..8].fill(255);
+    let first = reader.timestamp(&header);
+    header[4..8].fill(0);
+    let second = reader.timestamp(&header);
+    assert!((second - first - 0.001).abs() < 1e-8);
 }

@@ -30,6 +30,31 @@ fn chroma_qp(qp: i32, format: usize) -> i32 {
         [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37][(qp - 30) as usize]
     }
 }
+fn intra_mode(a: usize, b: usize, predicted: bool, index: usize) -> usize {
+    let mut list = if a == b {
+        if a < 2 {
+            [0, 1, 26]
+        } else {
+            [a, 2 + (a + 29) % 32, 2 + (a - 1) % 32]
+        }
+    } else {
+        let third = if a != 0 && b != 0 {
+            0
+        } else if a != 1 && b != 1 {
+            1
+        } else {
+            26
+        };
+        [a, b, third]
+    };
+    if predicted {
+        list[index]
+    } else {
+        list.sort_unstable();
+        list.iter()
+            .fold(index, |mode, &c| mode + usize::from(mode >= c))
+    }
+}
 /// One decoding thread's state for a run of coding tree blocks.
 pub struct Worker<'a> {
     pub r: Cabac<'a>,
@@ -66,8 +91,8 @@ pub struct State {
     depth: usize,
     split: bool,
 }
-/// Coded block flags: two chroma blocks above each other per component.
-type Flags = [[bool; 2]; 2];
+mod reconstruction;
+use reconstruction::Node;
 impl Worker<'_> {
     pub fn known(&self, x: usize, y: usize, nx: isize, ny: isize) -> bool {
         if nx < 0 || ny < 0 || nx as usize >= self.s.w || ny as usize >= self.s.h {
@@ -104,42 +129,47 @@ impl Worker<'_> {
                     if !self.h.sao[uv] {
                         continue;
                     }
-                    let mut v = if i == 2 { values[1] } else { Sao::default() };
-                    if i < 2 && self.r.bin(SAOT) {
-                        v.kind = 1 + self.r.bypass() as u8
-                    }
-                    if v.kind == 0 {
-                        continue;
-                    }
-                    let max = (1 << (self.s.depth[uv].min(10) - 5)) - 1;
-                    for a in &mut v.offset {
-                        *a = 0;
-                        while *a < max && self.r.bypass() {
-                            *a += 1
-                        }
-                    }
-                    if v.kind == 1 {
-                        for a in &mut v.offset {
-                            if *a > 0 && self.r.bypass() {
-                                *a = -*a
-                            }
-                        }
-                        v.start = self.r.raw(5) as u8
-                    } else {
-                        v.offset[2] *= -1;
-                        v.offset[3] *= -1;
-                        if i < 2 {
-                            v.start = self.r.raw(2) as u8
-                        }
-                    }
-                    for a in &mut v.offset {
-                        *a <<= self.p.sao_shift[uv]
-                    }
-                    values[i] = v
+                    values[i] = self.sao_plane(i, values[1])
                 }
             }
         }
         self.pic.sao[k] = values
+    }
+    // The second chroma plane shares the type and edge class with the first.
+    fn sao_plane(&mut self, i: usize, first: Sao) -> Sao {
+        let uv = i.min(1);
+        let mut v = if i == 2 { first } else { Sao::default() };
+        if i < 2 && self.r.bin(SAOT) {
+            v.kind = 1 + self.r.bypass() as u8
+        }
+        if v.kind == 0 {
+            return v;
+        }
+        let max = (1 << (self.s.depth[uv].min(10) - 5)) - 1;
+        for a in &mut v.offset {
+            *a = 0;
+            while *a < max && self.r.bypass() {
+                *a += 1
+            }
+        }
+        if v.kind == 1 {
+            for a in &mut v.offset {
+                if *a > 0 && self.r.bypass() {
+                    *a = -*a
+                }
+            }
+            v.start = self.r.raw(5) as u8
+        } else {
+            v.offset[2] *= -1;
+            v.offset[3] *= -1;
+            if i < 2 {
+                v.start = self.r.raw(2) as u8
+            }
+        }
+        for a in &mut v.offset {
+            *a <<= self.p.sao_shift[uv]
+        }
+        v
     }
     fn qp_delta(&mut self) -> Option<()> {
         let mut n = 0;
@@ -271,7 +301,7 @@ impl Worker<'_> {
         }
         if residual {
             self.state.depth = limit;
-            self.transforms(x, y, l, 0, 0, 0, (x, y), [[true; 2]; 2])?
+            self.transforms(Node::root(x, y, l), [[true; 2]; 2])?
         }
         let qp = self.qp as i8;
         self.pic.fill(x, y, n, |c, i| c.qp[i] = qp);
@@ -311,9 +341,9 @@ impl Worker<'_> {
         for v in &mut predicted[..count] {
             *v = self.r.bin(PREV)
         }
-        for i in 0..count {
+        for (i, &is_predicted) in predicted[..count].iter().enumerate() {
             let (px, py) = (x + i % 2 * size, y + i / 2 * size);
-            let index = if predicted[i] {
+            let index = if is_predicted {
                 if !self.r.bypass() {
                     0
                 } else {
@@ -335,32 +365,14 @@ impl Worker<'_> {
             } else {
                 near(px as isize, py as isize - 1)
             };
-            let mut list = if a == b {
-                if a < 2 {
-                    [0, 1, 26]
-                } else {
-                    [a, 2 + (a + 29) % 32, 2 + (a - 1) % 32]
-                }
-            } else {
-                let third = if a != 0 && b != 0 {
-                    0
-                } else if a != 1 && b != 1 {
-                    1
-                } else {
-                    26
-                };
-                [a, b, third]
-            };
-            let mode = if predicted[i] {
-                list[index]
-            } else {
-                list.sort_unstable();
-                list.iter()
-                    .fold(index, |mode, &c| mode + usize::from(mode >= c))
-            };
+            let mode = intra_mode(a, b, is_predicted, index);
             self.state.modes[i] = mode;
             self.pic.fill(px, py, size, |c, i| c.modes[i] = mode as u8);
         }
+        self.chroma_directions(count)
+    }
+
+    fn chroma_directions(&mut self, count: usize) {
         if self.s.format == 0 {
             return;
         }
@@ -388,338 +400,7 @@ impl Worker<'_> {
             self.state.derived = [self.state.derived[0]; 4]
         }
     }
-    #[allow(clippy::too_many_arguments)]
-    fn transforms(
-        &mut self,
-        x: usize,
-        y: usize,
-        l: usize,
-        d: usize,
-        index: usize,
-        part: usize,
-        base: (usize, usize),
-        mut flags: Flags,
-    ) -> Option<()> {
-        let s = self.s;
-        let split =
-            if l <= s.max_t && l > s.min_t && d < self.state.depth && !(self.state.small && d == 0)
-            {
-                self.r.bin(TSPLIT + 5 - l)
-            } else {
-                l > s.max_t || self.state.small && d == 0 || self.state.split && d == 0
-            };
-        if s.format == 0 {
-            flags = [[false; 2]; 2]
-        } else if l > 2 || s.format == 3 {
-            for f in &mut flags {
-                if !f.contains(&true) {
-                    continue;
-                }
-                let context = if d == 4 { DEEP } else { CHROMA + d };
-                f[0] = self.r.bin(context);
-                f[1] = s.format == 2 && (!split || l == 3) && self.r.bin(context)
-            }
-        }
-        if split {
-            let half = 1 << (l - 1);
-            for i in 0..4 {
-                self.transforms(
-                    x + i % 2 * half,
-                    y + i / 2 * half,
-                    l - 1,
-                    d + 1,
-                    i,
-                    if d == 0 { i } else { part },
-                    (x, y),
-                    flags,
-                )?
-            }
-            return Some(());
-        }
-        let any = flags.as_flattened().contains(&true);
-        let luma = if !self.state.inter || d != 0 || any {
-            self.r.bin(LUMA + usize::from(d == 0))
-        } else {
-            true
-        };
-        let n = 1 << l;
-        self.pic.mark(x, y, n, n, Canvas::UNITS);
-        if luma {
-            self.pic.fill(x, y, n, |c, i| c.info[i] |= Canvas::CODED)
-        }
-        if luma || any {
-            if self.p.qdepth.is_some() && !self.state.delta {
-                self.qp_delta()?
-            }
-            if self.h.chroma_offsets && any && !self.state.lossless && !self.state.offset {
-                let mut offsets = [0; 2];
-                if self.r.bin(UVQP) {
-                    let mut i = 0;
-                    while i + 1 < self.p.chroma_list.len() && self.r.bin(UVQPI) {
-                        i += 1
-                    }
-                    offsets = self.p.chroma_list[i]
-                }
-                self.state.offsets = offsets;
-                self.state.offset = true
-            }
-        }
-        let mode = if self.state.small {
-            self.state.modes[part]
-        } else {
-            self.state.modes[0]
-        };
-        self.component(x, y, (x, y), l, 0, luma, mode, 0)?;
-        if s.format == 0 {
-            return Some(());
-        }
-        let (dx, dy) = s.sub();
-        let (at, size) = if s.format == 3 {
-            ((x, y), l)
-        } else if l > 2 {
-            ((x, y), l - 1)
-        } else if index == 3 {
-            (base, 2)
-        } else {
-            return Some(());
-        };
-        let mode = self.state.chroma[part];
-        let cross = self.p.cross && luma && (self.state.inter || self.state.derived[part]);
-        for c in 1..3 {
-            let mut weight = 0;
-            if cross {
-                let mut n = 0;
-                while n < 4 && self.r.bin(RES + 4 * (c - 1) + n) {
-                    n += 1
-                }
-                if n > 0 {
-                    weight = 1 << (n - 1);
-                    if self.r.bin(RESSIGN + c - 1) {
-                        weight = -weight
-                    }
-                }
-            }
-            for i in 0..if s.format == 2 { 2 } else { 1 } {
-                let (cx, cy) = (at.0 / dx, at.1 / dy + (i << size));
-                self.component(
-                    cx,
-                    cy,
-                    (at.0, at.1 + ((i << size) * dy)),
-                    size,
-                    c,
-                    flags[c - 1][i],
-                    mode,
-                    weight,
-                )?
-            }
-        }
-        Some(())
-    }
-    fn intra(
-        &mut self,
-        x: usize,
-        y: usize,
-        (lx, ly): (usize, usize),
-        l: usize,
-        c: usize,
-        mode: usize,
-    ) {
-        let s = self.s;
-        let n = 1usize << l;
-        let (dx, dy) = if c == 0 { (1, 1) } else { s.sub() };
-        // Neighbours are known in units of 4x4 luma cells.
-        let unit = 4 / dx.max(dy);
-        let side = 2 * n / unit;
-        let mut known = [false; 65];
-        let (nx, ny) = (lx as isize, ly as isize);
-        let (w, h) = ((n * dx) as isize, (n * dy) as isize);
-        let left = self.known(lx, ly, nx - 1, ny);
-        let above = self.known(lx, ly, nx, ny - 1);
-        let corner = self.known(lx, ly, nx - 1, ny - 1);
-        let below = self.known(lx, ly, nx - 1, ny + h);
-        let beside = self.known(lx, ly, nx + w, ny - 1);
-        let rows = (s.h - ly).div_ceil(dy) / unit;
-        let cols = (s.w - lx).div_ceil(dx) / unit;
-        for i in 0..side {
-            // Units counted away from the corner.
-            let far = side / 2 <= i;
-            known[side - 1 - i] = (if far { below } else { left }) && i < rows;
-            known[side + 1 + i] = (if far { beside } else { above }) && i < cols;
-        }
-        known[side] = corner;
-        if self.p.constrained {
-            let intra =
-                |x: usize, y: usize| self.pic.info[self.pic.cell(x, y)] & Canvas::INTRA != 0;
-            for i in 0..side {
-                let k = i * unit;
-                known[side - 1 - i] &= lx > 0 && intra(lx - 1, (ly + k * dy).min(s.h - 1));
-                known[side + 1 + i] &= ly > 0 && intra((lx + k * dx).min(s.w - 1), ly - 1);
-            }
-            known[side] &= lx > 0 && ly > 0 && intra(lx - 1, ly - 1)
-        }
-        let plane = &mut self.pic.planes[c];
-        let depth = s.depth[c.min(1)];
-        let stride = plane.stride;
-        // The line above is not finished yet.
-        let first = y.saturating_sub(1) * stride;
-        let at = y * stride + x - first;
-        let data = plane.data.from(first);
-        let mut line = intra::gather(data, stride, at, n, unit, &known[..2 * side + 1], depth);
-        intra::predict(
-            data,
-            stride,
-            at,
-            &mut line,
-            intra::Shape {
-                n,
-                mode,
-                depth,
-                luma: c == 0,
-                smooth: (c == 0 || s.format == 3) && !s.range.unsmoothed,
-                strong: s.smoothing && c == 0,
-                exact: s.range.implicit && self.state.lossless,
-            },
-        )
-    }
-    /// Predict and reconstruct one block of one component.
-    #[allow(clippy::too_many_arguments)]
-    fn component(
-        &mut self,
-        x: usize,
-        y: usize,
-        luma: (usize, usize),
-        l: usize,
-        c: usize,
-        coded: bool,
-        mode: usize,
-        weight: i32,
-    ) -> Option<()> {
-        let s = self.s;
-        let n = 1usize << l;
-        let area = n * n;
-        if !self.state.inter {
-            self.intra(x, y, luma, l, c, mode)
-        }
-        let depth = s.depth[c.min(1)];
-        let keep = c == 0 && self.p.cross;
-        if keep && !coded {
-            self.luma[..area].fill(0)
-        }
-        if !coded && weight == 0 {
-            return Some(());
-        }
-        if coded {
-            self.coefficients(l, c, depth, mode)?
-        }
-        if keep {
-            self.luma[..area].copy_from_slice(&self.block[..area])
-        }
-        if weight != 0 {
-            for (a, b) in self.block[..area].iter_mut().zip(&self.luma[..area]) {
-                *a += (weight * ((b << depth) >> s.depth[0])) >> 3
-            }
-        }
-        let plane = &mut self.pic.planes[c];
-        let at = y * plane.stride + x;
-        transform::add(
-            plane.data.from(at),
-            plane.stride,
-            self.block,
-            n,
-            ((1u32 << depth) - 1) as i32,
-        );
-        self.block[..area].fill(0);
-        Some(())
-    }
-    /// Read a block and turn its coefficients into a residual.
-    fn coefficients(&mut self, l: usize, c: usize, depth: usize, mode: usize) -> Option<()> {
-        let s = self.s;
-        let n = 1usize << l;
-        let area = n * n;
-        let inter = self.state.inter;
-        let offset = 6 * (depth as i32 - 8);
-        let qp = if c == 0 {
-            self.qp
-        } else {
-            let sum = self.qp + self.h.chroma[c - 1] + self.state.offsets[c - 1];
-            chroma_qp(sum.clamp(-offset, 57), s.format)
-        } + offset;
-        let scan = if !inter && (l == 2 || l == 3 && (c == 0 || s.format == 3)) {
-            match mode {
-                6..=14 => 2,
-                22..=30 => 1,
-                _ => 0,
-            }
-        } else {
-            0
-        };
-        let scaling = s.scaling.as_deref().map(|standard| {
-            let lists = self.p.scaling.as_deref().unwrap_or(standard);
-            lists.0[l - 2][3 * inter as usize + c].as_slice()
-        });
-        let lossless = self.state.lossless;
-        let o = Coding {
-            l,
-            c,
-            scan,
-            inter,
-            lossless,
-            mode,
-            hide: self.p.hide,
-            skip: self.p.skip.then_some(self.p.skip_size),
-            qp,
-            depth,
-            scaling,
-            range: s.range,
-        }
-        .read(&mut self.r, self.block)?;
-        let range = if s.range.extended {
-            15.max(depth + 6)
-        } else {
-            15
-        };
-        let shift = (20 - depth as i32).max(if s.range.extended { 11 } else { 0 }) as u32;
-        let block = &mut *self.block;
-        let rotate = s.range.rotation && l == 2 && !inter;
-        if lossless || o.skipped {
-            if rotate {
-                block[..area].reverse()
-            }
-            if o.skipped {
-                let mut up = 5;
-                if s.range.extended {
-                    up = up.min(shift as usize - 2)
-                }
-                let up = up + l;
-                for v in &mut block[..area] {
-                    *v = ((((*v as i64) << up) + (1 << (shift - 1))) >> shift) as i32
-                }
-            }
-            match o.steps {
-                Some(false) => {
-                    for row in block[..area].chunks_exact_mut(n) {
-                        for i in 1..n {
-                            row[i] += row[i - 1]
-                        }
-                    }
-                }
-                Some(true) => {
-                    for i in n..area {
-                        block[i] += block[i - n]
-                    }
-                }
-                None => (),
-            }
-        } else {
-            let sine = !inter && c == 0 && l == 2;
-            if s.range.extended {
-                transform::extended(block, l, sine, shift, range)
-            } else if sine {
-                transform::sine(block, shift)
-            } else {
-                transform::inverse(block, l, o.cols, o.rows, shift)
-            }
-        }
-        Some(())
-    }
 }
+
+#[cfg(test)]
+mod tests;

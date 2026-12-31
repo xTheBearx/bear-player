@@ -155,7 +155,7 @@ impl<P: Sample> Slice<'_, '_, P> {
             let (base, step) = self.place(p, w, h);
             let (out, start) = self.planes[p].tail();
             let at = base - start;
-            intra::chroma(out, at, step, h, mode, near, left, self.max[1])?;
+            intra::chroma(out, (at, step, h), (mode, self.max[1]), (near, left))?;
             if self.lossless() && matches!(mode, 1 | 2) {
                 self.long_bypass(p, p, base, step, (w, h), mode == 2)
             }

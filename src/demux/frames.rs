@@ -568,7 +568,8 @@ impl Framer {
             // The type is in the second byte, and headers can be longer.
             (Scanner::Vvc(_), _) => match b.get(1) {
                 Some(v) if !matches!(v >> 3, 14..=16) => return 1024,
-                v => v.is_some() || return 2,
+                Some(_) => true,
+                None => return 2,
             },
             _ => false,
         };
@@ -1215,10 +1216,9 @@ pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
         scan.read(&read(input, &first, 1 << 12));
         refuse(t, scan.refused());
         let last = t.packets.len() - 1;
-        for i in 0..last {
-            let p = t.packets[i];
-            if p.size < 20 && scan.empty(&read(input, &p, 20)) {
-                t.packets[i].hidden = true
+        for p in &mut t.packets[..last] {
+            if p.size < 20 && scan.empty(&read(input, p, 20)) {
+                p.hidden = true
             }
         }
         return Some(());
@@ -1473,7 +1473,7 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
 #[test]
 fn durations_from_headers() {
     let t = Track::new(Codec::Opus, "");
-    assert_eq!(length(&t, &[0x78 | 0 << 2]), Some(0.02));
+    assert_eq!(length(&t, &[0x78]), Some(0.02));
     assert_eq!(length(&t, &[0xfc]), Some(0.02));
     assert_eq!(length(&t, &[3, 4]), Some(0.04));
 }

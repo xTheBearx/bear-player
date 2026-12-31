@@ -355,6 +355,58 @@ versions!(double, double_any, double_wide,
     (a: &mut Block<P>, b: &Block<P>,
     size: (usize, usize), by: (i32, i32, u32, i32), max: i32));
 
+#[cfg(test)]
+fn literal_pixel(data: &[u8], (i, j): (i32, i32), (fx, fy): (i32, i32)) -> i32 {
+    let at = |x: i32, y: i32| data[(y.clamp(0, 31) * 32 + x.clamp(0, 31)) as usize] as i32;
+    let row = |x: i32, y: i32| {
+        at(x - 2, y) + at(x + 3, y) - 5 * (at(x - 1, y) + at(x + 2, y))
+            + 20 * (at(x, y) + at(x + 1, y))
+    };
+    let col = |x: i32, y: i32| {
+        at(x, y - 2) + at(x, y + 3) - 5 * (at(x, y - 1) + at(x, y + 2))
+            + 20 * (at(x, y) + at(x, y + 1))
+    };
+    let c5 = |v: i32| ((v + 16) >> 5).clamp(0, 255);
+    let (g, b, h) = (at(i, j), c5(row(i, j)), c5(col(i, j)));
+    let (m, s) = (c5(col(i + 1, j)), c5(row(i, j + 1)));
+    let c = row(i, j - 2) + row(i, j + 3) - 5 * (row(i, j - 1) + row(i, j + 2))
+        + 20 * (row(i, j) + row(i, j + 1));
+    let c = ((c + 512) >> 10).clamp(0, 255);
+    let two = |a: i32, b: i32| (a + b + 1) >> 1;
+    match (fx, fy) {
+        (0, 0) => g,
+        (1, 0) => two(g, b),
+        (2, 0) => b,
+        (3, 0) => two(b, at(i + 1, j)),
+        (0, 1) => two(g, h),
+        (0, 2) => h,
+        (0, 3) => two(h, at(i, j + 1)),
+        (2, 1) => two(b, c),
+        (2, 2) => c,
+        (2, 3) => two(c, s),
+        (1, 2) => two(h, c),
+        (3, 2) => two(c, m),
+        (1, 1) => two(b, h),
+        (3, 1) => two(b, m),
+        (1, 3) => two(h, s),
+        _ => two(s, m),
+    }
+}
+
+#[cfg(test)]
+fn check_block(s: &Source<u8>, (px, py): (i32, i32), (fx, fy): (i32, i32), size: (usize, usize)) {
+    let mut out = [0; 256];
+    luma(s, px * 4 + fx, py * 4 + fy, size, &mut out, 255);
+    for y in 0..size.1 as i32 {
+        for x in 0..size.0 as i32 {
+            let (i, j) = (px + x, py + y);
+            let want = literal_pixel(s.data, (i, j), (fx, fy));
+            let have = out[(y * 16 + x) as usize] as i32;
+            assert_eq!(have, want, "{fx} {fy} at {i} {j}");
+        }
+    }
+}
+
 #[test]
 fn literal_interpolation() {
     // Compare with the formulas of the standard, inside and across borders.
@@ -367,53 +419,11 @@ fn literal_interpolation() {
         w: 32,
         h: 32,
     };
-    let at = |x: i32, y: i32| data[(y.clamp(0, 31) * 32 + x.clamp(0, 31)) as usize] as i32;
-    let row = |x: i32, y: i32| {
-        at(x - 2, y) + at(x + 3, y) - 5 * (at(x - 1, y) + at(x + 2, y))
-            + 20 * (at(x, y) + at(x + 1, y))
-    };
-    let col = |x: i32, y: i32| {
-        at(x, y - 2) + at(x, y + 3) - 5 * (at(x, y - 1) + at(x, y + 2))
-            + 20 * (at(x, y) + at(x, y + 1))
-    };
-    let c5 = |v: i32| ((v + 16) >> 5).clamp(0, 255);
     for (px, py) in [(10, 9), (-9, 27), (29, -3)] {
         for f in 0..16 {
             let (fx, fy) = (f % 4, f / 4);
             for size in [(16, 16), (8, 4), (4, 8)] {
-                let mut out = [0; 256];
-                luma(&s, px * 4 + fx, py * 4 + fy, size, &mut out, 255);
-                for y in 0..size.1 as i32 {
-                    for x in 0..size.0 as i32 {
-                        let (i, j) = (px + x, py + y);
-                        let (g, b, h) = (at(i, j), c5(row(i, j)), c5(col(i, j)));
-                        let (m, s) = (c5(col(i + 1, j)), c5(row(i, j + 1)));
-                        let c = row(i, j - 2) + row(i, j + 3) - 5 * (row(i, j - 1) + row(i, j + 2))
-                            + 20 * (row(i, j) + row(i, j + 1));
-                        let c = ((c + 512) >> 10).clamp(0, 255);
-                        let two = |a: i32, b: i32| (a + b + 1) >> 1;
-                        let want = match (fx, fy) {
-                            (0, 0) => g,
-                            (1, 0) => two(g, b),
-                            (2, 0) => b,
-                            (3, 0) => two(b, at(i + 1, j)),
-                            (0, 1) => two(g, h),
-                            (0, 2) => h,
-                            (0, 3) => two(h, at(i, j + 1)),
-                            (2, 1) => two(b, c),
-                            (2, 2) => c,
-                            (2, 3) => two(c, s),
-                            (1, 2) => two(h, c),
-                            (3, 2) => two(c, m),
-                            (1, 1) => two(b, h),
-                            (3, 1) => two(b, m),
-                            (1, 3) => two(h, s),
-                            _ => two(s, m),
-                        };
-                        let have = out[(y * 16 + x) as usize] as i32;
-                        assert_eq!(have, want, "{fx} {fy} at {i} {j}");
-                    }
-                }
+                check_block(&s, (px, py), (fx, fy), size);
             }
         }
     }

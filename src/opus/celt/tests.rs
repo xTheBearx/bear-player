@@ -14,19 +14,16 @@ fn singleton_pair_spends_one_raw_bit_per_available_channel() {
             seed: &mut seed,
         };
         let (mut left, mut right, mut keep) = ([0.], [0.], [0.]);
-        let mask = shape.pair(
-            &mut left,
-            &mut right,
-            0,
-            0,
-            1,
-            0,
-            0,
-            &[],
-            false,
-            1,
-            &mut keep,
-        );
+        let plan = Plan {
+            bits: 0,
+            lm: 0,
+            blocks: 1,
+            tf: 0,
+            log: 0,
+            low: &[],
+            fill: 1,
+        };
+        let mask = shape.pair((&mut left, &mut right), plan, false, &mut keep);
         assert_eq!((left, right, keep, mask), ([a], [b], [a], 1));
         assert_eq!(shape.remaining, budget - spent * 8);
         assert_eq!(range.raw_bits, spent as usize);
@@ -45,9 +42,16 @@ fn folded_stereo_keeps_mid_and_advances_one_seed_per_sample() {
         seed: &mut seed,
     };
     let (mut left, mut right, mut keep) = ([0.; 4], [0.; 4], [0.; 4]);
-    let mask = shape.pair(
-        &mut left, &mut right, 0, 1, 2, 0, 16, &[1.; 4], true, 1, &mut keep,
-    );
+    let plan = Plan {
+        bits: 0,
+        lm: 1,
+        blocks: 2,
+        tf: 0,
+        log: 16,
+        low: &[1.; 4],
+        fill: 1,
+    };
+    let mask = shape.pair((&mut left, &mut right), plan, true, &mut keep);
     assert_eq!(mask, 1);
     assert_eq!(seed, 2868466484);
     assert_eq!(range.raw_bits, 0);

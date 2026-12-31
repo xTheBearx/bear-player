@@ -79,6 +79,23 @@ fn scanner_agrees_with_decoder() {
     }
 }
 
+fn damage(nals: &mut Vec<Vec<u8>>, i: usize, round: usize, next: &mut impl FnMut() -> usize) {
+    let k = nals.len() - 1;
+    if i > 0 || round % 4 == 0 {
+        let n = nals[k].len();
+        match next() % 5 {
+            0 => nals[k].truncate(next() % n),
+            1 if k > 0 => drop(nals.remove(k)),
+            2 | 3 => {
+                for _ in 0..1 + next() % 4 {
+                    nals[k][next() % n] ^= 1 << (next() % 8)
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
 #[test]
 fn damaged_streams() {
     // Flip bits and drop or shorten units. Nothing may panic, and recovery
@@ -99,20 +116,7 @@ fn damaged_streams() {
                 };
                 for (i, (nals, _)) in units.iter().enumerate() {
                     let mut nals = nals.clone();
-                    let k = nals.len() - 1;
-                    if i > 0 || round % 4 == 0 {
-                        let n = nals[k].len();
-                        match next() % 5 {
-                            0 => nals[k].truncate(next() % n),
-                            1 if k > 0 => drop(nals.remove(k)),
-                            2 | 3 => {
-                                for _ in 0..1 + next() % 4 {
-                                    nals[k][next() % n] ^= 1 << (next() % 8)
-                                }
-                            }
-                            _ => (),
-                        }
-                    }
+                    damage(&mut nals, i, round, &mut next);
                     let before = m.frames.len();
                     let _ = d.packet(&mut m, &join(&nals), 0);
                     assert!(m.frames.len() <= before + 1);

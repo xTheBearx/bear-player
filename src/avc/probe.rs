@@ -213,7 +213,7 @@ impl Piece {
     /// The complete header, if it is valid.
     pub fn header(&self, sps: &Sps, pps: &Pps) -> Option<Start> {
         let mut r = Reader::new(&self.data);
-        let header = Header::parse(&mut r, self.head, sps, pps, false)?;
+        let header = Header::parse(&mut r, self.head, (sps, pps), false)?;
         let place = r.pos;
         let n = place.next_multiple_of(8) - place;
         Some(Start {
@@ -304,7 +304,7 @@ impl Bench {
         };
         if total > self.room
             || !h.kind.intra()
-            || Header::parse(&mut r, piece.head, sps, pps, false).is_none()
+            || Header::parse(&mut r, piece.head, (sps, pps), false).is_none()
         {
             return outcome(0, false);
         }
