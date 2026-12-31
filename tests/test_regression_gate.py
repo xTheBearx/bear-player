@@ -3,12 +3,55 @@
 import contextlib
 import io
 import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
 import compat
 import local
 import numpy as np
+import repair
+
+
+class RepairGateTests(unittest.TestCase):
+    def test_missing_reference_counts_the_group_too(self):
+        jobs = repair.select_jobs([])
+        self.assertEqual(repair.missing_cases(jobs), [])
+        self.assertEqual(len(set(jobs)), len(jobs))
+        group, name = "near", "hevc-aac.mp4"
+        jobs.remove((group, name))
+        self.assertIn(("given", name), jobs)
+        self.assertEqual(repair.missing_cases(jobs), [(group, name)])
+
+    def test_unavailable_encoders_remain_in_total(self):
+        missing = subprocess.CompletedProcess([], 0, "")
+        with (
+            patch("sys.argv", ["repair.py"]),
+            patch.object(repair, "run", return_value=missing),
+            patch.object(repair, "exercise", return_value=96) as exercise,
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(repair.main(), 2)
+            self.assertEqual(len(exercise.call_args.args[0]), 96)
+            self.assertIn("96 of 100 repaired, 4 unavailable", out.getvalue())
+
+    def test_no_matching_cases_does_not_pass(self):
+        with (
+            patch("sys.argv", ["repair.py", "unknown-case"]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(repair.main(), 2)
+
+    def test_a_repair_failure_stays_a_failure(self):
+        encoders = subprocess.CompletedProcess([], 0, "libopenh264 libkvazaar")
+        with (
+            patch("sys.argv", ["repair.py", "given", "avc-aac.mp4"]),
+            patch.object(repair, "run", return_value=encoders),
+            patch.object(repair, "exercise", side_effect=[0, 1]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(repair.main(), 1)
+            self.assertEqual(repair.main(), 0)
 
 
 class GateTests(unittest.TestCase):

@@ -14,3 +14,5 @@
 - Preserve saved settings and history when startup cannot read them.
 - Keep dialog keys inside the editor and ignore outdated storage results.
 - Protect playlist edits when opening files and replacing a queue.
+- Keep a slow import with its original tab and restore the saved position
+  when opening a bookmark.

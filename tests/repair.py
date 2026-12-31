@@ -19,6 +19,7 @@ A repaired file must decode to the same pictures and sound with FFmpeg. Only
 when the depth of colours has to be guessed they may differ a little.
 """
 
+import json
 import os, pathlib, random, re, shutil, struct, subprocess, sys, tempfile, time
 from fractions import Fraction
 from concurrent.futures import ThreadPoolExecutor
@@ -812,61 +813,90 @@ GROUPS = {
 }
 
 
+def group_jobs(words):
+    groups = [w for w in words if w in GROUPS]
+    if not groups:
+        groups = [g for g in GROUPS if g != "large"]
+    return [(g, name) for g in groups for name in GROUPS[g][0]]
+
+
 def select_jobs(words):
-    words = [w for w in words if w != "-v"]
-    groups = [w for w in words if w in GROUPS] or [g for g in GROUPS if g != "large"]
-    words = [w for w in words if w not in GROUPS]
-    jobs = [(g, n) for g in groups for n in GROUPS[g][0] if not words or any(w in n for w in words)]
-    return available_jobs(jobs)
+    jobs = group_jobs(words)
+    terms = [w for w in words if w not in GROUPS]
+    if not terms:
+        return jobs
+    return [job for job in jobs if any(term in job[1] for term in terms)]
+
+
+def missing_cases(jobs):
+    register = ROOT / "data/baselines/repair.json"
+    expected = json.loads(register.read_text(encoding="utf-8"))
+    wanted = {(g, name) for g, names in expected.items() for name in names}
+    return sorted(wanted.difference(jobs))
 
 
 def available_jobs(jobs):
-    # Few builds of FFmpeg have every encoder.
-    known = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True
-    ).stdout.split()
+    probe = run(FFMPEG, "-hide_banner", "-encoders")
+    probe.check_returncode()
+    known = set(probe.stdout.split())
+    missing = set()
     for encoder in ("libopenh264", "libkvazaar"):
-        lost = [j for j in jobs if encoder[3:] in j[1] and encoder not in known]
-        if lost:
-            jobs = [j for j in jobs if j not in lost]
-            print(f"skip  {len(lost)} files, as FFmpeg has no {encoder}")
-    return jobs
+        if encoder in known:
+            continue
+        for job in jobs:
+            if encoder[3:] in job[1]:
+                missing.add(job)
+                print("skip", *job, f"needs {encoder}")
+    return [job for job in jobs if job not in missing]
 
 
-def main():
-    words = sys.argv[1:]
-    verbose = "-v" in words
-    jobs = select_jobs(words)
-    folder = pathlib.Path(tempfile.mkdtemp())
-    failed = 0
+def prepare_neighbours(folder):
+    record(
+        folder / "other0.mp4", 7, 2, [*X264, "-preset", "slow", *AAC], "480x270"
+    )
+    record(folder / "other1.mp4", 8, 2, [*X265, *AAC], "320x240")
 
+
+def exercise(jobs, folder, verbose):
     def work(job):
         try:
             return *job, *GROUPS[job[0]][1](job[1], folder)
         except Exception as e:
             return *job, [f"{type(e).__name__}: {e}"], []
 
-    try:
-        if any(g == "near" for g, _ in jobs):
-            record(folder / "other0.mp4", 7, 2, [*X264, "-preset", "slow", *AAC], "480x270")
-            record(folder / "other1.mp4", 8, 2, [*X265, *AAC], "320x240")
-        with ThreadPoolExecutor(2) as pool:
-            for group, name, faults, notes in pool.map(work, jobs):
-                failed += bool(faults)
-                print(
-                    "FAIL" if faults else "ok  ",
-                    group,
-                    name,
-                    *faults,
-                    *(notes if verbose or faults else []),
-                    sep="  ",
-                    flush=True,
-                )
-    finally:
-        shutil.rmtree(folder)
-    print(f"{len(jobs) - failed} of {len(jobs)} repaired")
-    sys.exit(failed > 0)
+    if any(g == "near" for g, _ in jobs):
+        prepare_neighbours(folder)
+    passed = 0
+    with ThreadPoolExecutor(2) as pool:
+        for group, name, faults, notes in pool.map(work, jobs):
+            passed += not faults
+            print(
+                "FAIL" if faults else "ok  ",
+                group, name, *faults,
+                *(notes if verbose or faults else []),
+                sep="  ", flush=True,
+            )
+    return passed
+
+
+def main():
+    words = [w for w in sys.argv[1:] if w != "-v"]
+    requested = select_jobs(words)
+    missing = [] if words else missing_cases(requested)
+    for group, name in missing:
+        print("FAIL missing repair case", group, name)
+    if not requested:
+        print("No matching repair cases")
+        return 2
+    jobs = available_jobs(requested)
+    with tempfile.TemporaryDirectory() as folder:
+        passed = exercise(jobs, pathlib.Path(folder), "-v" in sys.argv)
+    total = len(requested) + len(missing)
+    print(f"{passed} of {total} repaired, {total - len(jobs)} unavailable")
+    if passed != len(jobs):
+        return 1
+    return 2 if total != len(jobs) else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
