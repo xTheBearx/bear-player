@@ -318,43 +318,7 @@ impl Map<'_> {
                     let to = &mut out[(y0 + y - first) * stride + x0 + a..][..b - a];
                     edge_offset(to, mid, p, q, &sao.offset, max)
                 };
-                for y in lines.clone() {
-                    let zone = |i: isize, n: usize| {
-                        if i < 0 {
-                            0
-                        } else if i as usize >= n {
-                            2
-                        } else {
-                            1
-                        }
-                    };
-                    let edge = y == 0 || y + 1 == height;
-                    let fits = |x: usize| {
-                        [(-ax, -ay), (ax, ay)].iter().all(|&(i, j)| {
-                            open[zone(y as isize + j, height)][zone(x as isize + i, width)]
-                        })
-                    };
-                    let (mut a, mut b) = (0, width);
-                    if ax != 0 {
-                        if !fits(0) {
-                            a = 1
-                        }
-                        if width > 1 && !fits(width - 1) {
-                            b = width - 1
-                        }
-                    }
-                    if (!edge || ay == 0 || fits(width / 2)) && a < b {
-                        line(y, a, b)
-                    } else if edge && ax != 0 {
-                        // Only a corner block may be reachable here.
-                        if a == 0 {
-                            line(y, 0, 1)
-                        }
-                        if b == width && width > 1 {
-                            line(y, width - 1, width)
-                        }
-                    }
-                }
+                edge_ranges(lines.clone(), (width, height), (ax, ay), open, &mut line);
             }
             if self.p.loss || s.pcm.is_some_and(|p| p.unfiltered) {
                 let lines = y0 + lines.start..y0 + lines.end;
@@ -624,4 +588,60 @@ fn chroma_respects_exact_samples_across_a_vertical_edge() {
     };
     chroma(&mut values, edge, 2);
     assert_eq!(values, [10, 10, 27, 30, 20, 20, 37, 40]);
+}
+
+// Skip taps outside the picture, slice or tile. A diagonal can reach
+// a single corner even when the center of the row is unavailable.
+fn edge_ranges(
+    lines: Range<usize>,
+    (width, height): (usize, usize),
+    (ax, ay): (isize, isize),
+    open: [[bool; 3]; 3],
+    mut line: impl FnMut(usize, usize, usize),
+) {
+    for y in lines {
+        let zone = |i: isize, n: usize| {
+            if i < 0 {
+                0
+            } else if i as usize >= n {
+                2
+            } else {
+                1
+            }
+        };
+        let edge = y == 0 || y + 1 == height;
+        let fits = |x: usize| {
+            [(-ax, -ay), (ax, ay)]
+                .iter()
+                .all(|&(i, j)| open[zone(y as isize + j, height)][zone(x as isize + i, width)])
+        };
+        let (mut a, mut b) = (0, width);
+        if ax != 0 {
+            if !fits(0) {
+                a = 1
+            }
+            if width > 1 && !fits(width - 1) {
+                b = width - 1
+            }
+        }
+        if (!edge || ay == 0 || fits(width / 2)) && a < b {
+            line(y, a, b)
+        } else if edge && ax != 0 {
+            // Only a corner block may be reachable here.
+            if a == 0 {
+                line(y, 0, 1)
+            }
+            if b == width && width > 1 {
+                line(y, width - 1, width)
+            }
+        }
+    }
+}
+#[test]
+fn horizontal_edges_exclude_closed_neighbors() {
+    let mut rows = Vec::new();
+    let mut open = [[false; 3]; 3];
+    open[1][1] = true;
+    edge_ranges(0..2, (4, 2), (1, 0), open, |y, a, b| rows.push((y, a, b)));
+    assert_eq!(rows, [(0, 1, 3), (1, 1, 3)]);
 }

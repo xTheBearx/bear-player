@@ -93,22 +93,29 @@ impl Tile<'_, '_> {
         // Intra neighbours come first.
         let near = &near[intra..];
         if compound {
-            let Choices {
-                fixed,
-                first,
-                second,
-                flip,
-            } = choices;
-            let ctx = choices.compound(near, count);
-            let (p, c) = (self.probs.comp_ref[ctx], &mut self.w.counts.comp_ref[ctx]);
-            let r = if bit(&mut self.r, p, c) {
-                second
-            } else {
-                first
-            };
-            return if flip { [r, fixed] } else { [fixed, r] };
+            self.dual(choices, near, count)
+        } else {
+            self.single(near, count)
         }
+    }
+    fn dual(&mut self, choices: Choices, near: &[Near], count: usize) -> [u8; 2] {
+        let Choices {
+            fixed,
+            first,
+            second,
+            flip,
+        } = choices;
+        let ctx = choices.compound(near, count);
+        let (p, c) = (self.probs.comp_ref[ctx], &mut self.w.counts.comp_ref[ctx]);
+        let r = if bit(&mut self.r, p, c) {
+            second
+        } else {
+            first
+        };
 
+        if flip { [r, fixed] } else { [fixed, r] }
+    }
+    fn single(&mut self, near: &[Near], count: usize) -> [u8; 2] {
         let (one, two) = single(near, count);
         let mut read = |i: usize| {
             bit(

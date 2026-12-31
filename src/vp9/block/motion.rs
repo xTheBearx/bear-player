@@ -1,5 +1,8 @@
 //! Decode inter modes, interpolation filters and motion vector differences.
 use super::*;
+const CLASSES: [i8; 20] = [
+    0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
+];
 struct Prediction {
     at: [usize; 2],
     best: [[Mv; 2]; 2],
@@ -66,12 +69,8 @@ impl Tile<'_, '_> {
     }
     fn motion(&mut self, m: &mut Mi, prediction: &Prediction) {
         let small = m.size < BLOCK_8X8;
-        let (w, high) = match m.size {
-            0 => (1, 1),
-            1 => (1, 2),
-            2 => (2, 1),
-            _ => (2, 2),
-        };
+
+        let (w, high) = m.subblock_size();
         for y in (0..2).step_by(high) {
             for x in (0..2).step_by(w) {
                 if small {
@@ -79,11 +78,8 @@ impl Tile<'_, '_> {
                 }
 
                 let mv = self.vectors(m, prediction, 2 * y + x);
-                for b in y..y + high {
-                    for (dest, v) in m.mv.iter_mut().zip(mv) {
-                        dest[2 * b + x..][..w].fill(v);
-                    }
-                }
+
+                m.store_motion([x, y], [w, high], mv);
             }
         }
     }
@@ -127,10 +123,6 @@ impl Tile<'_, '_> {
         mv
     }
     fn mv_part(&mut self, part: usize, fine: bool) -> i16 {
-        #[rustfmt::skip]
-        const CLASSES: [i8; 20] = [
-            0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
-        ];
         let hp = self.h.modes.hp;
         let (r, p, c) = (&mut self.r, &self.probs.mv, &mut self.w.counts.mv);
         let at = 3 + part * 22;
@@ -165,5 +157,15 @@ fn coarse(v: Mv) -> Mv {
     Mv {
         y: v.y / 2 * 2,
         x: v.x / 2 * 2,
+    }
+}
+
+impl Mi {
+    fn store_motion(&mut self, [x, y]: [usize; 2], [w, high]: [usize; 2], mv: [Mv; 2]) {
+        for b in y..y + high {
+            for (dest, v) in self.mv.iter_mut().zip(mv) {
+                dest[2 * b + x..][..w].fill(v);
+            }
+        }
     }
 }

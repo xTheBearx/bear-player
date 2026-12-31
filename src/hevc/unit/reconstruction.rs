@@ -384,21 +384,7 @@ impl Worker<'_> {
                     *v = ((((*v as i64) << up) + (1 << (shift - 1))) >> shift) as i32
                 }
             }
-            match o.steps {
-                Some(false) => {
-                    for row in block[..area].chunks_exact_mut(n) {
-                        for i in 1..n {
-                            row[i] += row[i - 1]
-                        }
-                    }
-                }
-                Some(true) => {
-                    for i in n..area {
-                        block[i] += block[i - n]
-                    }
-                }
-                None => (),
-            }
+            accumulate(&mut block[..area], n, o.steps);
         } else {
             let sine = !inter && c == 0 && l == 2;
             if s.range.extended {
@@ -419,4 +405,30 @@ fn deep_nodes_keep_the_top_partition_and_immediate_chroma_origin() {
     assert_eq!((leaf.x, leaf.y, leaf.l), (28, 68, 2));
     assert_eq!((leaf.index, leaf.part, leaf.d), (3, 2, 3));
     assert_eq!(leaf.base, (24, 64));
+}
+
+fn accumulate(block: &mut [i32], n: usize, steps: Option<bool>) {
+    match steps {
+        Some(false) => {
+            for row in block.chunks_exact_mut(n) {
+                for i in 1..n {
+                    row[i] += row[i - 1]
+                }
+            }
+        }
+        Some(true) => {
+            for i in n..block.len() {
+                block[i] += block[i - n]
+            }
+        }
+        None => (),
+    }
+}
+#[test]
+fn residual_steps_restart_at_each_row_or_column() {
+    let mut block = [1, 2, 3, 4];
+    accumulate(&mut block, 2, Some(false));
+    assert_eq!(block, [1, 3, 3, 7]);
+    accumulate(&mut block, 2, Some(true));
+    assert_eq!(block, [1, 3, 4, 10]);
 }

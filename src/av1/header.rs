@@ -3,6 +3,7 @@ use super::Frame;
 use crate::bits::Bits;
 use std::sync::Arc;
 mod frame;
+mod geometry;
 mod parameters;
 mod sequence;
 

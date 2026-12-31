@@ -1,8 +1,9 @@
 //! Uncompressed frame header (section 6.2).
 use super::probs::Modes;
-use super::tables::*;
+mod quantizers;
 use super::{Decoder, Format};
 use crate::bits::Bits;
+use quantizers::*;
 
 /// Segment features persist until changed by a later frame.
 #[derive(Default, Clone)]
@@ -37,18 +38,22 @@ impl Segments {
             }
         }
         if r.flag()? {
-            self.absolute = r.flag()?;
-            for row in &mut self.data {
-                for (v, (bits, sign)) in
-                    row.iter_mut()
-                        .zip([(8, true), (6, true), (2, false), (0, false)])
-                {
-                    *v = None;
-                    if r.flag()? {
-                        let n = r.get(bits)? as i16;
-                        *v = Some(if sign && r.flag()? { -n } else { n });
-                    }
-                }
+            self.features(r)?;
+        }
+        Some(())
+    }
+    fn features(&mut self, r: &mut Bits) -> Option<()> {
+        self.absolute = r.flag()?;
+        for row in &mut self.data {
+            for (v, (bits, sign)) in
+                row.iter_mut()
+                    .zip([(8, true), (6, true), (2, false), (0, false)])
+            {
+                *v = if r.flag()? {
+                    Some(feature_value(r, bits, sign)?)
+                } else {
+                    None
+                };
             }
         }
         Some(())
@@ -115,6 +120,10 @@ pub struct Header {
     pub tile_rows: usize,
     /// Position and size of the compressed header.
     pub compressed: std::ops::Range<usize>,
+}
+fn feature_value(r: &mut Bits, bits: usize, sign: bool) -> Option<i16> {
+    let n = r.get(bits)? as i16;
+    Some(if sign && r.flag()? { -n } else { n })
 }
 fn signed(r: &mut Bits, n: usize) -> Option<i32> {
     let v = r.get(n)? as i32;
@@ -332,9 +341,9 @@ impl Header {
                 let mut v = base;
                 if self.deltas {
                     v += self.lf_ref[i] << shift;
-                    if i > 0 {
-                        v += self.lf_mode[j] << shift;
-                    }
+                }
+                if self.deltas && i > 0 {
+                    v += self.lf_mode[j] << shift;
                 }
                 self.levels[k][i][j] = v.clamp(0, 63) as u8;
             }

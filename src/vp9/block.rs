@@ -38,6 +38,14 @@ pub struct Mi {
     pub mv: [[Mv; 4]; 2],
 }
 impl Mi {
+    fn subblock_size(&self) -> (usize, usize) {
+        match self.size {
+            0 => (1, 1),
+            1 => (1, 2),
+            2 => (2, 1),
+            _ => (2, 2),
+        }
+    }
     pub fn inter(&self) -> bool {
         self.refs[0] > 0
     }
@@ -144,12 +152,9 @@ impl Tile<'_, '_> {
         let half = n / 2;
 
         let kind = self.partition_kind(row, col, log);
-        if log > 0 && kind == 3 {
-            for i in 0..4 {
-                self.partition(row + i / 2 * half, col + i % 2 * half, log - 1)?;
-            }
 
-            return Some(());
+        if kind == 3 && log > 0 {
+            return self.children(row, col, log, half);
         }
         // Sizes are listed as square, tall and wide.
         let size = 3 * log as u8 + 3 - kind as u8;
@@ -163,6 +168,14 @@ impl Tile<'_, '_> {
             }
         }
         self.partition_context(row, col, kind, n);
+        Some(())
+    }
+
+    fn children(&mut self, row: usize, col: usize, log: usize, half: usize) -> Option<()> {
+        for i in 0..4 {
+            self.partition(row + i / 2 * half, col + i % 2 * half, log - 1)?;
+        }
+
         Some(())
     }
     fn partition_kind(&mut self, row: usize, col: usize, log: usize) -> usize {
@@ -193,7 +206,6 @@ impl Tile<'_, '_> {
                 self.w.counts.partition[3 * ctx + i][(i < kind) as usize] += 1;
             }
         }
-
         kind
     }
     fn partition_context(&mut self, row: usize, col: usize, kind: usize, n: usize) {
@@ -308,23 +320,8 @@ impl Tile<'_, '_> {
             };
         }
         let at = row * self.h.cols + col;
-        if !seg.update_map {
-            return old_segment(
-                self.segments.get(at..).unwrap_or_default(),
-                self.h.cols,
-                inside,
-            );
-        }
-        if !seg.temporal {
-            return self.r.tree(&SEGMENT_TREE, &seg.tree) as u8;
-        }
-        let above = &mut self.w.above.predicted[col..][..block[0]];
-        let left = &mut self.left.predicted[row & 7..][..block[1]];
-        let ctx = above[0] as usize + left[0] as usize;
-        let predicted = self.r.bit(seg.predict[ctx]);
-        above.fill(predicted);
-        left.fill(predicted);
-        if predicted {
+
+        if !seg.update_map || seg.temporal && self.predicted_segment(row, col, block) {
             old_segment(
                 self.segments.get(at..).unwrap_or_default(),
                 self.h.cols,
@@ -333,6 +330,18 @@ impl Tile<'_, '_> {
         } else {
             self.r.tree(&SEGMENT_TREE, &seg.tree) as u8
         }
+    }
+
+    fn predicted_segment(&mut self, row: usize, col: usize, block: [usize; 2]) -> bool {
+        let seg = &self.h.seg;
+        let above = &mut self.w.above.predicted[col..][..block[0]];
+        let left = &mut self.left.predicted[row & 7..][..block[1]];
+        let ctx = above[0] as usize + left[0] as usize;
+        let predicted = self.r.bit(seg.predict[ctx]);
+        above.fill(predicted);
+        left.fill(predicted);
+
+        predicted
     }
     fn tx_size(&mut self, largest: u8, a: Near, l: Near) -> u8 {
         let mut above = if a.present && !a.skip { a.tx } else { largest };
@@ -355,29 +364,10 @@ impl Tile<'_, '_> {
         tx
     }
     fn intra_modes(&mut self, m: &mut Mi, a: Near, l: Near) {
-        let (w, h) = match m.size {
-            0 => (1, 1),
-            1 => (1, 2),
-            2 => (2, 1),
-            _ => (2, 2),
-        };
+        let (w, h) = m.subblock_size();
         for y in (0..2).step_by(h) {
             for x in (0..2).step_by(w) {
-                let mode = if self.h.modes.intra {
-                    let above = if y == 0 { a.modes[2 + x] } else { m.modes[x] };
-                    let left = if x == 0 {
-                        l.modes[1 + 2 * y]
-                    } else {
-                        m.modes[2 * y]
-                    };
-                    let p = &KY[(above as usize * 10 + left as usize) * 9..];
-                    self.r.tree(&INTRA_TREE, p)
-                } else {
-                    // Blocks are grouped by their smaller side.
-                    let at = (m.size as usize / 3).min(3) * 9;
-                    let (p, c) = (&self.probs.y[at..], &mut self.w.counts.y[at..]);
-                    tree(&mut self.r, &INTRA_TREE, p, c)
-                };
+                let mode = self.luma_mode(m, a, l, [x, y]);
                 for b in y..y + h {
                     m.modes[2 * b + x..][..w].fill(mode as u8);
                 }
@@ -391,6 +381,24 @@ impl Tile<'_, '_> {
             let (p, c) = (&self.probs.uv[at..], &mut self.w.counts.uv[at..]);
             tree(&mut self.r, &INTRA_TREE, p, c)
         } as u8;
+    }
+
+    fn luma_mode(&mut self, m: &Mi, a: Near, l: Near, [x, y]: [usize; 2]) -> usize {
+        if self.h.modes.intra {
+            let above = if y == 0 { a.modes[2 + x] } else { m.modes[x] };
+            let left = if x == 0 {
+                l.modes[1 + 2 * y]
+            } else {
+                m.modes[2 * y]
+            };
+            let p = &KY[(above as usize * 10 + left as usize) * 9..];
+            self.r.tree(&INTRA_TREE, p)
+        } else {
+            // Blocks are grouped by their smaller side.
+            let at = (m.size as usize / 3).min(3) * 9;
+            let (p, c) = (&self.probs.y[at..], &mut self.w.counts.y[at..]);
+            tree(&mut self.r, &INTRA_TREE, p, c)
+        }
     }
 }
 /// Smallest segment of an area in the map of earlier frames.
