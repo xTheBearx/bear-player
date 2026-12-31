@@ -8,11 +8,25 @@ pub(crate) struct Adaptive {
 }
 
 impl Adaptive {
+    const MODES: [&str; 4] = ["Adaptive", "Weave", "Bob", "Blend"];
+
+    pub(super) fn options(&self) -> super::choices::List {
+        super::choices::List::new(
+            super::choices::Kind::Deinterlace,
+            "Deinterlace",
+            self.mode,
+            Self::MODES,
+        )
+    }
+
     pub fn name(&self) -> &'static str {
-        ["Adaptive", "Weave", "Bob", "Blend"][self.mode]
+        Self::MODES[self.mode]
     }
     pub fn cycle(&mut self) {
-        self.mode = (self.mode + 1) % 4;
+        self.select((self.mode + 1) % Self::MODES.len());
+    }
+    pub(super) fn select(&mut self, mode: usize) {
+        self.mode = mode;
         self.reset();
     }
     /// Whether a picture is changed, by the field that comes first.

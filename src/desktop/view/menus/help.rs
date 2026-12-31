@@ -52,6 +52,9 @@ fn guide(items: &mut Vec<Row>) {
         "Press F to enter or leave full screen.",
         "Press Q to show or hide the queue.",
         "Press Ctrl+I to see file details.",
+        "Open › with Right. Choose a value with Enter.",
+        "Preview captions under Captions › Appearance.",
+        "Press Ctrl+E to preview sound effects.",
     ] {
         items.push((line.into(), Keep, false));
     }

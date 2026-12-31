@@ -1,8 +1,11 @@
 //! Own desktop state, queue operations and file selection for the player.
 use super::*;
 use bear_player::system::read_text;
+mod cascade;
+mod choices;
 mod commands;
 mod events;
+mod sound;
 pub use events::run;
 #[cfg(test)]
 mod exercise;
@@ -103,6 +106,7 @@ enum Menu {
     Size,
     View,
     Play,
+    Repeat,
     Defaults,
     Help,
     Diagnostics,
@@ -143,7 +147,7 @@ enum Action {
     Connect(bool),
     Playlist(playlist::Choice),
     Scan,
-    Buffer,
+    Choose(choices::Kind, usize),
     Adjust(picture::Adjustment),
     Key(K),
     Tab(Option<usize>),
@@ -165,12 +169,14 @@ enum Action {
     Recent(usize),
     Audio(usize),
     Sound(dsp::Control),
+    FinishSound(bool),
     Device(Option<usize>),
     Channels(u8),
     Chapter(usize),
     Subtitle(usize),
     Second(Option<usize>),
-    Style(captions::Setting),
+    Edit(captions::Edit),
+    ResetTiming,
     Jump(usize),
     Sync(usize),
     Accent(Option<usize>),
@@ -237,6 +243,7 @@ pub struct Desktop {
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
     sidecars: sidecars::Sidecars,
     sub: captions::Captions,
+    audition: Option<sound::Snapshot>,
     capture: capture::Capture,
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
@@ -523,9 +530,8 @@ impl Player {
         if !std::mem::take(&mut m.fresh) {
             return;
         }
-        let mut fonts = std::mem::take(&mut m.fonts);
-        fonts.append(&mut self.ui.sub.fonts);
-        self.ui.sub.fonts = fonts;
+        // Metadata arriving during a preview must preserve font indices.
+        self.ui.sub.fonts.append(&mut m.fonts);
         // Captions of other files follow those of the film.
         let new = embedded(m);
         let old = self.ui.captions.len().min(new.len());
@@ -728,6 +734,9 @@ impl Player {
     /// Switch menus on hover, except while editing or answering prompts.
     fn next_title(&self, x: i32, y: i32) -> Option<Menu> {
         let open = self.ui.menu?;
+        if open == Menu::Main && self.ui.full {
+            return self.title(x, y).filter(|m| *m != open);
+        }
         let home = view::home(open);
         let stays = matches!(
             open,

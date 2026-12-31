@@ -5,6 +5,9 @@ pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
     use Action::{CancelDecoder, Consent};
     use Menu::{Decoder, Help, Updates};
     match action {
+        Action::Edit(_) => menu != Some(Menu::Style),
+        Action::FinishSound(_) | Action::Sound(_) => menu != Some(Menu::Sound),
+        Action::Preference(_) => !matches!(menu, Some(Menu::Preferences(_))),
         Action::Scan => menu != Some(Menu::Files),
         Action::Decode => menu != Some(Menu::Video),
         Consent(id, _) | CancelDecoder(id) => menu != Some(Decoder(id)),

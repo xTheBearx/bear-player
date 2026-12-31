@@ -168,6 +168,16 @@ Files with the same extension can use different audio and video formats. If a fi
 | Fullscreen / picture in picture | **F** or **F11** / **Y** |
 | Quit | **Ctrl+Q** |
 
+### Using menus
+
+Point to or click a row marked **›** to open a list beside the menu.
+Click the value you want. A check mark shows the current choice. For example,
+choose **Playback → Playback speed → 1.5×** to speed up a video.
+
+With a menu open, use **↑** and **↓** to move or **Home** and **End** to
+jump to the first or last item. Press **→** to open a side menu and
+**Enter** to choose. **←** or **Esc** returns to the main list.
+
 ### Desktop
 
 Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**)
@@ -177,24 +187,35 @@ the theme or accent color.
 
 ### Preferences
 
-Choose **View → Preferences…** or press **Ctrl+,**. Use **Tab** or the
-up and down arrows to move, **Enter** to choose and **Esc** to go back.
+Choose **View → Preferences…** or press **Ctrl+,**. Switch sections with
+**Tab**, **←** or **→**. Use **↑** and **↓** to move within a section
+and **Enter** to choose. You can edit several sections before deciding.
+Choose **Apply** or press **Ctrl+Enter** to keep all changes. **Cancel**
+or **Esc** discards them.
 
-- **Appearance and text size** offers Light, Dark and High contrast.
-  **Interface size** follows the desktop by default. Select a fixed size
-  from 100% to 300% if you prefer.
+- **Appearance** previews Light, Dark and High contrast. **Automatic**
+  matches the desktop's interface size. You can also choose a fixed size
+  from 100% to 300%.
 - **Playback** controls skipping missing parts and using the graphics card
   for color conversion. Both options start enabled.
-- **Toolbar** lets you hide optional playback buttons. Play stays available.
-  Choose **Restore toolbar defaults** to show the buttons again.
+- **Toolbar** previews which buttons will appear. Play stays available.
+  Choose **Restore toolbar defaults** to show all buttons again.
 - **Keyboard shortcuts** lets you add a shortcut to a listed command.
   Select the command and press an unused key, optionally with **Ctrl**.
   Existing shortcuts stay in place. Select the command again and press
-  **Backspace** to remove the extra shortcut.
+  **Backspace** to remove the extra shortcut. While assigning a key,
+  **Esc** cancels just that assignment.
 
 ### Picture and chapters
 
-Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** restores the original settings. Press **J** to choose a chapter or **Page Up** and **Page Down** to move between chapters.
+Press **V** to adjust the picture. Open **Rotate**, **Crop** or
+**Aspect ratio** and select the value you want. Drag the sliders to zoom
+or adjust colors. For video, you can also choose a **Deinterlace** mode
+or an overlay under **Frame inspector**. **Reset picture** restores the
+original picture settings.
+
+Press **J** to choose a chapter or **Page Up** and **Page Down** to move
+between chapters.
 
 **F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews from a single local video. Both go beside the original file, so the folder must be writable.
 
@@ -238,15 +259,25 @@ on the graphics card**. That affects colour conversion only. Turn off
 
 ### Audio
 
-Press **A** for audio options or **B** to cycle through available tracks.
+Press **A** and choose an audio track, or press **B** for the next track.
+Under **Audio → Crossfade**, choose 1, 3 or 5 seconds to blend tracks
+or **0 s** to turn crossfading off.
+
 Choose **Audio → Output and channels** to switch speakers or headphones.
 Films with surround sound play each channel from its own speaker if the
 device has 5.1 or 7.1 speakers, and as a stereo mix otherwise. Stereo sound
 stays in front unless you choose 5.1 or 7.1 there, which spreads it over
 all speakers.
 
-Press **Ctrl+E** for the equalizer and night mode. If voices don't match the
-picture, adjust **Sound delay**. Double-click the slider to reset it.
+Open **Audio → Equalizer and effects…** (**Ctrl+E**) to hear changes as
+you make them. Choose **10 bands** or **31 bands** and drag the equalizer
+line. For quieter listening, try **Night** under **Dynamics**. If voices
+don't match the picture, adjust **Sound delay**. Double-click the slider
+to reset it.
+
+Press **Space** to pause or resume the preview. Choose **Apply** or press
+**Enter** to keep your changes. Choose **Cancel** or press **Esc** to
+restore the previous sound settings.
 
 ### Find quiet or black sections
 
@@ -255,8 +286,8 @@ local audio or video file up to 12 hours long. This reads the file in the
 background and shows the sound level along the timeline. You can cancel
 the analysis or clear the waveform from the same menu.
 
-Once analysis finishes, choose **Playback → Skip** to cycle through
-**Off** (the default), **Silence** and **Black video**, as available.
+Once analysis finishes, open **Playback → Skip** and choose **Silence**
+or **Black video** when available. **Off** is the default.
 **Minimum gap** starts at 2 seconds and also offers 5 and 10 seconds.
 Skipping can miss quiet dialogue or a dark scene. It pauses while loop
 marks are set and leaves the end of the file alone. Changing the file or
@@ -282,9 +313,20 @@ the clip is too large. Live streams and DVD titles are excluded.
 
 Put a subtitle file beside the video using the same base name, such as `movie.mkv` and `movie.en.srt`. You can also drop the subtitle file onto the player or press **T** and choose **Load subtitles…**.
 
-- Press **C** to show or hide subtitles. Use **Captions → Appearance…** to change their size, color or position. Choose **Second track…** to display a translation as well.
+- Press **C** to show or hide subtitles. To display a translation too,
+  choose it under **Captions → Second track**.
 - Press **G** to show captions earlier or **H** to show them later. If the timing drifts, pause at a spoken line, choose **Sync cue to current time** and select that line. Repeat near the end to correct the drift.
 - Press **F4** to search for a phrase. **F5** and **F6** jump to the previous or next line.
+
+Open **Captions → Appearance…** to preview text on the picture. Pick a
+font, size, color, outline, background opacity and position.
+**Reset appearance** previews the defaults. Choose **Apply** to keep the
+result or **Cancel** to restore the original appearance.
+
+Use **Tab** to move between controls and **←** or **→** to change a value.
+On **Font**, press **Space** to open the list, then **↑** or **↓** and
+**Enter** to choose. **Esc** closes the font list first. With the list
+closed, **Esc** discards your edits.
 
 To estimate the subtitle delay, select the matching audio and captions,
 then run **Playback → Analyze waveform and black frames**. Choose
@@ -301,7 +343,10 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
 - **Save a playlist.** Press **Ctrl+S** to save as M3U, M3U8 or PLS. Open it later under **File → Queue and playlists**.
 - **Switch queues.** Press **Ctrl+T** for a new queue and **Ctrl+Tab** to switch. Each remembers its own position while the app is open.
 - **Bookmark a moment.** Press **Ctrl+B** to name a position. **Ctrl+L** opens the menu with bookmarks, saved playlists and sorting options.
-- **Shuffle or repeat.** Press **X** to shuffle. Press **R** to cycle through repeating one item, repeating the queue and turning repeat off.
+- **Shuffle or repeat.** Press **X** to shuffle. Click the repeat button
+  or open **Playback → Repeat**. Choose **One** for the current item,
+  **All** for the queue or **Off** to stop repeating. Press **R** for
+  the next repeat mode.
 
 ### Resume playback
 
@@ -327,11 +372,12 @@ filter to find pictures in a mixed playlist. While a photo is open, the
 - **Image information…** shows dimensions and bit depth, plus camera,
   exposure, date and color details when available. The player reads the
   camera orientation and converts supported embedded RGB profiles to sRGB.
-- **Previous entry** and **Next entry** switch TIFF pages or ICO sizes.
+- To pick a TIFF page or ICO size, open **Image → Page or entry**.
+  **Previous entry** and **Next entry** move one step at a time.
   Bear Player starts with the first TIFF page or a high-resolution icon.
 - **Compare image…** (**F7**) opens another image alongside the first.
   Press **F7** again to close the comparison.
-- **Background** cycles through checkerboard, black and white so you can
+- Under **Background**, choose **Checkerboard**, **Black** or **White** to
   inspect transparency. The choice lasts for the session.
 
 #### Zoom and large pictures
@@ -366,18 +412,19 @@ choose another file. Bear Player may prepare the neighboring local pictures
 in the queue for faster browsing. This stops in private mode and while
 **Scan before playback** is on.
 
-For a slideshow, drag **Auto-advance** to 1, 2, 3, 5, 10, 15 or 30 seconds.
-This slider replaces the timeline only for still images. Press **I** to
-cycle through the settings. In Manual mode, **Play** or **Space** starts
-a five-second slideshow. Press **Space** again to pause or resume.
+Choose **Image → Slideshow** and select 1, 2, 3, 5, 10, 15 or 30 seconds
+per photo. You can also drag **Auto-advance**, which replaces the timeline
+for still images, or press **I** for the next setting. In Manual mode,
+**Play** or **Space** starts a five-second slideshow. Press **Space** again
+to pause or resume.
 
-For a timed slideshow, open **Image** and choose **Transition · Fade**,
-**Dissolve** or **Random**. The default is **None**. Double-click the
-slider or move it all the way left to return to **Manual**.
+Under **Image → Transition**, choose **Fade**, **Dissolve**, **Random**
+or **None** (the default). To stop advancing, double-click the slider
+or choose **Image → Slideshow → Manual**.
 
 Videos and animated images keep their own timeline. Large supported
-animations load frames as needed, so seeking can take a moment. Press
-**R** until repeat is set to one item to loop an animation.
+animations load frames as needed, so seeking can take a moment. Choose
+**Playback → Repeat → One** to loop an animation.
 
 ## Partly downloaded files
 
@@ -430,7 +477,10 @@ cannot be recreated.
 
 ## Open network media
 
-- **Web address.** Press **Ctrl+N**, paste the address and press **Enter**. For live radio, use **Ctrl+Enter**. You can pause and resume live radio, but you can't skip ahead.
+- **Web address.** Press **Ctrl+N** and paste the address. To adjust the
+  **Receive buffer** before connecting, press **Tab** and select a size.
+  Press **Enter** to open the address or **Ctrl+Enter** for live radio.
+  You can pause and resume live radio, but you can't skip ahead.
 - **Media server.** On a trusted network, choose **File → Open from → Local media servers**. Pick a server, browse its folders and select a file.
 
 ### DVD folders

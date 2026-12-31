@@ -134,15 +134,15 @@ mod tests {
             ..Photo::default()
         };
         let rgb = [0, 200, 0, 255, 0, 0, 0, 0, 255];
-        p.adjust(Adjustment::Rotate);
-        p.adjust(Adjustment::Background);
+        p.adjust(Adjustment::Rotate(1));
+        p.adjust(Adjustment::Background(1));
         p.render(0, (3, 1), &rgb, Some(&image));
         assert_eq!(p.image(&rgb, 3, 1).1, 1);
         assert_eq!(p.pixels, [0, 0, 0, 128, 0, 0, 0, 0, 255]);
-        p.adjust(Adjustment::Background);
+        p.adjust(Adjustment::Background(2));
         p.render(0, (3, 1), &rgb, Some(&image));
         assert_eq!(p.pixels, [255, 255, 255, 255, 127, 127, 0, 0, 255]);
-        p.adjust(Adjustment::Background);
+        p.adjust(Adjustment::Background(0));
         assert_ne!(p.photo.shade(0, 32), p.photo.shade(16, 32));
         assert_eq!(p.still(3, 1, &rgb).0, rgb);
     }
@@ -155,7 +155,7 @@ mod tests {
             rgba16: [65_535, 256, 0, 32_768].into(),
         };
         let mut view = View::new(true);
-        view.change_background();
+        view.select_background(1);
         let rgb = blend(&image, (0, 1), view, [255, 1, 0]);
         assert_eq!(rgb, [128, 0, 0]);
     }

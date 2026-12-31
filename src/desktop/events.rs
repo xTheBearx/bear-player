@@ -42,7 +42,7 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
     true
 }
 
-fn typing(menu: Option<Menu>) -> bool {
+pub(super) fn typing(menu: Option<Menu>) -> bool {
     matches!(
         menu,
         Some(Menu::Network | Menu::Find | Menu::Align | Menu::Name | Menu::Search | Menu::Bookmark)
@@ -217,6 +217,23 @@ fn prompt_key(p: &Player, k: K) -> Option<Input> {
     Some(Input::Action(action))
 }
 
+fn preview_key(p: &mut Player, k: K, shift: bool) -> Option<Input> {
+    let action = match p.ui.menu? {
+        Menu::Style => p.ui.sub.style_key(k).map(Action::Edit),
+        Menu::Sound => match k {
+            K::Return | K::KpEnter => Some(Action::FinishSound(true)),
+            K::Escape => Some(Action::FinishSound(false)),
+            K::Space => Some(Action::Key(k)),
+            _ => {
+                p.dial_key(k, shift);
+                None
+            }
+        },
+        _ => return None,
+    };
+    Some(action.map_or(Input::Consumed, Input::Action))
+}
+
 fn key(
     p: &mut Player,
     c: &WindowCanvas,
@@ -232,8 +249,11 @@ fn key(
     }
     let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     let menu = p.ui.menu;
-    if let Some(input) = prompt_key(p, k) {
+    if let Some(input) = preview_key(p, k, shift).or_else(|| prompt_key(p, k)) {
         return Ok(input);
+    }
+    if !ctrl && let Some(a) = p.menu_key(k) {
+        return Ok(Input::Action(a));
     }
     match menu {
         Some(Menu::Network) => address_key(p, k, ctrl, ctx),
@@ -398,6 +418,7 @@ fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
     if let Some(Menu::Decoder(id)) = p.ui.menu {
         return decoder_click(id, p.hit(x, y), clicks);
     }
+    p.ui.beside.nav.pointer();
     let double = clicks.is_multiple_of(2);
     match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
         Some(Action::Line) => p.grab_line((x, y), double),
@@ -435,6 +456,7 @@ fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
 }
 
 fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
+    p.ui.beside.nav.pointer();
     p.ui.mouse = (x, y);
     if left && p.pan_image(x, y) {
         return;
@@ -458,6 +480,12 @@ fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
             Some(Action::Track(i)) => Some(i),
             _ => None,
         }
+    }
+}
+
+fn refresh_outputs(p: &mut Player) {
+    if matches!(p.ui.menu, Some(Menu::Audio | Menu::Devices)) {
+        p.refresh_devices();
     }
 }
 
@@ -495,8 +523,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             break;
         }
         let typing = mode(&mut p, &c, &input);
-        p.point(cycle);
-        p.listen(cycle);
+        p.update_menu(cycle);
         p.ui.health.pulse("drawing");
         if let Err(e) = view::present(&mut surface, &mut c, &f, &mut p) {
             // Windows takes the card away for a while when it locks the
@@ -532,8 +559,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
             }
         }
-        if outputs_changed && p.ui.menu == Some(Menu::Devices) {
-            p.refresh_devices();
+        if outputs_changed {
+            refresh_outputs(&mut p);
         }
 
         p.ui.health.pulse("playback");
@@ -544,39 +571,5 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     Ok(())
 }
 
-#[test]
-fn only_text_editors_request_sdl_input() {
-    for menu in [
-        Menu::Network,
-        Menu::Find,
-        Menu::Align,
-        Menu::Name,
-        Menu::Search,
-        Menu::Bookmark,
-    ] {
-        assert!(typing(Some(menu)));
-    }
-    for menu in [
-        None,
-        Some(Menu::Files),
-        Some(Menu::Playlist),
-        Some(Menu::Sound),
-    ] {
-        assert!(!typing(menu));
-    }
-}
-
-#[test]
-fn decoder_double_click_cannot_confirm() {
-    let consent = Action::Consent(17, true);
-    assert!(decoder_click(17, Some(consent), 2).is_none());
-    assert!(decoder_click(17, Some(consent), 3).is_none());
-    assert!(matches!(
-        decoder_click(17, None, 1),
-        Some(Action::CancelDecoder(17))
-    ));
-    assert!(matches!(
-        decoder_click(17, Some(consent), 1),
-        Some(Action::Consent(17, true))
-    ));
-}
+#[cfg(test)]
+mod tests;

@@ -13,60 +13,64 @@ pub(super) fn tall(row: &(String, Action, bool), first: bool) -> i32 {
     }
 }
 impl Bar<'_> {
-    /// A menu with these rows at a place of a given width. Returns its area.
     pub(super) fn sheet(
         &mut self,
         (x, y, width): (i32, i32, i32),
-        items: &[(String, Action, bool)],
-        top: bool,
+        page: flyout::Page<'_>,
         p: &Player,
     ) -> Rect {
         let theme = self.theme;
-        let heights = items
-            .iter()
-            .enumerate()
-            .map(|(i, row)| tall(row, top && i == 0));
-        let heights = heights.collect::<Vec<_>>();
-        let area = rect(x, y, width, heights.iter().sum::<i32>() + 8);
+        let area = rect(x, y, width, page.height());
         fill(self.c, area, theme.panel);
         look::frame(self.c, area, theme.outline);
         self.buttons.push((area, Action::Keep));
         let mut y = y + 4;
-        for ((name, a, active), h) in items.iter().zip(heights) {
+        for (i, row) in page.rows().iter().enumerate() {
+            let index = i + page.first;
+            let h = tall(row, index == 0);
             let r = rect(x + 1, y, width - 2, h);
-            match *a {
-                Action::Keep => {
-                    if h != 24 {
-                        let (a, b) = ((x + 1, y + 4), (r.right() - 1, y + 4));
-                        look::line(self.c, a, b, theme.edge)
-                    }
-                    let width = width - 40;
-                    label(
-                        self.c,
-                        self.f,
-                        name,
-                        (x + 27, y + h - 7),
-                        11.,
-                        theme.muted,
-                        width,
-                    )
-                }
-                Action::Slide(dial) => self.dial(rect(x + 27, y, width - 40, h), name, 82, dial, p),
-                Action::Tab(Some(i)) => {
-                    let left = rect(r.x(), y, width - 34, h);
-                    self.entry(left, name, *a, *active);
-                    self.cross(rect(left.right(), y, 32, h), Action::CloseTab(i))
-                }
-                a => {
-                    if matches!(a, Action::Beside(s) if p.ui.beside.open == Some(s)) {
-                        fill(self.c, r, theme.selection)
-                    }
-                    self.entry(r, name, a, *active)
-                }
+            let open = p.ui.beside.open;
+            let shown = matches!(row.1, Action::Beside(s) if open == Some(s));
+            if page.cursor == Some(index) || shown {
+                fill(self.c, r, theme.selection);
             }
+            self.sheet_row(r, row, p);
             y += h
         }
+        let h = area.height() as i32 - 8;
+        let bar = rect(area.right() - 7, area.y() + 4, 5, h);
+        self.scrollbar(bar, page.first, page.count, page.items.len());
         area
+    }
+
+    fn sheet_row(&mut self, r: Rect, row: &menus::Row, p: &Player) {
+        let (name, a, active) = row;
+        let x = r.x();
+        let width = r.width() as i32;
+        match *a {
+            Action::Keep => {
+                if r.height() != 24 {
+                    let y = r.y() + 4;
+                    let end = (r.right() - 1, y);
+                    look::line(self.c, (x, y), end, self.theme.edge)
+                }
+                let pos = (x + 26, r.bottom() - 7);
+                let ink = self.theme.muted;
+                label(self.c, self.f, name, pos, 11., ink, width - 38)
+            }
+            Action::Slide(dial) => {
+                let at = rect(x + 26, r.y(), width - 38, r.height() as i32);
+                self.dial(at, name, 82, dial, p)
+            }
+            Action::Tab(Some(i)) => {
+                let h = r.height() as i32;
+                let left = rect(x, r.y(), width - 32, h);
+                self.entry(left, name, *a, *active);
+                let right = rect(left.right(), r.y(), 32, h);
+                self.cross(right, Action::CloseTab(i))
+            }
+            _ => self.entry(r, name, *a, *active),
+        }
     }
     pub(super) fn defaults(&mut self, w: i32, h: i32, picker: &associations::Picker) {
         let x = (w - 800) / 2;

@@ -15,13 +15,7 @@ enum Background {
 }
 
 impl Background {
-    fn next(self) -> Self {
-        match self {
-            Self::Checks => Self::Black,
-            Self::Black => Self::White,
-            Self::White => Self::Checks,
-        }
-    }
+    const ALL: [Self; 3] = [Self::Checks, Self::Black, Self::White];
 
     fn name(self) -> &'static str {
         match self {
@@ -66,12 +60,17 @@ impl View {
         self.held = None;
     }
 
-    pub(super) fn change_background(&mut self) {
-        self.background = self.background.next()
+    pub(super) fn select_background(&mut self, i: usize) {
+        self.background = Background::ALL[i]
     }
 
-    pub(super) fn background(self) -> String {
-        format!("Background    {}", self.background.name())
+    pub(super) fn background(self) -> choices::List {
+        choices::List::new(
+            choices::Kind::Background,
+            "Background",
+            self.background as usize,
+            Background::ALL.map(Background::name),
+        )
     }
 
     pub(super) fn shade(self, i: usize, w: usize) -> u8 {
@@ -268,7 +267,7 @@ mod tests {
         let mut p = Picture::default();
         p.adjust(Zoom(175));
         p.photo.active = true;
-        p.adjust(Background);
+        p.adjust(Background(1));
         p.adjust(Zoom(675));
         p.grab_photo(50, 30);
         assert_eq!(p.zoom(), 675);
@@ -277,7 +276,7 @@ mod tests {
         p.photo.active = true;
         assert_eq!(p.zoom(), 100);
         assert!(p.photo.held.is_none());
-        assert!(p.photo.background().contains("Black"));
+        assert!(p.photo.background().parent().0.contains("Black"));
         p.photo.active = false;
         assert_eq!((p.zoom(), p.zoom_limit()), (175, 200));
     }
@@ -358,4 +357,19 @@ fn actual_pixels_do_not_follow_fit_or_interface_scale() {
     }
     v.zoom(100);
     assert_eq!(v.area((200, 150), 5. / 3.).size(), (200, 120));
+}
+
+#[test]
+fn absolute_rotation_swaps_native_size_only_on_an_axis_change() {
+    let mut p = Picture::default();
+    p.photo.native = Some([120, 50]);
+    for (turns, size) in [
+        (2, [120, 50]),
+        (3, [50, 120]),
+        (1, [50, 120]),
+        (0, [120, 50]),
+    ] {
+        p.adjust(Adjustment::Rotate(turns));
+        assert_eq!(p.photo.native, Some(size));
+    }
 }

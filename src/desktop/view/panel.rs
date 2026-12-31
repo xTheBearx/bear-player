@@ -3,7 +3,7 @@ use super::*;
 use dials::{Dial, Pill, across};
 use dsp::{BANDS, Control, FLOOR};
 /// Width of what the panel for the sound holds.
-const WIDE: i32 = 444;
+const WIDE: i32 = 472;
 /// A number with its sign.
 fn signed(v: i32) -> String {
     let sign = match v {
@@ -319,22 +319,42 @@ impl Bar<'_> {
         self.buttons.push((r, a));
         r.width() as i32
     }
-    /// Everything that changes the sound.
-    pub(super) fn sound(&mut self, x: i32, y: i32, h: i32, p: &Player) {
+}
+
+impl Bar<'_> {
+    /// Shared dialog frame. The body begins 36 units below the top edge.
+    pub(super) fn dialog(&mut self, area: Rect, title: &str, cancel: Action) {
         let theme = self.theme;
-        let sound = &p.sound;
-        // The line takes what a low window leaves.
-        let tall = (h - y - 316).clamp(60, 150);
-        let area = rect(x, y, WIDE + 36, 308 + tall);
-        fill(self.c, area, theme.panel);
-        look::frame(self.c, area, theme.outline);
+        let (x, y, width) = (area.x(), area.y(), area.width() as i32);
+        if let Ok((w, h)) = zoom::size(self.c) {
+            let screen = rect(0, 0, w, h);
+            fill(self.c, screen, Color::RGBA(0, 0, 0, 150));
+            self.buttons.push((screen, cancel));
+        }
+        fill(self.c, area, theme.accent);
+        let inside = rect(x + 2, y + 2, width - 4, area.height() as i32 - 4);
+        fill(self.c, inside, theme.panel);
         self.buttons.push((area, Action::Keep));
-        let (x, right) = (x + 18, x + 18 + WIDE);
-        let title = "Equalizer and effects";
-        label(self.c, self.f, title, (x, y + 27), 13., theme.ink, 300);
-        let n = measure(self.f, "Reset sound", TEXT) + 24;
-        let reset = Action::Sound(Control::Reset);
-        self.button(rect(right - n, y + 10, n, 25), "Reset sound", reset, false);
+        fill(self.c, rect(x + 2, y + 2, width - 4, 32), theme.button);
+        fill(self.c, rect(x, y + 34, width, 2), theme.accent);
+        let at = (x + 13, y + 23);
+        label(self.c, self.f, title, at, 15., theme.ink, width - 50);
+        self.cross(rect(area.right() - 34, y + 2, 32, 32), cancel);
+    }
+
+    pub(super) fn sound(&mut self, (w, h): (i32, i32), p: &Player) {
+        let cancel = Action::FinishSound(false);
+        if w < WIDE + 36 || h < 400 {
+            let area = rect(4, (h - 84) / 2, w - 8, 84);
+            self.dialog(area, "Sound", cancel);
+            let at = (area.x() + 12, area.y() + 64);
+            let hint = "Enlarge the window to edit";
+            label(self.c, self.f, hint, at, TEXT, self.theme.ink, w - 32);
+            return;
+        }
+        let (area, tall) = sound_layout(w, h);
+        self.dialog(area, "Equalizer and effects", cancel);
+        let (x, y) = (area.x() + 18, area.y());
         for (i, (name, dial)) in [
             ("Bass", Dial::Bass),
             ("Treble", Dial::Treble),
@@ -343,58 +363,86 @@ impl Bar<'_> {
         .into_iter()
         .enumerate()
         {
-            let r = rect(x, y + 44 + 28 * i as i32, WIDE, 28);
+            let r = rect(x, y + 42 + 28 * i as i32, WIDE, 28);
             self.dial(r, name, 88, dial, p)
         }
-        let rule = |b: &mut Self, y| look::line(b.c, (x, y), (right - 1, y), theme.edge);
-        rule(self, y + 136);
-        let top = y + 147;
-        label(
-            self.c,
-            self.f,
-            "Equalizer, dB",
-            (x, top + 16),
-            TEXT,
-            theme.ink,
-            200,
-        );
+        self.equalizer((x, y + 140), tall, p);
+        self.effects(x, y + 225 + tall, p);
+        self.sound_buttons(x, area.bottom() - 39, p.playing);
+    }
+
+    fn equalizer(&mut self, (x, y): (i32, i32), tall: i32, p: &Player) {
+        let (edge, ink) = (self.theme.edge, self.theme.ink);
+        fill(self.c, rect(x, y - 8, WIDE, 1), edge);
+        label(self.c, self.f, "Equalizer, dB", (x, y + 16), TEXT, ink, 200);
         let bands = |fine| Action::Sound(Control::Bands(fine));
         let options = [
             (None, "10 bands", bands(false)),
             (None, "31 bands", bands(true)),
         ];
-        self.switch((right - 162, top, 24), &options, Some(80), &p.ui.pills[1]);
-        self.line(rect(x + 36, top + 36, WIDE - 76, tall), p);
-        let top = top + tall + 86;
-        rule(self, top);
-        label(
-            self.c,
-            self.f,
-            "Dynamics",
-            (x, top + 26),
-            TEXT,
-            theme.ink,
-            200,
-        );
+        let at = (x + WIDE - 162, y, 24);
+        self.switch(at, &options, Some(80), &p.ui.pills[1]);
+        self.line(rect(x + 36, y + 36, WIDE - 76, tall), p);
+    }
+
+    fn effects(&mut self, x: i32, y: i32, p: &Player) {
+        let (edge, ink) = (self.theme.edge, self.theme.ink);
+        fill(self.c, rect(x, y, WIDE, 1), edge);
+        label(self.c, self.f, "Dynamics", (x, y + 24), TEXT, ink, 200);
         let kind = |i| Action::Sound(Control::Dynamics(i));
         let options = [
             (None, "Off", kind(0)),
             (None, "Compress", kind(1)),
             (None, "Night", kind(2)),
         ];
-        self.switch(
-            (right - 242, top + 10, 24),
-            &options,
-            Some(80),
-            &p.ui.pills[2],
-        );
-        let mut x = x;
+        let at = (x + WIDE - 242, y + 8, 24);
+        self.switch(at, &options, Some(80), &p.ui.pills[2]);
+        let sound = &p.sound;
+        let mut left = x;
         for (name, control, active) in [
             ("Normalize loudness", Control::Level, sound.level),
             ("ReplayGain track", Control::Replay, sound.replay),
             ("Show spectrum", Control::Spectrum, sound.spectrum),
         ] {
-            x += self.tick(x, top + 40, name, Action::Sound(control), active) + 20
+            let action = Action::Sound(control);
+            left += self.tick(left, y + 38, name, action, active) + 20
         }
+    }
+
+    fn sound_buttons(&mut self, x: i32, y: i32, playing: bool) {
+        fill(self.c, rect(x, y - 9, WIDE, 1), self.theme.edge);
+        let reset = Action::Sound(Control::Reset);
+        let pause = Action::Key(K::Space);
+        let label = if playing {
+            "Pause preview"
+        } else {
+            "Play preview"
+        };
+        self.button(rect(x, y, 108, 28), "Reset sound", reset, false);
+        self.button(rect(x + 116, y, 118, 28), label, pause, false);
+        let apply = rect(x + WIDE - 168, y, 80, 28);
+        let cancel = rect(x + WIDE - 80, y, 80, 28);
+        self.button(apply, "Apply", Action::FinishSound(true), true);
+        self.button(cancel, "Cancel", Action::FinishSound(false), false);
+    }
+}
+
+/// Only the equalizer graph grows as the window gets taller.
+fn sound_layout(w: i32, h: i32) -> (Rect, i32) {
+    let tall = (h - 362).clamp(60, 175);
+    let (width, height) = (WIDE + 36, tall + 340);
+    let area = rect((w - width) / 2, (h - height) / 2, width, height);
+    (area, tall)
+}
+
+#[test]
+fn equalizer_and_footer_fit_the_smallest_player_window() {
+    for (w, h) in [(860, 480), (1100, 680), (3840, 2160)] {
+        let (frame, plot) = sound_layout(w, h);
+        let at = frame.center();
+        assert!((at.x - w / 2).abs() <= 1 && (at.y - h / 2).abs() <= 1);
+        assert!(frame.x() > 0 && frame.y() > 0);
+        assert!(frame.right() < w && frame.bottom() < h);
+        assert!(frame.y() + 287 + plot < frame.bottom() - 39);
     }
 }

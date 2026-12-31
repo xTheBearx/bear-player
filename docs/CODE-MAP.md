@@ -10,6 +10,10 @@
 | Configure keys, tools and preferences | `src/desktop/preferences.rs`, `src/desktop/preferences/keys.rs`, `src/desktop/view/toolbar.rs` and `src/desktop/bindings.rs` |
 | Exercise focus changes and playback over time | `src/desktop/restless/focus.rs`, `tests/restless.py` and `src/desktop/soak/mixed.rs` |
 | Add or change a menu command | `src/desktop/commands.rs` in `Player::action` and the row builders in `src/desktop/view/menus.rs` |
+| Choose a value from a side menu | `src/desktop/choices.rs`, `src/desktop/cascade.rs` and `src/desktop/view/flyout.rs`, exercised by `src/desktop/exercise.rs` |
+| Preview text captions | `src/desktop/captions/editor.rs`, `src/desktop/view/style.rs` and `src/desktop/captions/tests.rs` |
+| Preview or revert audio effects | `src/desktop/sound.rs`, `src/dsp/settings.rs` and `src/desktop/view/panel.rs` |
+| Stage settings before applying | `src/desktop/preferences.rs`, `src/desktop/view/preferences_dialog.rs` and `src/desktop/preferences/tests.rs` |
 | Change drawing, hit targets or overlays | `src/desktop/view/present.rs` in `present` and `layout` |
 | Keep the last picture visible while seeking | `src/desktop/view/stage.rs` in `stage` and `video`, tested in `src/desktop/view/seek.rs` |
 | Adjust still-image timing | `src/desktop/slideshow.rs`, `src/engine/slides.rs` and `src/desktop/view/still.rs`, tested in `src/desktop/exercise/slides.rs` |
@@ -182,6 +186,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/associations.rs`](../src/desktop/associations.rs) | Keep folder ingestion and the default-app picker on one extension list. |
 | [`src/desktop/awake.rs`](../src/desktop/awake.rs) | Whether the computer may turn off the screen or sleep. |
 | [`src/desktop/bindings.rs`](../src/desktop/bindings.rs) | Parse the keyboard and wheel commands allowed in bindings.txt. |
+| [`src/desktop/captions/editor.rs`](../src/desktop/captions/editor.rs) | Stage caption choices separately from the active tracks and timing. |
+| [`src/desktop/captions/tests.rs`](../src/desktop/captions/tests.rs) | Verify caption appearance transactions, keyboard selection and SDL hits. |
 | [`src/desktop/captions.rs`](../src/desktop/captions.rs) | Draw text and bitmap caption tracks with user-selected styles and timing. |
 | [`src/desktop/capture.rs`](../src/desktop/capture.rs) | Save contact sheets and frame images and schedule seek previews. |
 | [`src/desktop/card/deep.rs`](../src/desktop/card/deep.rs) | Upload native RGBA16 without constructing an intermediate RGB bitmap. |
@@ -194,6 +200,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/card/opengl/dma.rs`](../src/desktop/card/opengl/dma.rs) | Borrow VA-API DMA-BUF planes as ordinary OpenGL textures through EGL. |
 | [`src/desktop/card/opengl.rs`](../src/desktop/card/opengl.rs) | OpenGL 2 or later. |
 | [`src/desktop/card.rs`](../src/desktop/card.rs) | Colours that SDL cannot convert, such as high dynamic range, are converted by a program on the graphics card. |
+| [`src/desktop/cascade.rs`](../src/desktop/cascade.rs) | Navigation shared by menu titles and one level of direct choices. |
+| [`src/desktop/choices.rs`](../src/desktop/choices.rs) | Give each value a stable action and show which one is in effect. |
 | [`src/desktop/commands/guard.rs`](../src/desktop/commands/guard.rs) | Ignore old hits after a keyboard shortcut or drop has changed menus. |
 | [`src/desktop/commands/routing.rs`](../src/desktop/commands/routing.rs) | Route desktop commands and keep popup selection in sync. |
 | [`src/desktop/commands.rs`](../src/desktop/commands.rs) | Apply a desktop action and keep menu state in sync. |
@@ -203,6 +211,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/deinterlace.rs`](../src/desktop/deinterlace.rs) | Display-only filter. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
+| [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
 | [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
 | [`src/desktop/exercise.rs`](../src/desktop/exercise.rs) | Exercise interactive desktop controls under the dummy SDL drivers. |
@@ -230,8 +239,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/playlist.rs`](../src/desktop/playlist.rs) | Keep playlist addresses outside the playback queue until the user chooses. |
 | [`src/desktop/preferences/keys.rs`](../src/desktop/preferences/keys.rs) | Add a keyboard alias without replacing a built-in or file binding. |
 | [`src/desktop/preferences/store.rs`](../src/desktop/preferences/store.rs) | Save only toolbar choices and aliases, separate from bindings.txt. |
+| [`src/desktop/preferences/tests.rs`](../src/desktop/preferences/tests.rs) | Check that editing and shortcut capture stay private until Apply. |
 | [`src/desktop/preferences/toolbar.rs`](../src/desktop/preferences/toolbar.rs) | Customize the transport without hiding the primary playback control. |
-| [`src/desktop/preferences.rs`](../src/desktop/preferences.rs) | Categorized, keyboard-accessible controls for the desktop player. |
+| [`src/desktop/preferences.rs`](../src/desktop/preferences.rs) | Stage desktop preferences and keyboard aliases until the user applies them. |
 | [`src/desktop/preload.rs`](../src/desktop/preload.rs) | Warm the two neighbouring local photographs after navigation settles. |
 | [`src/desktop/restless/focus.rs`](../src/desktop/restless/focus.rs) | Regain focus after menu clicks and regular display and audio changes. |
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
@@ -248,12 +258,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/slideshow.rs`](../src/desktop/slideshow.rs) | Map still-image controls to the slideshow clock on the event thread. |
 | [`src/desktop/soak/mixed.rs`](../src/desktop/soak/mixed.rs) | Exercise rapid replacement, sound changes and mixed playback over time. |
 | [`src/desktop/soak.rs`](../src/desktop/soak.rs) | Optional long-running playback, display and large-file checks with SDL. |
+| [`src/desktop/sound.rs`](../src/desktop/sound.rs) | Audition audio changes during playback and roll them back on dismissal. |
 | [`src/desktop/tiles.rs`](../src/desktop/tiles.rs) | Refine the visible portion of a large photograph after panning stops. |
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
 | [`src/desktop/view/deep.rs`](../src/desktop/view/deep.rs) | Prefer native photo texture uploads where the renderer supports them. |
 | [`src/desktop/view/direct.rs`](../src/desktop/view/direct.rs) | Reuse a shared GPU surface across redraws and while waiting for a seek. |
+| [`src/desktop/view/flyout.rs`](../src/desktop/view/flyout.rs) | Place a single child menu against its parent and scroll the two separately. |
 | [`src/desktop/view/menus/decoder.rs`](../src/desktop/view/menus/decoder.rs) | Offer a temporary decoder choice without changing GPU colour conversion. |
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
@@ -261,6 +273,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/navigator.rs`](../src/desktop/view/navigator.rs) | Overview of the visible region during still-image magnification. |
 | [`src/desktop/view/panel.rs`](../src/desktop/view/panel.rs) | Switches and sliders, and the panel for the sound. |
+| [`src/desktop/view/preferences_dialog.rs`](../src/desktop/view/preferences_dialog.rs) | Show categories, staged controls and a preview inside one settings dialog. |
 | [`src/desktop/view/present.rs`](../src/desktop/view/present.rs) | Compose the frame and publish the hit targets for the next input pass. |
 | [`src/desktop/view/preview.rs`](../src/desktop/view/preview.rs) | Place both decodes of the same HEVC frame at equal scale. |
 | [`src/desktop/view/queue.rs`](../src/desktop/view/queue.rs) | The queue: its title row with what can be done to it, and its files. |
@@ -268,6 +281,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/seek.rs`](../src/desktop/view/seek.rs) | Check the picture on screen between a timeline click and decoding. |
 | [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
 | [`src/desktop/view/still.rs`](../src/desktop/view/still.rs) | Draw the still-image interval in place of the playback timeline. |
+| [`src/desktop/view/style.rs`](../src/desktop/view/style.rs) | Preview text captions on the current frame before committing their style. |
 | [`src/desktop/view/toolbar.rs`](../src/desktop/view/toolbar.rs) | Lay out enabled transport buttons without leaving inactive hit targets. |
 | [`src/desktop/view/transitions.rs`](../src/desktop/view/transitions.rs) | Retain at most one outgoing SDL texture during a timed slideshow. |
 | [`src/desktop/view.rs`](../src/desktop/view.rs) | Share rendering state, geometry and text measurements between desktop views. |
@@ -281,7 +295,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/details/video.rs`](../src/details/video.rs) | Identify stream profiles and levels from video headers. |
 | [`src/details.rs`](../src/details.rs) | What a file is and what made it, for display. |
 | [`src/dsp/ear.rs`](../src/dsp/ear.rs) | How loud the sound is around each frequency, for the equalizer. |
-| [`src/dsp.rs`](../src/dsp.rs) | Processing at the SDL output rate, of stereo sound or of all channels. |
+| [`src/dsp/settings.rs`](../src/dsp/settings.rs) | Save the adjustable audio controls independently of decoder and meter state. |
+| [`src/dsp.rs`](../src/dsp.rs) | Process each channel independently at the output sample rate. |
 | [`src/dts/bits.rs`](../src/dts/bits.rs) | Prefix codes and number formats of DTS on top of the shared bit reader. |
 | [`src/dts/core.rs`](../src/dts/core.rs) | The core: up to five full channels and a low frequency channel, and its extensions for more channels (XCH, XXCH), bits (XBR) and bands (X96). |
 | [`src/dts/express.rs`](../src/dts/express.rs) | DTS Express, the low bit rate coder: tones, a residual in 32 bands of 128 samples and a coded low frequency channel. |

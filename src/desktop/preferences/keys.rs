@@ -52,10 +52,10 @@ fn playback_key(key: K) -> bool {
         .any(|keys| keys.contains(&key))
 }
 
-impl Player {
+impl Draft {
     pub(super) fn binding_rows(&self) -> Vec<Row> {
         let mut rows = vec![heading("Additional shortcuts")];
-        let aliases = &self.ui.bindings.aliases;
+        let aliases = &self.aliases;
         for i in 0..COMMANDS.len() - 1 {
             let binding = aliases.iter().find(|v| v.2 == i);
             let label = binding
@@ -67,6 +67,13 @@ impl Player {
         rows
     }
 
+    pub(super) fn clear_alias(&mut self, index: usize) -> Page {
+        self.aliases.retain(|entry| entry.2 != index);
+        Page::Shortcuts
+    }
+}
+
+impl Player {
     pub(super) fn capture_rows(&self, i: usize) -> Vec<Row> {
         let note = &self.ui.preferences.notice;
         let instruction = if note.is_empty() {
@@ -78,9 +85,13 @@ impl Player {
             heading(format!("Shortcut for {}", name(i))),
             heading(instruction),
         ];
-        if self.ui.bindings.aliases.iter().any(|a| a.2 == i) {
+        let prefs = &self.ui.preferences;
+        let has = |d: &Draft| d.aliases.iter().any(|a| a.2 == i);
+        if prefs.draft.as_ref().is_some_and(has) {
             rows.push(row("Remove shortcut", Change::Clear(i), false));
         }
+        let go = Change::Go(Page::Shortcuts);
+        rows.push(row("Cancel assignment", go, false));
         rows
     }
 
@@ -88,32 +99,50 @@ impl Player {
         if index >= COMMANDS.len() - 1 || modifier(k) || k.name().is_empty() {
             return false;
         }
-        let held = if ctrl { Mod::LCTRLMOD } else { Mod::NOMOD };
-        let unused = matches!(self.shortcut(k, held), Action::Key(a) if a == k);
-        let zoom = ctrl && matches!(k, K::Num0 | K::Kp0);
-        if zoom || playback_key(k) || !unused || self.reserved(k, ctrl) {
+        if self.built_in_key(k, ctrl) || self.reserved((k, ctrl), index) {
             return false;
         }
-        let aliases = &mut self.ui.bindings.aliases;
+        let aliases = match &mut self.ui.preferences.draft {
+            Some(draft) => &mut draft.aliases,
+            None => &mut self.ui.bindings.aliases,
+        };
         aliases.retain(|entry| entry.2 != index);
         aliases.push((k, ctrl, index));
         true
     }
 
-    fn reserved(&self, k: K, ctrl: bool) -> bool {
+    fn built_in_key(&self, k: K, ctrl: bool) -> bool {
+        let held = if ctrl { Mod::LCTRLMOD } else { Mod::NOMOD };
+        let unused = matches!(self.shortcut(k, held), Action::Key(a) if a == k);
+        let zoom = ctrl && matches!(k, K::Num0 | K::Kp0);
+        zoom || playback_key(k) || !unused
+    }
+
+    fn reserved(&self, (k, ctrl): (K, bool), index: usize) -> bool {
         if ctrl && matches!(k, K::Q | K::V) {
             return true;
         }
-        self.ui.bindings.lookup(k, ctrl).is_some()
+        if self.ui.bindings.lookup_file(k, ctrl).is_some() {
+            return true;
+        }
+        let aliases = match &self.ui.preferences.draft {
+            Some(draft) => &draft.aliases,
+            None => &self.ui.bindings.aliases,
+        };
+        aliases
+            .iter()
+            .any(|&(key, held, i)| (key, held) == (k, ctrl) && i != index)
     }
 
     pub(super) fn capture_key(&mut self, index: usize, key: K, held: Mod) {
-        if modifier(key) {
+        if modifier(key) || self.ui.preferences.draft.is_none() {
             return;
         }
+        if key == K::Escape {
+            return self.preference(Change::Go(Page::Shortcuts));
+        }
         if key == K::Backspace {
-            let page = self.clear_alias(index);
-            self.ui.menu = Some(Menu::Preferences(page));
+            self.preference(Change::Clear(index));
             return;
         }
         let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
@@ -126,17 +155,10 @@ impl Player {
         if held.intersects(extra) {
             self.ui.preferences.notice = "Use only a key or Ctrl + key".into();
         } else if self.bind(index, key, ctrl) {
-            self.save_preferences();
             self.preference(Change::Go(Page::Shortcuts));
         } else {
             let key = key_label(key, ctrl);
             self.ui.preferences.notice = format!("{key} is in use or reserved");
         }
-    }
-
-    pub(super) fn clear_alias(&mut self, i: usize) -> Page {
-        self.ui.bindings.aliases.retain(|entry| entry.2 != i);
-        self.save_preferences();
-        Page::Shortcuts
     }
 }

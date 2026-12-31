@@ -60,6 +60,12 @@ struct Journal {
     previous: Option<String>,
 }
 
+impl Drop for Journal {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl Journal {
     fn new(path: PathBuf) -> Self {
         Self {
@@ -107,6 +113,14 @@ impl Journal {
         remove(&self.path.with_extension("json.tmp"))
     }
 
+    fn release(&mut self) {
+        // Closing one descriptor need not release a shared file lock.
+        // Unlock only when this writer has finished using the journal.
+        if let Some(file) = self.owner.take() {
+            let _ = file.unlock();
+        }
+    }
+
     fn read(&mut self) -> Result<State, String> {
         if !self.path.try_exists().map_err(|e| e.to_string())? {
             return Ok(State::Off);
@@ -137,7 +151,7 @@ impl Journal {
         self.claim()?;
         remove(&self.path)?;
         self.previous = None;
-        self.owner = None;
+        self.release();
         Ok(State::Off)
     }
 
@@ -193,4 +207,30 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
         let _ = remove(&tmp);
     }
     result
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_copied_descriptor_cannot_keep_restore_out_of_the_recent_menu() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("recovery.json");
+    let mut writer = Journal::new(path.clone());
+    writer.enable().unwrap();
+    let queue = [root.path().join("film.mp4")];
+    writer.save(Snapshot::capture(&queue, 0, 9.)).unwrap();
+
+    // A concurrent child launch can retain the same open file description
+    // between fork and exec. Keep that copy alive across the next startup.
+    let inherited = writer.owner.as_ref().unwrap().try_clone().unwrap();
+    let mut next = Journal::new(path);
+    assert!(next.claim().is_err());
+    drop(writer);
+    assert!(matches!(next.read().unwrap(), State::Interrupted(_)));
+    drop(inherited);
+
+    let inherited = next.owner.as_ref().unwrap().try_clone().unwrap();
+    next.disable().unwrap();
+    let mut reopened = Journal::new(next.path.clone());
+    assert!(matches!(reopened.enable().unwrap(), State::On));
+    drop(inherited);
 }

@@ -5,13 +5,13 @@ mod photo;
 mod pixels;
 #[derive(Clone, Copy)]
 pub enum Adjustment {
-    Background,
-    Rotate,
+    Background(usize),
+    Rotate(usize),
     Mirror,
-    Crop,
+    Crop(usize),
     /// In percent.
     Zoom(i32),
-    Aspect,
+    Aspect(usize),
     Tone(usize, i32),
     Reset,
 }
@@ -110,15 +110,12 @@ impl Picture {
         }
         self.reset_frame();
         match a {
-            Adjustment::Background => self.photo.change_background(),
-            Adjustment::Rotate => {
-                self.turns = (self.turns + 1) % 4;
-                self.rotate_native();
-            }
+            Adjustment::Background(i) => self.photo.select_background(i),
+            Adjustment::Rotate(i) => self.rotate(i),
             Adjustment::Mirror => self.mirror = !self.mirror,
-            Adjustment::Crop => self.crop = (self.crop + 1) % RATIOS.len(),
+            Adjustment::Crop(i) => self.crop = i,
             Adjustment::Zoom(v) => self.zoom = ((v - 100) / 25).clamp(0, 4) as usize,
-            Adjustment::Aspect => self.aspect = (self.aspect + 1) % RATIOS.len(),
+            Adjustment::Aspect(i) => self.aspect = i,
             Adjustment::Tone(i, v) => self.tone[i] = v.clamp(-10, 10),
             Adjustment::Reset => {
                 *self = Self {
@@ -130,22 +127,42 @@ impl Picture {
             }
         }
     }
+    fn rotate(&mut self, turns: usize) {
+        if self.turns % 2 != turns % 2 {
+            self.rotate_native();
+        }
+        self.turns = turns;
+    }
+
+    pub(super) fn options(&self, kind: choices::Kind) -> choices::List {
+        use choices::{Kind::*, List};
+        let ratios = || RATIOS.map(|r| r.0);
+        match kind {
+            Rotation => {
+                let names = ["0°", "90°", "180°", "270°"];
+                List::new(kind, "Rotate", self.turns, names)
+            }
+            Aspect => List::new(kind, "Aspect ratio", self.aspect, ratios()),
+            Crop => List::new(kind, "Crop", self.crop, ratios()),
+            Background => self.photo.background(),
+            _ => unreachable!("not a picture choice"),
+        }
+    }
+
     pub(super) fn menu(&self) -> Vec<(String, Action, bool)> {
-        use Adjustment::*;
-        let mirror = if self.mirror { "On" } else { "Off" };
-        let mut items: Vec<_> = [
-            (format!("Rotate    {}°", 90 * self.turns), Rotate),
-            (format!("Mirror    {mirror}"), Mirror),
-            (format!("Crop    {}", RATIOS[self.crop].0), Crop),
-            (format!("Aspect    {}", RATIOS[self.aspect].0), Aspect),
-        ]
-        .map(|(label, a)| (label, Action::Adjust(a), false))
-        .into();
+        use choices::Kind::*;
+        let row = |kind| self.options(kind).parent();
+        let mirror = Action::Adjust(Adjustment::Mirror);
+        let mut items = vec![
+            row(Rotation),
+            ("Mirror".into(), mirror, self.mirror),
+            row(Crop),
+            row(Aspect),
+        ];
         if self.photo.active {
-            let label = self.photo.background();
-            items.push((label, Action::Adjust(Background), false));
-            let fit = "Fit image    Ctrl+0".into();
-            items.push((fit, Action::Adjust(Zoom(100)), false));
+            items.push(row(Background));
+            let fit = Action::Adjust(Adjustment::Zoom(100));
+            items.push(("Fit image    Ctrl+0".into(), fit, false));
         }
         items
     }
@@ -170,7 +187,7 @@ impl Picture {
     pub fn turn(&mut self, turns: usize, pixel: f64) {
         self.photo.reset();
         self.photo.active = false;
-        self.turns = turns;
+        self.turns = turns % 4;
         self.pixel = pixel;
         self.last = None
     }
@@ -260,7 +277,7 @@ fn rotated_mirrored_and_toned() {
     use Adjustment::*;
     let mut p = Picture::default();
     let raw = [1, 2, 3, 4, 5, 6];
-    p.adjust(Rotate);
+    p.adjust(Rotate(1));
     p.update(0, 2, 1, &raw);
     assert_eq!(p.image(&raw, 2, 1), (&raw[..], 1, 2, 0.5));
     p.turn(1, 2.);
@@ -277,7 +294,7 @@ fn rotated_mirrored_and_toned() {
     p.update(0, 2, 1, &raw);
     assert!(p.pixels[0] > 130);
     p.adjust(Zoom(125));
-    p.adjust(Crop);
+    p.adjust(Crop(1));
     p.update(1, 2, 1, &raw);
     assert_eq!(p.pixels.len(), 3);
 }

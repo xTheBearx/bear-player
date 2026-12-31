@@ -85,8 +85,19 @@ impl Player {
             _ => return Action::Key(k),
         })
     }
+    fn scroll_menu(&mut self, y: i32) -> bool {
+        if self.ui.menu == Some(Menu::Style) {
+            self.ui.sub.style_wheel(y);
+            return true;
+        }
+        self.ui.beside.scroll(self.ui.mouse, y) || self.interval_wheel(y)
+    }
+
     pub(super) fn wheel(&mut self, y: i32, ctrl: bool) -> Option<Action> {
-        if y == 0 || self.interval_wheel(y) || ctrl && self.zoom_wheel(y) {
+        if y == 0 || self.scroll_menu(y) {
+            return None;
+        }
+        if ctrl && self.zoom_wheel(y) {
             return None;
         }
         let (x, top) = self.ui.mouse;
@@ -126,10 +137,14 @@ impl Player {
             && self.ui.film.as_ref().is_some_and(inside)
             && !self.ui.covers.iter().any(inside)
     }
+    fn second_press(&mut self, clicks: u8) -> bool {
+        let double = clicks.is_multiple_of(2) && self.ui.menu.is_none();
+        double && std::mem::take(&mut self.ui.pressed)
+    }
     /// A press of the left button. The second one of a double click on the
     /// picture changes to the full screen or back.
     pub(super) fn press_film(&mut self, x: i32, y: i32, clicks: u8) -> Option<Action> {
-        if clicks % 2 == 0 && std::mem::take(&mut self.ui.pressed) {
+        if self.second_press(clicks) {
             // The controls may have come up under the mouse in between.
             return Some(Action::Key(if self.ui.pip.is_some() { K::Y } else { K::F }));
         }
@@ -182,7 +197,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         (Menu::Files, files, None),
         (Menu::Files, film, None),
         (Menu::Color, video, Some(Menu::Video)),
-        (Menu::Updates, files, Some(Menu::Files)),
+        (Menu::Updates, files, None),
         (Menu::Updates, title(p, Menu::Help), None),
         // These would lose what was typed, or are no menus of the bar.
         (Menu::Network, video, None),
@@ -195,20 +210,19 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         assert_eq!(p.next_title(at.0, at.1), next, "{open:?}");
     }
     // A press goes to the title itself, whatever is open. The own one closes.
-    for (open, menu) in [
-        (Menu::Library, Some(Menu::Video)),
-        (Menu::Sound, Some(Menu::Video)),
-        (Menu::Video, None),
-    ] {
+    let cases = [(Menu::Library, Some(Menu::Video)), (Menu::Video, None)];
+    for (open, menu) in cases {
         p.ui.menu = Some(open);
         draw(p, c);
         let action = p.hit(video.0, video.1).unwrap();
         p.action(action, c).unwrap();
         assert_eq!(p.ui.menu, menu);
     }
-    p.ui.menu = Some(Menu::Defaults);
-    draw(p, c);
-    assert!(p.ui.titles.is_empty());
+    for dialog in [Menu::Defaults, Menu::Sound, Menu::Style] {
+        p.ui.menu = Some(dialog);
+        draw(p, c);
+        assert!(p.ui.titles.is_empty());
+    }
     p.ui.menu = None;
     draw(p, c);
     // Without the release of the button nothing stays held.

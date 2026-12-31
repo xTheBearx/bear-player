@@ -107,8 +107,9 @@ impl Frame {
         if full {
             (scroll, track) = b.floating((w, h), p);
             b.changed_volume(w, p);
-            places.extend(TITLES.map(|(menu, _)| (menu, 16)));
-            places.push((super::Menu::Main, 16))
+            if ui.menu.is_some() {
+                self.floating_titles(b, p, &mut places, &mut titles)
+            }
         } else {
             self.header(b, p, &mut places, &mut titles);
             if self.show {
@@ -126,6 +127,34 @@ impl Frame {
             scroll,
             track,
         })
+    }
+
+    fn floating_titles(
+        &self,
+        b: &mut Bar,
+        p: &Player,
+        places: &mut Vec<(Menu, i32)>,
+        titles: &mut Vec<(Rect, Menu)>,
+    ) {
+        let mut x = 58;
+        let theme = b.theme;
+        let open = p.ui.menu.map(home);
+        titles.push((rect(18, 18, 38, 36), Menu::Main));
+        for (menu, name) in TITLES {
+            let name = p.menu_title(menu, name);
+            let r = rect(x, 16, measure(b.f, name, TEXT) + 18, 40);
+            if x + r.width() as i32 > self.size.0 {
+                break;
+            }
+            places.push((menu, x));
+            titles.push((r, menu));
+            let on = open == Some(menu) || r.contains_point(p.ui.mouse);
+            fill(b.c, r, if on { theme.selection } else { theme.chrome });
+            let width = r.width() as i32;
+            label(b.c, b.f, name, (x + 9, 41), TEXT, theme.ink, width);
+            x = r.right();
+            b.buttons.push((r, Action::Menu(menu)));
+        }
     }
 
     fn header(
@@ -335,45 +364,26 @@ pub(in crate::desktop) fn present(
         return Ok(());
     }
 
+    let targets = frame.draw_controls(&mut b, p)?;
     let Targets {
         places,
         mut titles,
         scroll,
         track,
-    } = frame.draw_controls(&mut b, p)?;
-    let below = if full { 62 } else { 28 };
-    match ui.menu {
-        Some(Menu::Defaults | Menu::Hevc(mend::Prompt::Preview(_))) => {
-            surface.overlay(&mut b, ui, (w, h));
-            // It covers the menu bar.
+    } = targets;
+    if let Some(menu) = ui.menu {
+        if modal(menu) {
             titles.clear();
-            (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
-            b.c.present();
-            return Ok(());
+            b.buttons.clear();
         }
-        Some(Menu::Sound) => {
-            let floor = if full { track.2 - 6 } else { frame.bottom };
-            use Action::Hide;
-            let x = places.iter().find(|p| p.0 == super::Menu::Audio);
-            let x = x.map_or(0, |p| p.1).min(w - 488);
-            // The controls below stay in use.
-            b.buttons.push((rect(0, 0, w, floor), Hide));
-            b.sound(x, below, h, p);
-        }
-        Some(menu) => {
-            if modal(menu) {
-                titles.clear()
-            }
-            let items = menus::rows(menu, p, &b, frame.show);
-            let popup = Popup {
-                menu,
-                size: (w, h),
-                below,
-                places,
-            };
-            popup.show(&mut b, p, items, surface, menu_changed);
-        }
-        None => {}
+        let popup = Popup {
+            menu,
+            sidebar: frame.show,
+            size: (w, h),
+            below: if full { 62 } else { 28 },
+            places,
+        };
+        popup.draw(&mut b, p, surface, menu_changed);
     }
     p.ui.scroll = scroll;
     p.ui.offset = b.offset;
@@ -385,44 +395,65 @@ pub(in crate::desktop) fn present(
 }
 
 use super::Menu as M;
-use super::controls::tall;
 use super::menus::Row;
 
 struct Popup {
     menu: Menu,
+    sidebar: bool,
     size: (i32, i32),
     below: i32,
     places: Vec<(Menu, i32)>,
 }
 impl Popup {
+    fn draw(&self, b: &mut Bar, p: &mut Player, s: &mut Surface, fresh: bool) {
+        let (w, h) = self.size;
+        match self.menu {
+            M::Defaults | M::Hevc(mend::Prompt::Preview(_)) => {
+                s.overlay(b, &p.ui, self.size);
+            }
+            M::Preferences(page) => {
+                preferences_dialog::draw(b, p, self.size, page);
+            }
+            M::Style => style::draw(b, p, s, self.size),
+            M::Sound => b.sound(self.size, p),
+            M::Main if p.ui.full => {
+                b.buttons.push((rect(0, 0, w, h), Action::Hide));
+            }
+            menu => {
+                let items = menus::rows(menu, p, b, self.sidebar);
+                self.show(b, p, items, s, fresh);
+            }
+        }
+    }
+
     fn position(&self, b: &Bar, ui: &Desktop, items: &[Row]) -> (i32, i32, i32) {
         let menu = self.menu;
         let (w, h) = self.size;
         let (below, places) = (self.below, &self.places);
         let home = home(menu);
         let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
-        let tallness = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
-        let tallness = tallness.sum::<i32>() + 8;
-        if matches!(menu, M::Preferences(_) | M::Decoder(_)) {
-            let wide = (w - 20).min(438);
-            return ((w - wide) / 2, ((h - tallness) / 2).max(8), wide);
+        let tallness = flyout::height(items);
+        if menu == M::Repeat {
+            return repeat_position(b, w, tallness);
+        }
+        if dialog_name(menu).is_some() {
+            let wide = (w - 24).min(430);
+            let top = ((h - tallness - 38) / 2).max(6);
+            return ((w - wide) / 2, top + 36, wide);
         }
         let own = queue::owns(menu, ui);
         let [left, top, wide] = queue::place(menu, b.head, (w, h), tallness);
         let (x, y) = match home {
-            _ if menu == M::Playlist => (((w - 358) / 2).max(0), ((h - tallness) / 2).max(0)),
             _ if own => (left, top),
             Some(x) => (x.min(w - 326), below),
             None if menu == M::Disc => (w - 332, 54),
             None => (w - 326, 90),
         };
         let wide = match menu {
-            M::Playlist => 358.min(w),
             _ if own => wide,
             M::Files => 298,
             _ => 318,
         };
-
         (x, y, wide)
     }
 
@@ -436,57 +467,50 @@ impl Popup {
     ) {
         let menu = self.menu;
         let (w, h) = self.size;
-        let ui = &p.ui;
-        let (x, y, wide) = self.position(b, ui, &items);
-        let (page, rows) = page_range(ui, &items, h - y - 14);
-        use Action::Beside;
-        b.buttons.push((rect(0, 0, w, h), dismiss_action(menu)));
-
+        let (x, y, wide) = self.position(b, &p.ui, &items);
+        let nav = &mut p.ui.beside.nav;
+        if nav.keyboard {
+            b.mouse = (-1, -1);
+        }
+        nav.owner = Some(menu);
+        nav.parent.update(&items);
+        let cursor = nav.parent.index;
+        let (first, count) = page_range(&p.ui, &items, h - y - 14);
+        let page = flyout::Page {
+            items: &items,
+            first,
+            count,
+            cursor,
+        };
+        let cancel = dismiss_action(menu);
+        if let Some(title) = dialog_name(menu) {
+            let height = page.height() + 38;
+            b.buttons.clear();
+            b.dialog(rect(x - 2, y - 36, wide + 4, height), title, cancel);
+        } else {
+            b.buttons.push((rect(0, 0, w, h), cancel));
+        }
         if menu == Menu::Disc {
-            disc(b, ui, surface, (x, h), menu_changed)
+            disc(b, &p.ui, surface, (x, h), menu_changed)
         }
-        let all = items.len();
-        let mut parent = None;
-        let area = b.sheet(
-            (x, y, wide),
-            &items[page..(page + rows).min(all)],
-            page == 0,
-            p,
-        );
-        if matches!(menu, M::Files | M::Library)
-            && let Some(side) = ui.beside.open
-        {
-            let row = b.buttons.iter().rev();
-            parent = row
-                .clone()
-                .find(|v| matches!(v.1, Beside(s) if s == side))
-                .map(|v| v.0)
-        }
-        let bar = rect(area.right() - 7, y + 4, 5, area.height() as i32 - 8);
-        b.scrollbar(bar, page, rows, all);
-        let beside = parent.zip(ui.beside.open).map(|(row_area, side)| {
-            let items = menus::side_rows(side, ui);
-            let tall = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
-            let y = (row_area.y() - 5).min(h - 14 - tall.sum::<i32>());
-            // The menu of the queue stands at the right edge of the window.
-            let x = if menu == M::Library {
-                area.x() - 289
-            } else {
-                area.right() - 1
-            };
-            b.sheet((x, y, 290), &items, true, p)
-        });
+        let area = b.sheet((x, y, wide), page, p);
+        let beside = flyout::child(b, p, area, self.size);
         p.ui.beside.areas = Some((area, beside));
-        p.ui.long = rows < all;
+        p.ui.long = count < items.len();
         p.ui.reveal = false;
-        p.ui.page = page;
+        p.ui.page = first;
     }
 }
 
+fn repeat_position(b: &Bar, width: i32, height: i32) -> (i32, i32, i32) {
+    let mut buttons = b.buttons.iter();
+    let above = buttons.find(|b| matches!(b.1, Action::Menu(M::Repeat)));
+    let pos = above.map(|(r, _)| (r.x(), r.y() - height));
+    let (x, y) = pos.unwrap_or((8, 28));
+    (x.min(width - 166).max(4), y.max(4), 158)
+}
+
 fn focused(ui: &Desktop, items: &[Row]) -> Option<usize> {
-    if let Some(Menu::Preferences(page)) = ui.menu {
-        return Some(ui.preferences.focus(page) + 1);
-    }
     let focus = ui.focus?;
     items
         .iter()
@@ -494,30 +518,13 @@ fn focused(ui: &Desktop, items: &[Row]) -> Option<usize> {
 }
 
 fn page_range(ui: &Desktop, items: &[Row], room: i32) -> (usize, usize) {
-    // How many rows from there on have a place.
-    let fit = |from: usize| {
-        let mut left = room;
-        let rows = items.iter().enumerate().skip(from).take_while(|(i, row)| {
-            left -= tall(row, *i == 0);
-            left >= 0
-        });
-        rows.count().max(1)
+    let keyboard = ui.beside.nav.parent.index;
+    let target = if ui.reveal {
+        focused(ui, items)
+    } else {
+        keyboard
     };
-    let mut page = ui.page.min(items.len().saturating_sub(1));
-    while page > 0 && page - 1 + fit(page - 1) >= items.len() {
-        page -= 1
-    }
-    if ui.reveal
-        && let Some(i) = focused(ui, items)
-    {
-        page = page.min(i);
-        while page + fit(page) <= i {
-            page += 1
-        }
-    }
-    let rows = fit(page);
-
-    (page, rows)
+    flyout::visible(items, room, ui.page, target)
 }
 
 fn disc(b: &mut Bar, ui: &Desktop, surface: &mut Surface, (x, h): (i32, i32), menu_changed: bool) {
@@ -597,7 +604,7 @@ fn page_keeps_the_last_rows_visible_after_the_menu_shrinks() {
         ..Desktop::default()
     };
     let items = vec![("row".to_string(), Action::Hide, false); 3];
-    let row = tall(&items[0], false);
+    let row = controls::tall(&items[0], false);
     assert_eq!(page_range(&ui, &items, row * 2), (1, 2));
     assert_eq!(page_range(&ui, &items, 0), (2, 1));
     assert_eq!(page_range(&ui, &[], 0), (0, 1));

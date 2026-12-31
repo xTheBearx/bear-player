@@ -10,7 +10,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
         .find(|e| extension(&e.path()) == "png")
         .unwrap()
         .path();
-    native_entries(p, dir);
+    native_entries(p, c, f, dir);
     let movie = dir.join("b.y4m");
     let gif = animation(dir);
     p.ingest(vec![image.clone(), image, movie, gif], true);
@@ -206,7 +206,7 @@ fn animation(dir: &Path) -> PathBuf {
     path
 }
 
-fn native_entries(p: &mut Player, dir: &Path) {
+fn native_entries(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
     let path = dir.join("sizes.ico");
     fs::write(&path, engine::test_photos::fixture("sizes.ico")).unwrap();
     p.ingest(vec![path.clone()], true);
@@ -214,7 +214,16 @@ fn native_entries(p: &mut Player, dir: &Path) {
     assert!(p.zoom_key(K::Num1));
     let pixels = |p: &Player| p.ui.picture.area((320, 240), 1.).size();
     assert_eq!(pixels(p), (16, 16));
-    p.photo_page(0);
+    p.action(Action::Menu(Menu::Video), c).unwrap();
+    view::draw(c, f, p).unwrap();
+    use dials::Side::Pages;
+    press(p, c, &|a| matches!(a, Action::Beside(Pages)));
+    view::draw(c, f, p).unwrap();
+    assert_eq!(p.ui.menu, Some(Menu::Video));
+    let rows = p.page_rows();
+    assert!(rows[1].2 && !rows[0].2);
+    press(p, c, &|a| matches!(a, Action::Page(0)));
+    assert_eq!(p.ui.menu, None);
     p.wait_ready();
     assert_eq!(pixels(p), (8, 8));
     compare_stills(p, path.clone());

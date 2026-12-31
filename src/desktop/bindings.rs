@@ -69,17 +69,20 @@ impl Bindings {
         }
         Ok(bindings)
     }
-    pub(super) fn lookup(&self, k: K, ctrl: bool) -> Option<Action> {
+    pub(super) fn lookup_file(&self, k: K, ctrl: bool) -> Option<Action> {
         self.keys
             .iter()
             .rev()
             .find(|(key, modifier, _)| (*key, *modifier) == (k, ctrl))
             .map(|entry| entry.2)
-            .or_else(|| {
-                let mut aliases = self.aliases.iter();
-                let found = aliases.find(|&&(a, b, _)| (a, b) == (k, ctrl))?;
-                Some(COMMANDS.get(found.2)?.1)
-            })
+    }
+
+    pub(super) fn lookup(&self, k: K, ctrl: bool) -> Option<Action> {
+        self.lookup_file(k, ctrl).or_else(|| {
+            let mut aliases = self.aliases.iter();
+            let found = aliases.find(|&&(a, b, _)| (a, b) == (k, ctrl))?;
+            Some(COMMANDS.get(found.2)?.1)
+        })
     }
     pub(super) fn wheel(&self, y: i32) -> Option<Action> {
         if y == 0 {

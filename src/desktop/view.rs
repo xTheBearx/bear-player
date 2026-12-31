@@ -6,9 +6,11 @@ mod controls;
 mod deep;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
+mod flyout;
 mod menus;
 mod navigator;
 mod panel;
+mod preferences_dialog;
 mod present;
 mod preview;
 mod queue;
@@ -17,6 +19,7 @@ mod reference;
 pub(super) mod seek;
 mod stage;
 mod still;
+mod style;
 mod transitions;
 pub(super) use present::present;
 use stage::stage;
@@ -36,11 +39,40 @@ pub(super) const TITLES: [(super::Menu, &str); 8] = [
 /// Shown at the right end of the status bar.
 pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
 
+fn dialog_name(menu: Menu) -> Option<&'static str> {
+    use Menu::*;
+    Some(match menu {
+        Network => "Network address",
+        Playlist => "Open playlist",
+        Servers => "Media servers",
+        Find => "Find caption text",
+        Align => "Sync a caption",
+        Photograph => "Image information",
+        Decoder(_) => "Hardware decoding",
+        _ => return other_dialog(menu),
+    })
+}
+
+fn other_dialog(menu: Menu) -> Option<&'static str> {
+    use Menu::*;
+    Some(match menu {
+        About => "About Bear Player",
+        Guide => "How to use Bear Player",
+        Diagnostics => "Diagnostics",
+        Updates => "Updates",
+        Hevc(_) => "Repair",
+        Name => "Save playlist",
+        Bookmark => "Bookmark this position",
+        Saved => "Saved playlists",
+        Marks => "Bookmarks",
+        _ => return None,
+    })
+}
+
 fn modal(menu: Menu) -> bool {
-    matches!(
-        menu,
-        Menu::Playlist | Menu::Preferences(_) | Menu::Decoder(_)
-    )
+    use Menu::{Defaults, Preferences, Sound, Style};
+    let editor = matches!(menu, Preferences(_) | Style | Sound | Defaults);
+    editor || dialog_name(menu).is_some()
 }
 
 fn dismiss_action(menu: Menu) -> Action {
@@ -66,7 +98,7 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
         Help | Guide | Updates | About | Diagnostics => Help,
         View | Color | Size | Preferences(_) => View,
         Photograph | Decoder(_) => Video,
-        Chapters | Play => Play,
+        Chapters | Play | Repeat => Play,
         Audio | Sound | Devices => Audio,
         Subtitles | Style | Secondary | Find | Align => Subtitles,
         Recent | Continue => Recent,

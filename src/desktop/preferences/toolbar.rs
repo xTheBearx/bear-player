@@ -14,10 +14,20 @@ const BUTTONS: &[(K, &str)] = &[
 
 impl Preferences {
     pub(in crate::desktop) fn shows(&self, key: K) -> bool {
-        let Some((_, name)) = BUTTONS.iter().find(|v| v.0 == key) else {
-            return true;
-        };
-        !self.hidden.iter().any(|s| s == name)
+        visible(&self.hidden, key)
+    }
+}
+
+fn visible(hidden: &[String], key: K) -> bool {
+    let Some((_, name)) = BUTTONS.iter().find(|v| v.0 == key) else {
+        return true;
+    };
+    !hidden.iter().any(|s| s == name)
+}
+
+impl Draft {
+    pub(in crate::desktop) fn shows(&self, key: K) -> bool {
+        visible(&self.hidden, key)
     }
 
     fn flip(&mut self, index: usize) {
@@ -30,34 +40,30 @@ impl Preferences {
             self.hidden.retain(|s| s != name);
         }
     }
-}
 
-impl Player {
     pub(super) fn toolbar_rows(&self) -> Vec<Row> {
         let mut rows = vec![heading("Show on the playback toolbar")];
-        let prefs = &self.ui.preferences;
+
         for (index, &(key, label)) in BUTTONS.iter().enumerate() {
-            rows.push(row(label, Change::Button(index), prefs.shows(key)));
+            rows.push(row(label, Change::Button(index), self.shows(key)));
         }
         rows.push(row("Restore toolbar defaults", Change::Reset, false));
         rows
     }
 
     pub(super) fn toggle_button(&mut self, change: Change) -> Page {
-        let prefs = &mut self.ui.preferences;
         match change {
-            Change::Button(i) => prefs.flip(i),
-            Change::Reset => prefs.hidden.clear(),
+            Change::Button(i) => self.flip(i),
+            Change::Reset => self.hidden.clear(),
             _ => (),
         }
-        self.save_preferences();
         Page::Toolbar
     }
 }
 
 #[test]
 fn play_is_always_available_and_toolbar_buttons_are_independent() {
-    let mut prefs = Preferences::default();
+    let mut prefs = Draft::default();
     for (i, &(key, _)) in BUTTONS.iter().enumerate() {
         assert!(prefs.shows(key));
         prefs.flip(i);

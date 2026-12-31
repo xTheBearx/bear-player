@@ -3,6 +3,7 @@ use super::Menu as M;
 use super::*;
 use Action::*;
 use M::{About, Guide, Help, Updates};
+use choices::Kind;
 use dials::{Dial, Side};
 use files::Dialog as D;
 
@@ -15,21 +16,20 @@ pub(super) type Row = (String, Action, bool);
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
     let mut items = vec![];
     match menu {
-        M::Preferences(page) => items = p.preference_rows(page),
         M::Photograph => items = p.photo_info_rows(),
         M::View => view_rows(b, p, show, &mut items),
         M::Devices | M::Audio => audio_rows(menu, p, &mut items),
-        M::Style | M::Secondary | M::Find | M::Align | M::Subtitles => {
-            caption_rows(menu, p, &mut items)
-        }
+        M::Secondary | M::Subtitles => caption_rows(menu, p, &mut items),
+        M::Find | M::Align => caption_rows(menu, p, &mut items),
         M::Chapters | M::Disc => disc_rows(menu, p, &mut items),
         M::Video => items = video_rows(p),
+        M::Repeat => items = choices::rows(p, Kind::Repeat),
         M::Decoder(id) => items = decoder::prompt(id, p.can_trust_file()),
         M::Size | M::Color => appearance_rows(menu, p, &mut items),
-        M::Sound | M::Defaults => return items,
+        M::Style | M::Sound | M::Defaults | M::Preferences(_) => return items,
         _ => source_rows(menu, p, &mut items, b.f),
     }
-    with_back_link(menu, p.ui.full, items)
+    items
 }
 
 fn source_rows(menu: M, p: &Player, items: &mut Vec<Row>, font: &Font) {
@@ -55,13 +55,6 @@ fn source_rows(menu: M, p: &Player, items: &mut Vec<Row>, font: &Font) {
         }
         _ => unreachable!("expected source or help menu"),
     }
-}
-
-fn with_back_link(menu: M, full: bool, mut items: Vec<Row>) -> Vec<Row> {
-    if full && TITLES.iter().any(|t| t.0 == menu) {
-        items.insert(0, ("‹ Menu".into(), Menu(M::Main), false))
-    }
-    items
 }
 
 fn network_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
@@ -114,11 +107,8 @@ fn network_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
                 Connect(false),
             );
             item("Live radio     Ctrl+Enter", Connect(true));
-            item(
-                &format!("Receive buffer    {} KiB", [256, 1024, 4096, 64][ui.buffer]),
-                Buffer,
-            );
-            item("Cancel    Esc", Hide);
+            items.push(choices::row(p, Kind::Buffer));
+            items.push(("Cancel    Esc".into(), Hide, false));
         }
         M::Servers => {
             item("Refresh media servers", Browse(None));
@@ -179,15 +169,7 @@ fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
     };
     items.push(("Queue    Q".into(), ToggleQueue, queue));
     items.push(("File details    Ctrl+I".into(), Details, facts));
-    for v in Look::ALL {
-        items.push((
-            format!("{} colours", v.name()),
-            SelectLook(v),
-            v == ui.history.look,
-        ))
-    }
-    items.push(("Accent colour…".into(), Menu(M::Color), false));
-    items.push(("Interface size…".into(), Menu(M::Size), false));
+    view_styles(ui, items);
     items.push(("Full screen    F".into(), Key(K::F), full));
     items.push((
         "Picture in picture    Y".into(),
@@ -201,9 +183,28 @@ fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
     items.push(("Preferences…    Ctrl+,".into(), prefs, false));
 }
 
+fn view_styles(ui: &Desktop, items: &mut Vec<Row>) {
+    for v in Look::ALL {
+        items.push((
+            format!("{} colours", v.name()),
+            SelectLook(v),
+            v == ui.history.look,
+        ))
+    }
+    items.push((
+        "Accent colour    ›".into(),
+        Beside(Side::List(M::Color)),
+        false,
+    ));
+    items.push((
+        "Interface size    ›".into(),
+        Beside(Side::List(M::Size)),
+        false,
+    ));
+}
+
 fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
-    let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
         M::Devices => {
             for (n, label) in [
@@ -222,9 +223,10 @@ fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             }
         }
         M::Audio => {
-            item(&format!("Crossfade    {} s    Z", p.fade), Key(K::Z));
-            item("Equalizer and effects…", Menu(M::Sound));
-            item("Output and channels…", Menu(M::Devices));
+            items.push(choices::row(p, Kind::Crossfade));
+            let mut item = |s: &str, a| items.push((s.into(), a, false));
+            item("Equalizer and effects…    Ctrl+E", Menu(M::Sound));
+            item("Output and channels    ›", Beside(Side::List(M::Devices)));
             let count = p.media.as_ref().map_or(0, Playback::audio_tracks);
             if count == 0 {
                 item("No audio tracks", Hide)
@@ -246,13 +248,8 @@ fn caption_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
-        M::Style => {
-            for (name, setting) in ui.sub.settings() {
-                item(&name, Style(setting))
-            }
-        }
         M::Secondary => {
-            item("Off", Second(None));
+            items.push(("Off".into(), Second(None), ui.sub.second.is_none()));
             for (i, (name, _)) in ui.captions.iter().enumerate() {
                 if i != ui.caption {
                     items.push((name.clone(), Second(Some(i)), ui.sub.second == Some(i)))
@@ -292,7 +289,7 @@ fn subtitles(p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     item("Appearance…", Menu(M::Style));
-    item("Second track…", Menu(M::Secondary));
+    item("Second track    ›", Beside(Side::List(M::Secondary)));
     item("Find text…    F4", Menu(M::Find));
     item("Sync cue to current time…", Menu(M::Align));
     item(
@@ -300,6 +297,7 @@ fn subtitles(p: &Player, items: &mut Vec<Row>) {
         Analyze(analysis::Change::Align),
     );
     item("Undo estimated delay", Analyze(analysis::Change::Undo));
+    item("Reset timing", ResetTiming);
     item("Load subtitles…", Dialog(D::Subtitle));
     item(if p.cc { "Turn off" } else { "Turn on" }, Key(K::C));
     for (i, (name, _)) in ui.captions.iter().enumerate() {
@@ -322,7 +320,7 @@ fn disc_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             }
         }
         M::Disc => {
-            item("Current chapters", Menu(M::Chapters));
+            item("Current chapters    ›", Beside(Side::List(M::Chapters)));
             for (i, (name, _, _)) in ui.disc.iter().enumerate() {
                 item(name, DiscButton(i))
             }
@@ -372,24 +370,18 @@ fn video_tools(p: &Player, items: &mut Vec<Row>) {
         },
         Key(K::F7),
     );
-    item("Frame inspector    F10", Key(K::F10));
     item("Save frame PNG    F8", Key(K::F8));
     item("Save contact sheet    F9", Key(K::F9));
-    item(
-        &format!("Slideshow · {}    I", p.loader.interval_label()),
-        Key(K::I),
-    );
-    item("Picture", Keep);
-    picture_rows(ui, items);
+    items.push(choices::row(p, Kind::Inspector));
+    items.push(choices::row(p, Kind::Slideshow));
+    items.push(("Picture".into(), Keep, false));
+    picture_rows(p, items);
 }
 
-fn picture_rows(ui: &Desktop, items: &mut Vec<Row>) {
-    items.extend(ui.picture.menu());
+fn picture_rows(p: &Player, items: &mut Vec<Row>) {
+    items.extend(p.ui.picture.menu());
+    items.push(choices::row(p, Kind::Deinterlace));
     let mut item = |s: &str, a| items.push((s.into(), a, false));
-    item(
-        &format!("Deinterlace    {}    D", ui.adaptive.name()),
-        Key(K::D),
-    );
     item("Zoom", Slide(Dial::Zoom));
     for (i, name) in ["Brightness", "Contrast", "Saturation", "Gamma"]
         .into_iter()
@@ -424,27 +416,20 @@ fn appearance_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     }
 }
 
-pub(super) fn side_rows(side: Side, ui: &Desktop) -> Vec<Row> {
+pub(super) fn side_rows(side: Side, p: &Player, b: &Bar) -> Vec<Row> {
+    let ui = &p.ui;
     let row = |s: &str, a| (s.to_string(), a, false);
     match side {
+        Side::Choice(kind) => choices::rows(p, kind),
+        Side::Pages => p.page_rows(),
+        Side::List(menu) => rows(menu, p, b, false),
         Side::From => vec![
             row("Network address…    Ctrl+N", Menu(M::Network)),
             row("Local media servers…", Browse(None)),
         ],
         Side::This => repair::this_file(ui.generation),
         Side::Lists => repair::queue(),
-        Side::Sort => {
-            let mut all = vec![
-                row("Sort by name", Sort(0)),
-                row("Sort in episode order", Sort(1)),
-                row("Group by file type", Sort(2)),
-                row("Reverse the order", Sort(3)),
-                row("Show", Keep),
-            ];
-            let kinds = library::FILTERS.iter().enumerate();
-            all.extend(kinds.map(|(i, s)| (s.to_string(), Filter(i), ui.lib.filter == i)));
-            all
-        }
+        Side::Sort => sort_rows(ui),
         Side::Saved => vec![
             row("Open a saved playlist…", Menu(M::Saved)),
             row("Save the files shown here…", Name(false)),
@@ -455,4 +440,20 @@ pub(super) fn side_rows(side: Side, ui: &Desktop) -> Vec<Row> {
             row("Bookmarks…", Menu(M::Marks)),
         ],
     }
+}
+
+fn sort_rows(ui: &Desktop) -> Vec<Row> {
+    let row = |s: &str, a| (s.to_string(), a, false);
+
+    let mut all = vec![
+        row("Sort by name", Sort(0)),
+        row("Sort in episode order", Sort(1)),
+        row("Group by file type", Sort(2)),
+        row("Reverse the order", Sort(3)),
+        row("Show", Keep),
+    ];
+    let kinds = library::FILTERS.iter().enumerate();
+    let active = ui.lib.filter;
+    all.extend(kinds.map(|(i, s)| (s.to_string(), Filter(i), active == i)));
+    all
 }

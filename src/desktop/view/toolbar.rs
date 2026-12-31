@@ -34,6 +34,13 @@ pub(super) fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> Track {
     }
 }
 
+fn transport_action(key: K) -> Action {
+    match key {
+        K::R => Action::Menu(Menu::Repeat),
+        _ => Action::Key(key),
+    }
+}
+
 fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
     let (f, theme, ui) = (b.f, b.theme, &p.ui);
     let mut x = 14;
@@ -55,7 +62,7 @@ fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
             x += 12
         }
         let r = rect(x, y - size / 2, size, size);
-        b.flat(r, icon, Action::Key(key), active);
+        b.flat(r, icon, transport_action(key), active);
         if key == K::R && p.repeat {
             label(b.c, f, "1", (x + 25, y + 12), 10., theme.on_chip, 8)
         }

@@ -1,6 +1,6 @@
-// Processing at the SDL output rate, of stereo sound or of all channels. Keep all filter history
-// independent between channels and reset it on transport discontinuities.
+//! Process each channel independently at the output sample rate.
 mod ear;
+pub(crate) mod settings;
 pub use ear::{Ear, FLOOR};
 pub const BANDS: [f32; 31] = [
     20., 25., 31.5, 40., 50., 63., 80., 100., 125., 160., 200., 250., 315., 400., 500., 630., 800.,

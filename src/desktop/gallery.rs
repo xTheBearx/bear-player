@@ -190,18 +190,10 @@ impl Gallery {
 impl Player {
     pub(super) fn gallery_rows(&self) -> Vec<(String, Action, bool)> {
         let browse = Action::Gallery(Command::Browse);
-        let mut rows = vec![("Browse folder thumbnails".into(), browse, false)];
-        for (name, effect) in [
-            ("None", Effect::None),
-            ("Fade", Effect::Fade),
-            ("Dissolve", Effect::Dissolve),
-            ("Random", Effect::Random),
-        ] {
-            let action = Action::Gallery(Command::Choose(effect));
-            let chosen = self.ui.gallery.effect == effect;
-            rows.push((format!("Transition · {name}"), action, chosen));
-        }
-        rows
+        vec![
+            ("Browse folder thumbnails".into(), browse, false),
+            choices::row(self, choices::Kind::Transition),
+        ]
     }
 
     fn browse_images(&mut self) {

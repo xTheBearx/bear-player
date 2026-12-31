@@ -50,8 +50,9 @@ impl Player {
             && m.pages.1 > 1
         {
             let (n, count) = m.pages;
-            let label = format!("Page or entry {} of {count}", n + 1);
-            items.push((label, Action::Keep, false));
+            let label = format!("Page or entry    {} of {count}   ›", n + 1);
+            let action = Action::Beside(dials::Side::Pages);
+            items.push((label, action, false));
             items.push((
                 "Previous entry".into(),
                 Action::Page((n + count - 1) % count),
@@ -62,12 +63,15 @@ impl Player {
         }
     }
 
+    pub(super) fn page_rows(&self) -> Vec<Row> {
+        let (n, count) = self.media.as_ref().map_or((0, 0), |m| m.pages);
+        (0..count)
+            .map(|i| ((i + 1).to_string(), Action::Page(i), i == n))
+            .collect()
+    }
+
     fn picture_controls(&self, items: &mut Vec<Row>) {
-        items.push((
-            format!("Slideshow · {}    I", self.loader.interval_label()),
-            Action::Key(K::I),
-            false,
-        ));
+        items.push(choices::row(self, choices::Kind::Slideshow));
         items.extend(self.gallery_rows());
         items.push(("Zoom".into(), Action::Slide(dials::Dial::Zoom), false));
         for (i, label) in ["Brightness", "Contrast", "Saturation", "Gamma"]

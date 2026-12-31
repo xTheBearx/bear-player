@@ -78,50 +78,7 @@ impl Pill {
         to + (self.from - to) * (1. - part).powi(3)
     }
 }
-/// Menus beside the File menu and the menu of the queue.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Side {
-    From,
-    This,
-    Lists,
-    Sort,
-    Saved,
-    Marks,
-}
-/// The open one, and the one that the mouse asks for.
-#[derive(Default)]
-pub struct Beside {
-    pub open: Option<Side>,
-    wanted: Option<(Option<Side>, Instant)>,
-    /// Places of the menu and of the one beside it as last drawn.
-    pub areas: Option<(Rect, Option<Rect>)>,
-}
-impl Beside {
-    /// The way to an open menu leads over other rows, so those have to wait.
-    fn point(&mut self, mouse: (i32, i32), row: Option<Side>, now: Instant) {
-        let Some((menu, beside)) = self.areas else {
-            return;
-        };
-        if beside.is_some_and(|r| r.contains_point(mouse))
-            || !menu.contains_point(mouse)
-            || row == self.open
-        {
-            self.wanted = None
-        } else if self.open.is_none() {
-            self.open = row
-        } else {
-            match self.wanted {
-                Some((wanted, since)) if wanted == row => {
-                    if now.duration_since(since) > Duration::from_millis(250) {
-                        self.open = row;
-                        self.wanted = None
-                    }
-                }
-                _ => self.wanted = Some((row, now)),
-            }
-        }
-    }
-}
+pub(super) use cascade::{Beside, Side};
 impl Player {
     pub(super) fn level(&self, dial: Dial) -> Level {
         let level = |value, low, high, zero, step| Level {
@@ -188,7 +145,7 @@ impl Player {
         }
     }
     /// Another delay needs other parts of the file.
-    fn shift_sound(&mut self) {
+    pub(super) fn shift_sound(&mut self) {
         if self
             .media
             .as_ref()
@@ -203,6 +160,8 @@ impl Player {
         self.ui.band.unwrap_or(first).min(self.sound.bands() - 1)
     }
     fn focus(&mut self, dial: Dial) {
+        self.ui.beside.select(None);
+        self.ui.beside.nav.pointer();
         self.ui.focus = Some(dial);
         if let Dial::Band(i) = dial {
             self.ui.band = Some(i)
@@ -362,6 +321,9 @@ impl Player {
     /// Levels are measured only while they are shown.
     pub(super) fn listen(&mut self, now: Instant) {
         let on = self.ui.menu == Some(Menu::Sound);
+        if !on && self.ui.audition.is_some() {
+            self.finish_sound(false);
+        }
         self.sound.ear.listen(on);
         if !on {
             (self.ui.heard, self.ui.told) = (None, None);
@@ -377,42 +339,6 @@ impl Player {
             self.ui.told = Some((now, levels))
         }
     }
-    /// Open and close the menus beside another menu.
-    pub(super) fn point(&mut self, now: Instant) {
-        if !matches!(self.ui.menu, Some(Menu::Files | Menu::Library)) {
-            self.ui.beside = Beside::default();
-            return;
-        }
-        let mouse = self.ui.mouse;
-        let row = match self.hit(mouse.0, mouse.1) {
-            Some(Action::Beside(side)) => Some(side),
-            _ => None,
-        };
-        self.ui.beside.point(mouse, row, now)
-    }
-}
-#[test]
-fn side_menus_wait_for_the_mouse() {
-    let mut b = Beside {
-        areas: Some((Rect::new(0, 0, 100, 100), Some(Rect::new(100, 0, 100, 100)))),
-        ..Beside::default()
-    };
-    let t = Instant::now();
-    let later = |ms| t + Duration::from_millis(ms);
-    b.point((10, 10), Some(Side::This), t);
-    assert_eq!(b.open, Some(Side::This));
-    // Over another row on the way to the open menu.
-    b.point((50, 40), Some(Side::Lists), t);
-    b.point((60, 40), Some(Side::Lists), later(100));
-    b.point((120, 40), None, later(150));
-    b.point((130, 40), None, later(900));
-    assert_eq!(b.open, Some(Side::This));
-    b.point((50, 40), Some(Side::Lists), later(1000));
-    b.point((50, 40), Some(Side::Lists), later(1300));
-    assert_eq!(b.open, Some(Side::Lists));
-    b.point((50, 90), None, later(1400));
-    b.point((50, 90), None, later(1700));
-    assert_eq!(b.open, None);
 }
 #[test]
 fn pill_slides_from_where_it_is() {

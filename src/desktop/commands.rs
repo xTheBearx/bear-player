@@ -9,6 +9,11 @@ impl Player {
         if guard::stale(a, self.ui.menu) {
             return Ok(());
         }
+        if let Action::Choose(kind, _) = a
+            && !self.ui.beside.accepts(kind, self.ui.menu)
+        {
+            return Ok(());
+        }
         let page = self.ui.page;
         let old = self.ui.menu.take();
         self.ui.page = 0;
@@ -22,9 +27,22 @@ impl Player {
             self.ui.menu = old
         }
         if self.ui.menu != old {
+            self.close_preview(old);
+            self.ui.beside = Default::default();
             self.ui.focus = None
+        } else if matches!(a, Action::Choose(..)) {
+            self.ui.beside.select(None)
         }
         Ok(())
+    }
+
+    fn close_preview(&mut self, old: Option<Menu>) {
+        if old == Some(Menu::Sound) && self.ui.audition.is_some() {
+            self.finish_sound(false)
+        }
+        if old == Some(Menu::Style) {
+            self.ui.sub.edit(captions::Edit::Cancel);
+        }
     }
 
     fn library_action(&mut self, a: Action) {
@@ -100,12 +118,6 @@ impl Player {
                     self.msg = "Enter HTTP, HTTPS, RTP or RTSP".into()
                 }
             }
-            Action::Buffer => {
-                self.ui.buffer = (self.ui.buffer + 1) % 4;
-                bear_player::network::set_buffer([256, 1024, 4096, 64][self.ui.buffer]);
-                self.ui.menu = Some(Menu::Network);
-            }
-
             _ => unreachable!("wrong network_action action"),
         }
     }
@@ -162,12 +174,9 @@ impl Player {
 
     fn caption_action(&mut self, a: Action) {
         match a {
-            Action::Style(setting) => {
-                if matches!(setting, captions::Setting::Reset) {
-                    self.delay = 0.;
-                }
-                self.ui.sub.adjust(setting);
-                self.ui.menu = Some(Menu::Style);
+            Action::ResetTiming => {
+                self.delay = 0.;
+                self.ui.sub.reset_timing();
             }
             Action::Second(n) => {
                 self.keep_caption();
@@ -339,7 +348,6 @@ impl Player {
             }
             Action::Size(v) => {
                 self.ui.history.size = v;
-                self.ui.menu = Some(Menu::Size);
                 self.store()
             }
             Action::SkipMissing => {

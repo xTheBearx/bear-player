@@ -113,7 +113,8 @@ fn recent(ui: &Desktop, items: &mut Vec<Row>) {
     items.push((label.into(), Remember(!keep), keep));
     if keep {
         history(ui, items, false);
-        items.push(("Continue watching…".into(), Menu(M::Continue), false));
+        let more = Beside(Side::List(M::Continue));
+        items.push(("Continue watching    ›".into(), more, false));
         items.push(("Clear the list".into(), Forget, false))
     } else {
         let off = "No list is kept while this is off";
@@ -146,16 +147,17 @@ fn play_rows(p: &Player, items: &mut Vec<Row>) {
     item("Stop    S", Key(K::S));
     item("Next    N", Key(K::N));
     item("Previous    P", Key(K::P));
-    item("Chapters…    J", Menu(M::Chapters));
+    item("Chapters    J   ›", Beside(Side::List(M::Chapters)));
     item("Next picture    .", Key(K::Period));
     item("Previous picture    ,", Key(K::Comma));
-    item("Faster    =", Key(K::Equals));
-    item("Slower    -", Key(K::Minus));
     if !p.media.as_ref().is_some_and(|m| m.live) {
         item("Loop from here    [", Key(K::LeftBracket));
         item("Loop until here    ]", Key(K::RightBracket));
     }
     item("Clear loop    \\", Key(K::Backslash));
+    if !p.is_still() {
+        items.push(choices::row(p, Kind::Speed));
+    }
     repeat(p, items);
     if ui.segment.busy() {
         items.push(("Cancel segment export".into(), Segment, false));
@@ -168,17 +170,6 @@ fn play_rows(p: &Player, items: &mut Vec<Row>) {
 fn repeat(p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
     items.push(("Shuffle    X".into(), Key(K::X), ui.shuffle));
-    let repeat = if p.repeat {
-        "one"
-    } else if ui.repeat_all {
-        "all"
-    } else {
-        "off"
-    };
-    items.push((
-        format!("Repeat    {repeat}    R"),
-        Key(K::R),
-        p.repeat || ui.repeat_all,
-    ));
+    items.push(choices::row(p, Kind::Repeat));
     items.push(("Skip missing parts".into(), SkipMissing, ui.history.skip));
 }

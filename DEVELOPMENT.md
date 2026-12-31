@@ -112,11 +112,54 @@ installed encoders. The Linux worker test also seeks backward through each
 sequence and compares the RGB, alpha and deep samples. See the
 [standalone image limits](DECODERS.md#standalone-images).
 
-For a desktop check, open a transparent picture. Cycle **Video → Background**,
+For a desktop check, open a transparent picture. Select a different
+**Image → Background**,
 zoom over an edge with **Ctrl** and the wheel, drag, then press **Ctrl+0**.
 Switch to a timed animation and check that the timeline returns. Save a
 deep or transparent image with **F8** and reopen it to check that its samples
 and alpha survive without the selected background.
+
+### Menu and dialog checks
+
+Use a side menu for a single value. Add its choices and current value in
+`src/desktop/choices.rs`. A row carries the actual choice index even when
+some entries are unavailable. Selecting the current value should leave the
+playback clock and slideshow timer alone. Keep the parent visible, preserve
+its scroll offset and route existing shortcuts to the same settings.
+
+Use a dialog to preview related changes. Caption appearance and Preferences
+edit a draft. The equalizer takes a snapshot before changing the active
+audio filters. Cancel, Escape and dismissal restore the previous settings.
+Only Apply accepts the preview. Keep actions local to the active dialog
+and ensure a stale hit from a previous frame cannot approve a new prompt.
+
+Run the focused checks from the repository root on Linux.
+
+```sh
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy \
+  cargo test --locked --bin bear-player -- \
+  desktop::cascade desktop::choices desktop::view::flyout \
+  desktop::captions desktop::preferences tests::transport
+```
+
+The transport test draws SDL controls and uses their hit targets. It
+covers pointer travel into side menus, independent scrolling, keyboard
+selection, changing device lists, repeat mode and multi-entry images.
+It also checks dialog actions, including canceling during an audio drag.
+Run `cargo test --locked --bin bear-player desktop::session` for recovery
+under Recent. On Unix, one check keeps a duplicate file descriptor open
+across a restart and verifies that the next window can restore the queue.
+
+On a desktop, check the following in a window and in fullscreen.
+
+1. Open Video and select a rotation directly. With the menu near the
+   right edge, verify that the list opens on the left when needed.
+2. Open Captions → Appearance and preview text over a video frame. Try
+   Reset appearance, then Cancel and reopen. Check Apply separately.
+3. Play audio, open the equalizer with Ctrl+E and change bands and delay.
+   Press Escape and check that the original settings return.
+4. Edit two categories in Preferences, cancel and reopen. Apply the same
+   edits and check that they survive a restart outside private mode.
 
 ### Decoder isolation checks
 
@@ -571,7 +614,7 @@ In the menus for video and sound, Tab goes from slider to slider and the arrow k
 
 ### Custom controls
 
-The Preferences panel stores optional toolbar buttons and extra shortcut
+The Preferences dialog stores optional toolbar buttons and extra shortcut
 aliases in `preferences.json`. It preserves the separate text bindings.
 Keep the shortcut editor and default shortcut routing in sync. Check
 keyboard-only navigation, reserved keys and duplicate bindings.

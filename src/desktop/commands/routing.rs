@@ -1,7 +1,7 @@
 //! Route desktop commands and keep popup selection in sync.
 use super::*;
 use Action as A;
-use Action::{Audio, Browse, Buffer, Channels, Connect, Device};
+use Action::{Audio, Browse, Channels, Connect, Device};
 use Action::{Beside, Keep, Line, Playlist, Scan, Slide};
 
 type Output = Result<(), String>;
@@ -15,7 +15,22 @@ impl Player {
         previous: Previous,
     ) -> Output {
         match a {
+            A::Choose(kind, i) => self.choose(kind, i),
+            A::Edit(edit) => {
+                if !self.ui.sub.edit(edit) {
+                    self.ui.menu = Some(Menu::Style);
+                }
+            }
+            A::FinishSound(apply) => self.finish_sound(apply),
             A::Preference(value) => self.preference(value),
+            A::Menu(m) => self.open_menu(m, previous.0),
+            _ => return self.tools(a, c, previous),
+        }
+        Ok(())
+    }
+
+    fn tools(&mut self, a: A, c: &mut WindowCanvas, old: Previous) -> Output {
+        match a {
             A::Gallery(value) => self.gallery_action(value),
             A::Pixels => self.actual_pixels(),
             A::Page(n) => self.photo_page(n),
@@ -23,8 +38,7 @@ impl Player {
             A::Analyze(value) => self.analysis_change(value),
             A::Report => self.export_report(c)?,
             A::Consent(id, session) => self.allow_decoder(id, session),
-            A::Menu(m) => self.open_menu(m, previous.0),
-            _ => return self.route_controls(a, c, previous),
+            _ => return self.route_controls(a, c, old),
         }
         Ok(())
     }
@@ -48,7 +62,7 @@ impl Player {
             | A::Store(_)
             | A::Saved(_)
             | A::Mark(_) => self.library_action(a),
-            A::AddAddress | Browse(_) | A::Back | Connect(_) | Buffer => {
+            A::AddAddress | Browse(_) | A::Back | Connect(_) => {
                 self.network_action(a);
             }
             A::Sound(_) | Channels(_) | Device(_) | Audio(_) => {
@@ -68,7 +82,7 @@ impl Player {
     ) -> Result<(), String> {
         match a {
             A::Key(K::F5 | K::F6)
-            | A::Style(_)
+            | A::ResetTiming
             | A::Second(_)
             | A::Jump(_)
             | A::Sync(_)
@@ -110,28 +124,31 @@ impl Player {
 
     fn open_menu(&mut self, m: Menu, old: Option<Menu>) {
         self.ui.health.action("menu");
-        if m == Menu::Devices && old != Some(m) {
-            self.refresh_devices();
+        if old == Some(m) {
+            return;
         }
-        if m == Menu::Defaults {
-            self.ui.defaults.selected.clear();
-            self.ui.defaults.group = 0;
-        }
-        if m == Menu::Disc {
-            self.refresh_disc();
-        }
-        if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {
-            self.discover()
-        }
-        if m == Menu::Bookmark {
-            self.ui.lib.input.clear();
+        match m {
+            Menu::Devices | Menu::Audio => self.refresh_devices(),
+            Menu::Sound => self.begin_sound(),
+            Menu::Style => self.ui.sub.begin_style(),
+            Menu::Preferences(_) => self.begin_preferences(),
+            Menu::Disc => self.refresh_disc(),
+            _ => self.prepare_list(m),
         }
         self.ui.append = false;
-        if m == Menu::Search {
-            self.show_search();
-        }
-        if old != Some(m) {
-            self.ui.menu = Some(m)
+        self.ui.menu = Some(m)
+    }
+
+    fn prepare_list(&mut self, m: Menu) {
+        match m {
+            Menu::Defaults => {
+                self.ui.defaults.selected.clear();
+                self.ui.defaults.group = 0;
+            }
+            Menu::Library | Menu::Marks | Menu::Saved => self.discover(),
+            Menu::Bookmark => self.ui.lib.input.clear(),
+            Menu::Search => self.show_search(),
+            _ => (),
         }
     }
 
@@ -149,7 +166,8 @@ impl Player {
             }
             Keep | Slide(_) | Line | Beside(_) => {
                 if let Action::Beside(side) = a {
-                    self.ui.beside.open = Some(side)
+                    self.ui.focus = None;
+                    self.ui.beside.select(Some(side))
                 }
                 self.ui.menu = old;
                 self.ui.page = page

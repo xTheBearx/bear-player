@@ -17,6 +17,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ui.history.file = Some(dir.join("history.txt"));
     p.repeat = false;
     p.speed = 1.;
+    choices::exercise(p);
     let mut c = ctx
         .video()
         .unwrap()
@@ -132,9 +133,9 @@ fn tracks_and_export(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &st
     p.action(Action::Jump(0), c).unwrap();
     p.action(Action::Sync(0), c).unwrap();
     assert_eq!(p.ui.sub.anchor, Some((0., 0.)));
-    p.action(Action::Style(captions::Setting::Reset), c)
-        .unwrap();
+    p.action(Action::ResetTiming, c).unwrap();
     assert!(p.ui.sub.anchor.is_none());
+    captions::exercise(p, c, font);
     p.ui.captions
         .push(("Second".into(), vec![(0., 3., "Translation".into())]));
     p.action(Action::Second(Some(1)), c).unwrap();
@@ -373,7 +374,18 @@ fn overlays(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         }
     }
     p.media.as_mut().unwrap().live = false;
-    p.action(Action::Menu(Menu::Devices), c).unwrap();
+    check_outputs(p, c, font);
+    dials::exercise(p, c, font);
+    sound::exercise(p, c, font);
+    cascade::exercise(p, c, font);
+    keys::exercise(p, c, font);
+    disc_overlays(p, c, font);
+}
+
+fn check_outputs(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+    p.action(Action::Menu(Menu::Audio), c).unwrap();
+    let devices = Action::Beside(dials::Side::List(Menu::Devices));
+    p.action(devices, c).unwrap();
     // A redraw must only use the saved list, even if actual devices differ.
     p.ui.output_devices = vec!["Front".into(), "Rear".into()];
     p.let_go();
@@ -390,9 +402,10 @@ fn overlays(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
             })
             .collect();
     assert_eq!(buttons, [None, Some(0), Some(1)]);
-    p.ui.menu = None;
-    dials::exercise(p, c, font);
-    keys::exercise(p, c, font);
+    p.action(Action::Hide, c).unwrap();
+}
+
+fn disc_overlays(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.action(Action::Menu(Menu::Disc), c).unwrap();
     p.ui.disc_picture = Some(bear_player::dvd::MenuPicture::still(
         160,

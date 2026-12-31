@@ -30,16 +30,13 @@ impl Drop for Analysis {
 
 const MODES: [&str; 3] = ["Off", "Silence", "Black video"];
 const TIMES: [usize; 3] = [2, 5, 10];
-const NAMES: &[&str] = &["Default", "Movies", "Music", "Audiobooks", "Photos"];
+const NAMES: [&str; 5] = ["Default", "Movies", "Music", "Audiobooks", "Photos"];
 
 #[derive(Clone, Copy)]
 pub(super) enum Change {
     Wave,
-    Mode,
-    Minimum,
     Align,
     Undo,
-    Profile,
 }
 
 impl Analysis {
@@ -66,15 +63,29 @@ impl Analysis {
         }
     }
 
-    fn next_mode(&mut self, m: Option<&Playback>) {
-        self.mode = (self.mode + 1) % 3;
-        if let Some(m) = m {
-            if !m.audio && self.mode == 1 {
-                self.mode = 2;
+    pub(super) fn options(&self, kind: choices::Kind) -> choices::List {
+        use choices::{Kind::*, List};
+        match kind {
+            Profile => List::new(kind, "Resume profile", self.profile, NAMES),
+            Skip => List::new(kind, "Skip", self.mode, MODES),
+            Gap => {
+                let labels = TIMES.map(|v| format!("{v} s"));
+                List::new(kind, "Minimum gap", self.threshold, labels)
             }
-            if !m.video && self.mode == 2 {
-                self.mode = 0;
+            _ => unreachable!("not a timeline choice"),
+        }
+    }
+
+    pub(super) fn choose(&mut self, kind: choices::Kind, i: usize) {
+        use choices::Kind::*;
+        match kind {
+            Profile => {
+                self.profile = i;
+                return;
             }
+            Skip => self.mode = i,
+            Gap => self.threshold = i,
+            _ => unreachable!("not a timeline choice"),
         }
         self.update();
     }
@@ -108,13 +119,9 @@ impl Analysis {
     }
 
     pub(super) fn rows(&self) -> Vec<(String, Action, bool)> {
-        use Change::*;
-        let mut items = vec![];
-        let mut add = |s: String, k| items.push((s, Action::Analyze(k), false));
-        add(
-            format!("Resume profile    {}", NAMES[self.profile]),
-            Profile,
-        );
+        use choices::Kind::*;
+        let row = |kind| self.options(kind).parent();
+        let mut items = vec![row(Profile)];
         let name = if self.work.is_some() {
             "Cancel waveform analysis"
         } else if self.bins.is_empty() {
@@ -122,13 +129,10 @@ impl Analysis {
         } else {
             "Clear waveform"
         };
-        add(name.into(), Wave);
+        items.push((name.into(), Action::Analyze(Change::Wave), false));
         if !self.bins.is_empty() {
-            add(format!("Skip    {}", MODES[self.mode]), Mode);
-            add(
-                format!("Minimum gap    {} s", TIMES[self.threshold]),
-                Minimum,
-            );
+            items.push(row(Skip));
+            items.push(row(Gap));
         }
         items
     }
@@ -191,24 +195,15 @@ impl Player {
 
     pub(super) fn analysis_change(&mut self, change: Change) {
         use Change::*;
-        let a = &mut self.ui.analysis;
         match change {
-            Wave => return self.waveform(),
-            Profile => a.profile = (a.profile + 1) % NAMES.len(),
-            Mode => a.next_mode(self.media.as_ref()),
-            Minimum => {
-                a.threshold = (a.threshold + 1) % TIMES.len();
-                a.update();
-            }
-            Align => return self.align_audio(),
+            Wave => self.waveform(),
+            Align => self.align_audio(),
             Undo => {
-                if let Some(value) = a.original.take() {
+                if let Some(value) = self.ui.analysis.original.take() {
                     self.delay = value;
                 }
-                return;
             }
         }
-        self.ui.menu = Some(Menu::Play);
     }
 
     fn align_audio(&mut self) {
@@ -253,4 +248,20 @@ fn skip_boundaries_and_profile_offsets() {
     }
     a.reset();
     assert_eq!(a.end(1.), None);
+}
+
+#[test]
+fn direct_gap_choices_recompute_the_skip_ranges() {
+    use choices::Kind::*;
+    let mut a = Analysis::default();
+    a.bins.resize(6 * HZ, Bin::default());
+    a.bins.last_mut().unwrap().peak = 255;
+    a.choose(Skip, 1);
+    assert!(a.end(0.).is_some());
+    a.choose(Gap, 2);
+    assert_eq!(a.end(0.), None);
+    a.choose(Gap, 1);
+    assert!(a.end(0.).is_some());
+    a.choose(Skip, 0);
+    assert_eq!(a.end(0.), None);
 }

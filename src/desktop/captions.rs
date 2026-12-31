@@ -1,33 +1,24 @@
 //! Draw text and bitmap caption tracks with user-selected styles and timing.
 
 use super::*;
+mod editor;
+use editor::Appearance;
+pub(super) use editor::{Edit, Field};
+
 #[derive(Default)]
 pub(super) struct Captions {
     pub second: Option<usize>,
     pub scale: f64,
     pub anchor: Option<(f64, f64)>,
     pub query: String,
-    size: usize,
-    color: usize,
-    outline: usize,
-    background: usize,
-    position: usize,
-    font: usize,
+    applied: Appearance,
+    pub editor: editor::Editor,
     pub fonts: Vec<std::sync::Arc<Font>>,
 }
-#[derive(Clone, Copy)]
-pub enum Setting {
-    Size,
-    Color,
-    Outline,
-    Background,
-    Position,
-    Font,
-    Reset,
-}
-const SIZES: [usize; 6] = [21, 25, 29, 34, 40, 17];
+const SIZES: [usize; 6] = [17, 21, 25, 29, 34, 40];
+const ALPHA: [u8; 4] = [0, 102, 190, 255];
 const POS: [&str; 3] = ["Automatic", "Top", "Bottom"];
-const COLORS: [(&str, Color); 5] = [
+pub(super) const COLORS: [(&str, Color); 5] = [
     ("Automatic", WHITE),
     ("White", Color::WHITE),
     ("Gold", GOLD),
@@ -37,10 +28,10 @@ const COLORS: [(&str, Color); 5] = [
 impl Captions {
     pub fn reset(&mut self) {
         self.second = None;
-        self.anchor = None;
-        self.scale = 1.;
+        self.reset_timing();
         self.query.clear();
-        self.font = 0;
+        self.applied.0[Field::Font as usize] = 0;
+        self.begin_style();
         self.fonts.clear();
     }
     pub fn rate(&self) -> f64 {
@@ -63,46 +54,9 @@ impl Captions {
             "First sync point saved · choose the second at another playback time".into()
         }
     }
-    pub fn adjust(&mut self, a: Setting) {
-        match a {
-            Setting::Size => self.size = (self.size + 1) % SIZES.len(),
-            Setting::Color => self.color = (self.color + 1) % COLORS.len(),
-            Setting::Outline => self.outline = (self.outline + 1) % 4,
-            Setting::Background => self.background = (self.background + 1) % 4,
-            Setting::Position => self.position = (self.position + 1) % 3,
-            Setting::Font => self.font = (self.font + 1) % (self.fonts.len() + 1),
-            Setting::Reset => {
-                self.scale = 1.;
-                self.anchor = None;
-            }
-        }
-    }
-    pub fn settings(&self) -> [(String, Setting); 7] {
-        [
-            (format!("Size    {}", SIZES[self.size]), Setting::Size),
-            (format!("Color    {}", COLORS[self.color].0), Setting::Color),
-            (format!("Outline    {} px", self.outline), Setting::Outline),
-            (
-                format!("Background    {}%", [75, 100, 0, 40][self.background]),
-                Setting::Background,
-            ),
-            (
-                format!("Position    {}", POS[self.position]),
-                Setting::Position,
-            ),
-            (
-                format!(
-                    "Font    {}",
-                    self.font
-                        .checked_sub(1)
-                        .and_then(|i| self.fonts.get(i))
-                        .and_then(|f| f.name())
-                        .unwrap_or("Automatic")
-                ),
-                Setting::Font,
-            ),
-            ("Reset timing".into(), Setting::Reset),
-        ]
+    pub fn reset_timing(&mut self) {
+        self.scale = 1.;
+        self.anchor = None;
     }
 }
 #[derive(Default)]
@@ -224,19 +178,115 @@ fn bitmap_rows(
     }
 }
 
-fn face<'a>(cc: &'a Captions, default: &'a Font, st: &Style) -> &'a Font {
-    cc.font
-        .checked_sub(1)
-        .and_then(|n| cc.fonts.get(n))
-        .or_else(|| {
-            cc.fonts.iter().find(|f| {
-                !st.face.is_empty()
-                    && f.name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&st.face))
-            })
-        })
-        .map(|f| f.as_ref())
-        .unwrap_or(default)
+struct Text<'a> {
+    font: &'a Font,
+    size: f32,
+    color: Color,
+    alpha: u8,
+    outline: i32,
+    bold: bool,
+}
+
+impl Appearance {
+    fn place(self, align: usize, secondary: bool) -> usize {
+        let position = self.value(Field::Position);
+        if secondary {
+            return if position == 1 { 0 } else { 2 };
+        }
+        match position {
+            1 => 2,
+            2 => 0,
+            _ => align.saturating_sub(1) / 3,
+        }
+    }
+
+    fn face<'a>(self, cc: &'a Captions, st: &Style) -> Option<&'a Font> {
+        let chosen = self.value(Field::Font);
+        let explicit = chosen.checked_sub(1).and_then(|n| cc.fonts.get(n));
+        let named = |name: &str| name.eq_ignore_ascii_case(&st.face);
+        let auto = || {
+            cc.fonts
+                .iter()
+                .find(|f| !st.face.is_empty() && f.name().is_some_and(named))
+        };
+        explicit.or_else(auto).map(|f| f.as_ref())
+    }
+
+    fn text<'a>(
+        self,
+        cc: &'a Captions,
+        default: &'a Font,
+        st: &Style,
+        secondary: bool,
+    ) -> Text<'a> {
+        let size = SIZES[self.value(Field::Size)];
+        let ink = self.value(Field::Color);
+        let outline = self.value(Field::Outline);
+        let automatic = if secondary { GOLD } else { WHITE };
+        Text {
+            font: self.face(cc, st).unwrap_or(default),
+            size: match size {
+                21 => st.size.unwrap_or(21.).clamp(10., 64.),
+                _ => size as f32,
+            },
+            color: match ink {
+                0 => st.color.unwrap_or(automatic),
+                _ => COLORS[ink].1,
+            },
+            alpha: ALPHA[self.value(Field::Background)],
+            outline: if outline == 0 {
+                st.outline.unwrap_or(0) as i32
+            } else {
+                outline as i32
+            },
+            bold: st.bold,
+        }
+    }
+}
+
+impl Text<'_> {
+    fn height(&self) -> i32 {
+        (self.size * 1.45) as i32
+    }
+
+    fn left(area: Rect, width: i32, align: usize) -> i32 {
+        let w = area.width() as i32;
+        area.x()
+            + match align {
+                1 | 4 | 7 => 16,
+                3 | 6 | 9 => w - width - 16,
+                _ => (w - width) / 2,
+            }
+    }
+
+    fn paint(&self, c: &mut WindowCanvas, s: &str, area: Rect, align: usize) {
+        let w = area.width() as i32;
+        let chars = s.chars().take(300);
+        let width = zoom::width(self.font, chars, self.size).min(w - 30);
+        if width <= 0 {
+            return;
+        }
+        let x = Self::left(area, width, align);
+        let y = area.y() + self.size as i32;
+        if self.alpha > 0 {
+            let span = (width + 12) as u32;
+            let r = Rect::new(x - 6, area.y() - 3, span, area.height());
+            fill(c, r, Color::RGBA(0, 0, 0, self.alpha));
+        }
+        let mut draw = |at, color| {
+            label(c, self.font, s, at, self.size, color, width + 6);
+        };
+        let r = self.outline;
+        if r > 0 {
+            for (dx, dy) in [(-r, 0), (r, 0), (0, -r), (0, r)] {
+                draw((x + dx, y + dy), Color::BLACK);
+            }
+        }
+        if self.bold {
+            draw((x + 1, y), self.color);
+        }
+        draw((x, y), self.color);
+    }
 }
 
 fn draw_text(
@@ -249,71 +299,46 @@ fn draw_text(
     rows: &mut [i32; 3],
 ) {
     let (st, txt) = dialogue(s);
-
-    let font = face(cc, default, &st);
-    let size = (if cc.size == 0 {
-        st.size.unwrap_or(21.)
-    } else {
-        SIZES[cc.size] as f32
-    })
-    .clamp(10., 64.);
-    let color = if cc.color == 0 {
-        st.color.unwrap_or(if secondary { GOLD } else { WHITE })
-    } else {
-        COLORS[cc.color].1
-    };
-    let line = (size * 1.45) as i32;
-    let place = if secondary {
-        if cc.position == 1 { 0 } else { 2 }
-    } else {
-        match cc.position {
-            1 => 2,
-            2 => 0,
-            _ => st.align.saturating_sub(1) / 3,
-        }
-    };
+    let style = cc.applied.text(cc, default, &st, secondary);
+    let place = cc.applied.place(st.align, secondary);
     let lines = txt.lines().take(5).collect::<Vec<_>>();
+    let line = style.height();
+    let height = line * lines.len() as i32;
     let base = match place {
-        0 => h - rows[0] - line * lines.len() as i32 - 8,
-        1 => h / 2 + rows[1] - line * lines.len() as i32 / 2,
+        0 => h - rows[0] - height - 8,
+        1 => h / 2 + rows[1] - height / 2,
         _ => rows[2] + 6,
     };
-    rows[place] += line * lines.len() as i32;
+    rows[place] += height;
     for (i, s) in lines.into_iter().enumerate() {
-        let y = base + line * i as i32 + size as i32;
-        let width = zoom::width(font, s.chars().take(300), size).min(w - 30);
-        if width <= 0 {
-            continue;
-        }
-        let x = match st.align {
-            1 | 4 | 7 => 16,
-            3 | 6 | 9 => w - width - 16,
-            _ => (w - width) / 2,
-        };
-        let alpha = [190, 255, 0, 102][cc.background];
-        if alpha > 0 {
-            fill(
-                c,
-                Rect::new(x - 6, y - size as i32 - 3, (width + 12) as u32, line as u32),
-                Color::RGBA(0, 0, 0, alpha),
-            );
-        }
-        let r = if cc.outline == 0 {
-            st.outline.unwrap_or(0)
-        } else {
-            cc.outline
-        } as i32;
-        if r > 0 {
-            for (dx, dy) in [(-r, 0), (r, 0), (0, -r), (0, r)] {
-                label(c, font, s, (x + dx, y + dy), size, Color::BLACK, width + 6);
-            }
-        }
-        if st.bold {
-            label(c, font, s, (x + 1, y), size, color, width + 6);
-        }
-        label(c, font, s, (x, y), size, color, width + 6);
+        let y = base + line * i as i32;
+        let area = Rect::new(0, y, w.max(1) as u32, line as u32);
+        style.paint(c, s, area, st.align);
     }
 }
+
+impl Captions {
+    pub fn preview(&self, c: &mut WindowCanvas, default: &Font, area: Rect) {
+        let draft = self.editor.draft;
+        let mut text = draft.text(self, default, &Style::default(), false);
+        text.size *= 0.6;
+        let y = if draft.place(0, false) == 2 {
+            area.y() + 8
+        } else {
+            area.bottom() - text.height() - 8
+        };
+        let line = Rect::new(area.x(), y, area.width(), text.height() as u32);
+        let sample = "The last boat leaves at dusk.";
+        let len = zoom::width(text.font, sample.chars(), text.size);
+        let words = if len + 30 <= area.width() as i32 {
+            sample
+        } else {
+            "Caption"
+        };
+        text.paint(c, words, line, 0);
+    }
+}
+
 #[test]
 fn dialogue_and_timing() {
     let (s, text) = dialogue(r"{\an8\fs24\c&H112233&}Hello");
@@ -327,3 +352,8 @@ fn dialogue_and_timing() {
     assert!((cc.rate() - 1.02).abs() < 1e-8);
     assert!((delay - 0.8).abs() < 1e-8);
 }
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(super) use tests::exercise;
