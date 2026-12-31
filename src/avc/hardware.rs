@@ -117,7 +117,7 @@ impl Current {
         let request = (wanted, shot, m.offer((w, h), signal, plain));
         deliver(target, crew, request, move |sheet| {
             let planar = sheet.planar([sps.crop[0], sps.crop[2], w, h]);
-            m.sized_picture(&planar, (w, h), 8, Chroma::C420, signal)?;
+            m.sized_picture(&planar, (w, h), (8, Chroma::C420), signal)?;
             Some(m)
         })
     }

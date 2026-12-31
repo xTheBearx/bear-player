@@ -12,63 +12,63 @@ const EXTRA: [&[u8]; 6] = [
 ];
 const ZIG: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 const BAND: [usize; 16] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7];
-/// Read the coefficients of a block from position `first`, with the kind of
-/// block and the context in `at`. Returns the position after the last one.
-fn block(
-    r: &mut Reader,
-    probs: &[u8; 1056],
-    (kind, mut ctx): (usize, usize),
-    first: usize,
-    q: [i32; 2],
-    out: &mut [i16; 16],
-) -> usize {
-    let at = |i: usize, ctx: usize| -> &[u8; 11] {
+
+#[inline(always)]
+fn magnitude(r: &mut Reader, p: &[u8; 11]) -> i32 {
+    if !r.bit(p[2]) {
+        1
+    } else if !r.bit(p[3]) {
+        if !r.bit(p[4]) {
+            2
+        } else {
+            3 + r.bit(p[5]) as i32
+        }
+    } else {
+        let k = if !r.bit(p[6]) {
+            r.bit(p[7]) as usize
+        } else {
+            let big = r.bit(p[8]) as usize;
+            2 + 2 * big + r.bit(p[9 + big]) as usize
+        };
+        let extra = EXTRA[k].iter().fold(0, |v, &p| 2 * v + r.bit(p) as i32);
+        [5, 7, 11, 19, 35, 67][k] + extra
+    }
+}
+struct Tokens<'a, 'b> {
+    r: &'a mut Reader<'b>,
+    probs: &'a [u8; 1056],
+}
+impl Tokens<'_, '_> {
+    fn context(probs: &[u8; 1056], kind: usize, i: usize, ctx: usize) -> &[u8; 11] {
         let at = ((kind * 8 + BAND[i]) * 3 + ctx) * 11;
         probs[at..at + 11].try_into().unwrap()
-    };
-    let mut i = first;
-    let mut p = at(i, ctx);
-    if !r.bit(p[0]) {
-        return 0;
     }
-    loop {
-        if !r.bit(p[1]) {
-            i += 1;
-            if i == 16 {
-                return 16;
+    /// Read the coefficients of a block from position `first`, with the kind of
+    /// block and the context in `at`. Returns the position after the last one.
+    fn block(
+        &mut self,
+        (kind, mut ctx): (usize, usize),
+        first: usize,
+        q: [i32; 2],
+        out: &mut [i16; 16],
+    ) -> usize {
+        let mut zero = false;
+        for i in first..16 {
+            let p = Self::context(self.probs, kind, i, ctx);
+            if !zero && !self.r.bit(p[0]) {
+                return if i == first { 0 } else { i };
             }
-            p = at(i, 0);
-            continue;
-        }
-        let n = if !r.bit(p[2]) {
-            1
-        } else if !r.bit(p[3]) {
-            if !r.bit(p[4]) {
-                2
-            } else {
-                3 + r.bit(p[5]) as i32
+            zero = !self.r.bit(p[1]);
+            if zero {
+                ctx = 0;
+                continue;
             }
-        } else {
-            let k = if !r.bit(p[6]) {
-                r.bit(p[7]) as usize
-            } else {
-                let big = r.bit(p[8]) as usize;
-                2 + 2 * big + r.bit(p[9 + big]) as usize
-            };
-            let extra = EXTRA[k].iter().fold(0, |v, &p| 2 * v + r.bit(p) as i32);
-            [5, 7, 11, 19, 35, 67][k] + extra
-        };
-        ctx = n.min(2) as usize;
-        let n = if r.flag() { -n } else { n };
-        out[ZIG[i]] = (n * q[(i > 0) as usize]) as i16;
-        i += 1;
-        if i == 16 {
-            return 16;
+            let n = magnitude(self.r, p);
+            ctx = n.min(2) as usize;
+            let n = if self.r.flag() { -n } else { n };
+            out[ZIG[i]] = (n * q[(i > 0) as usize]) as i16;
         }
-        p = at(i, ctx);
-        if !r.bit(p[0]) {
-            return i;
-        }
+        16
     }
 }
 /// Inverse Walsh-Hadamard transform of the averages of 16 blocks.
@@ -161,11 +161,9 @@ impl Coeffs {
     /// Read a macroblock. Returns whether it has any coefficients.
     pub fn read(
         &mut self,
-        r: &mut Reader,
-        probs: &[u8; 1056],
+        (r, probs): (&mut Reader, &[u8; 1056]),
         m: &Mb,
-        above: &mut Edge,
-        left: &mut Edge,
+        (above, left): (&mut Edge, &mut Edge),
         q: &Steps,
     ) -> bool {
         self.kind = [0; 24];
@@ -179,36 +177,59 @@ impl Coeffs {
             }
             return false;
         }
+
+        let mut tokens = Tokens { r, probs };
+        let dc = !small && self.averages(&mut tokens, (above, left), q);
+        self.blocks(&mut tokens, (above, left), q, small) || dc
+    }
+    fn averages(
+        &mut self,
+        tokens: &mut Tokens,
+        (above, left): (&mut Edge, &mut Edge),
+        q: &Steps,
+    ) -> bool {
         let mut any = false;
-        let (mut kind, mut first) = (3, 0);
-        if !small {
-            (kind, first) = (0, 1);
-            let ctx = (above.0[8] + left.0[8]) as usize;
-            let mut t = [0; 16];
-            let n = block(r, probs, (1, ctx), 0, q.y2, &mut t);
-            above.0[8] = (n > 0) as u8;
-            left.0[8] = (n > 0) as u8;
-            if n > 0 {
-                any = true;
-                for (i, v) in walsh(&t).into_iter().enumerate() {
-                    self.values[i][0] = v;
-                    self.kind[i] = (v != 0) as u8;
-                }
+        let ctx = (above.0[8] + left.0[8]) as usize;
+        let mut t = [0; 16];
+        let n = tokens.block((1, ctx), 0, q.y2, &mut t);
+        above.0[8] = (n > 0) as u8;
+        left.0[8] = (n > 0) as u8;
+        if n > 0 {
+            any = true;
+            for (i, v) in walsh(&t).into_iter().enumerate() {
+                self.values[i][0] = v;
+                self.kind[i] = (v != 0) as u8;
             }
         }
+
+        any
+    }
+
+    fn edges(i: usize) -> (usize, usize) {
+        if i < 16 {
+            (i % 4, i / 4)
+        } else {
+            let base = i / 4 * 2 - 4;
+            (base + i % 2, base + i % 4 / 2)
+        }
+    }
+    fn blocks(
+        &mut self,
+        tokens: &mut Tokens,
+        (above, left): (&mut Edge, &mut Edge),
+        q: &Steps,
+        small: bool,
+    ) -> bool {
+        let mut any = false;
+        let (mut kind, mut first) = if small { (3, 0) } else { (0, 1) };
         for i in 0..24 {
-            let (x, y) = if i < 16 {
-                (i % 4, i / 4)
-            } else {
-                let base = i / 4 * 2 - 4;
-                (base + i % 2, base + i % 4 / 2)
-            };
+            let (x, y) = Self::edges(i);
             let q = if i < 16 { q.y } else { q.uv };
             if i == 16 {
                 (kind, first) = (2, 0);
             }
             let ctx = (above.0[x] + left.0[y]) as usize;
-            let n = block(r, probs, (kind, ctx), first, q, &mut self.values[i]);
+            let n = tokens.block((kind, ctx), first, q, &mut self.values[i]);
             above.0[x] = (n > 0) as u8;
             left.0[y] = (n > 0) as u8;
             if n > 0 {
@@ -233,5 +254,25 @@ impl Coeffs {
             _ => cosine(&self.values[i], out, stride),
         }
         self.values[i] = [0; 16];
+    }
+}
+
+#[test]
+fn skipped_small_blocks_keep_the_luma_dc_context() {
+    let mut above = Edge([1; 9]);
+    let mut left = Edge([1; 9]);
+    let mut c = Coeffs::default();
+    let mut r = Reader::new(&[]);
+    let steps = Steps::new(0, [0; 5]);
+    for mode in [B_PRED, DC_PRED] {
+        let mb = Mb {
+            skip: true,
+            mode,
+            ..Mb::default()
+        };
+        assert!(!c.read((&mut r, &[128; 1056]), &mb, (&mut above, &mut left), &steps));
+        assert_eq!(above.0[..8], [0; 8]);
+        assert_eq!(above.0[8], u8::from(mode == B_PRED));
+        assert_eq!(left.0, above.0);
     }
 }

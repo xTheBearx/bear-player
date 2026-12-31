@@ -50,13 +50,7 @@ impl Codes {
         None
     }
 }
-fn dynamic(r: &mut Reader) -> Option<(Codes, Codes)> {
-    let nl = 257 + r.get(5)?;
-    let nd = 1 + r.get(5)?;
-    let nc = 4 + r.get(4)?;
-    if nl > 286 {
-        return None;
-    }
+fn code_lengths(r: &mut Reader, nc: usize) -> Option<Codes> {
     let mut sizes = [0; 19];
     for &i in &[
         16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
@@ -64,7 +58,16 @@ fn dynamic(r: &mut Reader) -> Option<(Codes, Codes)> {
     {
         sizes[i] = r.get(3)?
     }
-    let tree = Codes::new(&sizes)?;
+    Codes::new(&sizes)
+}
+fn dynamic(r: &mut Reader) -> Option<(Codes, Codes)> {
+    let nl = 257 + r.get(5)?;
+    let nd = 1 + r.get(5)?;
+    let nc = 4 + r.get(4)?;
+    if nl > 286 {
+        return None;
+    }
+    let tree = code_lengths(r, nc)?;
     let mut lens = vec![];
     while lens.len() < nl + nd {
         let (v, n) = match tree.read(r)? {
@@ -86,6 +89,17 @@ fn dynamic(r: &mut Reader) -> Option<(Codes, Codes)> {
 pub(super) fn unpack(data: &[u8], size: usize) -> Option<Vec<u8>> {
     expand(data, size).filter(|out| out.len() == size)
 }
+
+fn stored(r: &mut Reader, out: &mut Vec<u8>, size: usize) -> Option<()> {
+    r.bit = r.bit.next_multiple_of(8);
+    let n = r.get(16)?;
+    if n ^ r.get(16)? != 65535 || out.len() + n > size {
+        return None;
+    }
+    out.extend_from_slice(r.bytes.get(r.bit / 8..r.bit / 8 + n)?);
+    r.bit += 8 * n;
+    Some(())
+}
 /// Unpack data of unknown size up to a limit.
 pub(super) fn expand(data: &[u8], size: usize) -> Option<Vec<u8>> {
     if data.len() < 6
@@ -105,13 +119,7 @@ pub(super) fn expand(data: &[u8], size: usize) -> Option<Vec<u8>> {
         let last = r.get(1)?;
         let kind = r.get(2)?;
         if kind == 0 {
-            r.bit = r.bit.next_multiple_of(8);
-            let n = r.get(16)?;
-            if n ^ r.get(16)? != 65535 || out.len() + n > size {
-                return None;
-            }
-            out.extend_from_slice(r.bytes.get(r.bit / 8..r.bit / 8 + n)?);
-            r.bit += 8 * n;
+            stored(&mut r, &mut out, size)?;
         } else {
             compressed(&mut r, kind, &mut out, size)?;
         }
@@ -145,7 +153,7 @@ fn compressed(r: &mut Reader, kind: usize, out: &mut Vec<u8>, size: usize) -> Op
             }
             256 => break,
             v @ 257..=285 => {
-                copy_match(r, &dist, v - 257, out, size)?;
+                copy_match(r, &dist, v - 257, (out, size))?;
             }
             _ => return None,
         }
@@ -158,8 +166,7 @@ fn copy_match(
     r: &mut Reader,
     dist: &Codes,
     i: usize,
-    out: &mut Vec<u8>,
-    size: usize,
+    (out, size): (&mut Vec<u8>, usize),
 ) -> Option<()> {
     let n = [
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
@@ -169,6 +176,18 @@ fn copy_match(
     } else {
         (i / 4).saturating_sub(1)
     })?;
+    let d = distance(r, dist)?;
+    if d > out.len() || out.len() + n > size {
+        return None;
+    }
+    for _ in 0..n {
+        out.push(out[out.len() - d]);
+    }
+
+    Some(())
+}
+
+fn distance(r: &mut Reader, dist: &Codes) -> Option<usize> {
     let k = dist.read(r)?;
     if k >= 30 {
         return None;
@@ -179,14 +198,7 @@ fn copy_match(
     } else {
         1 + ((2 + (k & 1)) << bits) + r.get(bits)?
     };
-    if d > out.len() || out.len() + n > size {
-        return None;
-    }
-    for _ in 0..n {
-        out.push(out[out.len() - d]);
-    }
-
-    Some(())
+    Some(d)
 }
 
 #[test]
@@ -200,4 +212,22 @@ fn matches_respect_overlap_output_limit_and_checksum() {
     assert!(expand(&data, source.len() - 1).is_none());
     *data.last_mut().unwrap() ^= 1;
     assert!(expand(&data, source.len()).is_none());
+}
+
+#[test]
+fn stored_blocks_consume_padding_and_validate_length_complement() {
+    let mut r = Reader {
+        bytes: &[255, 2, 0, 253, 255, 10, 20],
+        bit: 3,
+    };
+    let mut out = vec![];
+    assert_eq!(stored(&mut r, &mut out, 2), Some(()));
+    assert_eq!(out, [10, 20]);
+    assert_eq!(r.bit, 56);
+    let mut bad = Reader {
+        bytes: &[2, 0, 252, 255, 1, 2],
+        bit: 0,
+    };
+    assert_eq!(stored(&mut bad, &mut out, 4), None);
+    assert_eq!(out, [10, 20]);
 }

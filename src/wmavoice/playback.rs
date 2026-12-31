@@ -2,35 +2,29 @@
 
 use super::*;
 
-impl Track {
-    pub(crate) fn new(
-        fmt: &[u8],
-        bytes: u64,
-        r: &mut (impl Read + Seek),
-        base: u64,
-    ) -> Option<Self> {
-        let rate = le(fmt, 4)? as u32;
-        let stride = short(fmt, 12)?;
-        // The Windows encoder also stores a format serial and preset
-        // metadata here. Only the synthesis fields below select tools.
-        let flags = le(fmt, 36)?;
-        if short(fmt, 0)? != 10
-            || short(fmt, 2)? != 1
-            || short(fmt, 16)? != 46
-            || fmt.len() < 64
-            || !(8000..=22050).contains(&rate)
-            || stride < 4
-            || !bytes.is_multiple_of(stride as u64)
-            || (flags >> 2) & 15 > 11
-        {
-            return None;
-        }
-        r.seek(SeekFrom::Start(base)).ok()?;
-        let wide = flags & 4096 != 0;
-        let order = if wide { 16 } else { 10 };
+fn parameters(fmt: &[u8], bytes: u64) -> Option<(u32, usize, usize)> {
+    let rate = le(fmt, 4)? as u32;
+    let stride = short(fmt, 12)?;
+    // The Windows encoder also stores a format serial and preset
+    // metadata here. Only the synthesis fields below select tools.
+    let flags = le(fmt, 36)?;
+    if short(fmt, 0)? != 10
+        || short(fmt, 2)? != 1
+        || short(fmt, 16)? != 46
+        || fmt.len() < 64
+        || !(8000..=22050).contains(&rate)
+        || stride < 4
+        || !bytes.is_multiple_of(stride as u64)
+        || (flags >> 2) & 15 > 11
+    {
+        return None;
+    }
+    Some((rate, stride, flags))
+}
 
-        let (groups, count) = packet::groups(r, fmt, bytes, stride, wide, rate as usize)?;
-        let initial = Synth {
+impl Synth {
+    fn new(flags: usize, rate: u32, order: usize) -> Self {
+        Self {
             post: post::Post::new(flags, rate as usize),
             previous: std::array::from_fn(|i| PI * (i + 1) as f64 / (order + 1) as f64),
             order,
@@ -40,7 +34,25 @@ impl Track {
             gains: [0.; 6],
             excitation: [0.; HISTORY],
             last_pitch: 0,
-        };
+        }
+    }
+}
+
+impl Track {
+    pub(crate) fn new(
+        fmt: &[u8],
+        bytes: u64,
+        r: &mut (impl Read + Seek),
+        base: u64,
+    ) -> Option<Self> {
+        let (rate, stride, flags) = parameters(fmt, bytes)?;
+        r.seek(SeekFrom::Start(base)).ok()?;
+        let wide = flags & 4096 != 0;
+        let order = if wide { 16 } else { 10 };
+
+        let format = packet::Format::read(fmt, wide, rate as usize)?;
+        let (groups, count) = packet::groups(r, &format, bytes, stride)?;
+        let initial = Synth::new(flags, rate, order);
         Some(Self {
             groups,
             rate,

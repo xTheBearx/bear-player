@@ -67,20 +67,20 @@ impl Plane<Writer<u16>> {
         }
     }
     pub fn share(&self) -> Plane<Arc<Rows<u16>>> {
-        Plane {
-            data: self.data.rows().clone(),
-            stride: self.stride,
-            w: self.w,
-            h: self.h,
-        }
+        self.with_data(self.data.rows().clone())
     }
 }
 impl Plane<Arc<Rows<u16>>> {
     /// The finished lines.
     #[inline(always)]
     pub fn view(&self) -> Plane<&[u16]> {
+        self.with_data(self.data.ready())
+    }
+}
+impl<D> Plane<D> {
+    fn with_data<T>(&self, data: T) -> Plane<T> {
         Plane {
-            data: self.data.ready(),
+            data,
             stride: self.stride,
             w: self.w,
             h: self.h,
@@ -92,8 +92,7 @@ impl Plane<Arc<Rows<u16>>> {
 pub(crate) fn show<D: AsRef<[u16]>>(
     m: &mut Media,
     planes: &[Plane<D>],
-    depth: usize,
-    chroma: Chroma,
+    (depth, chroma): (usize, Chroma),
     signal: Signal,
 ) -> Option<()> {
     let first = planes.first()?;
@@ -108,16 +107,26 @@ pub(crate) fn show<D: AsRef<[u16]>>(
     let mut out = packed(chroma, depth, size);
     let mut tail = out.as_mut_slice();
     for (i, p) in planes.iter().enumerate() {
-        let scaled;
-        let mut p = Plane {
-            data: p.data.as_ref(),
-            stride: p.stride,
-            w: p.w,
-            h: p.h,
-        };
-        if scale {
+        let target = scale.then(|| {
             let (fx, fy) = if i > 0 { factors } else { (1, 1) };
-            let (w, h) = (m.w.div_ceil(fx), m.h.div_ceil(fy));
+            (m.w.div_ceil(fx), m.h.div_ceil(fy))
+        });
+        tail = p.write_sized(tail, depth, target)?;
+    }
+    tail.is_empty().then_some(())?;
+    m.picture_sized(out.into(), (depth, chroma), signal, (m.w, m.h))
+}
+
+impl<D: AsRef<[u16]>> Plane<D> {
+    fn write_sized<'a>(
+        &self,
+        tail: &'a mut [u8],
+        depth: usize,
+        target: Option<(usize, usize)>,
+    ) -> Tail<'a> {
+        let scaled;
+        let mut p = self.with_data(self.data.as_ref());
+        if let Some((w, h)) = target {
             scaled = resize(&p, w, h);
             p = Plane {
                 data: &scaled[..],
@@ -126,12 +135,9 @@ pub(crate) fn show<D: AsRef<[u16]>>(
                 h,
             };
         }
-        tail = p.write(tail, depth)?;
+        p.write(tail, depth)
     }
-    tail.is_empty().then_some(())?;
-    m.picture_owned(out, depth, chroma, signal)
 }
-
 /// Allocate exactly the decoded planes, plus room for the renderer tag.
 pub(crate) fn packed(c: Chroma, depth: usize, size: (usize, usize)) -> Vec<u8> {
     let (w, h) = size;

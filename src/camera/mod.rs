@@ -35,7 +35,7 @@ fn show(
     if m.w == 0 {
         (m.w, m.h) = size
     }
-    m.picture_sized(data.into(), depth, chroma, signal, size)
+    m.picture_sized(data.into(), (depth, chroma), signal, size)
 }
 
 /// Threads worth starting for a picture with this many samples.

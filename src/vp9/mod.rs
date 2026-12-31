@@ -11,6 +11,7 @@ mod hardware;
 mod header;
 mod inter;
 mod intra;
+mod jobs;
 mod probs;
 mod residual;
 mod tables;
@@ -154,6 +155,13 @@ pub(crate) fn key(data: &[u8]) -> Option<bool> {
     // Neither a repeated frame nor one predicted from others.
     Some(flags(first) & 12 == 0)
 }
+
+struct Inputs {
+    refs: [Option<Arc<Frame>>; 3],
+    scales: [Option<inter::Scale>; 3],
+    mi: FieldWriter<Mi>,
+    old_mi: Option<Field<Mi>>,
+}
 impl Decoder {
     /// Forget all references. Decoding continues at the next key frame.
     #[allow(dead_code)]
@@ -166,86 +174,23 @@ impl Decoder {
     pub(crate) fn save(&self) -> Self {
         self.clone()
     }
-    /// Start jobs that decode the frames of a packet. The result is that of
-    /// the last one. None if the packet needs `packet`, which the caller must
-    /// then apply to the state before.
-    pub(crate) fn start(
-        &mut self,
-        m: &mut Media,
-        data: &[u8],
-        crew: &Crew,
-        wanted: bool,
-    ) -> Option<Ticket<Shot>> {
-        if let Some(card) = self.card.clone() {
-            return self.send(&card, m, data, crew, wanted);
-        }
-        self.hidden = false;
-        let mut shown = None;
-        let mut before: Vec<Ticket<()>> = vec![];
-        let mut last: Option<(Task, Promise<Probs>, Vec<u8>, Order)> = None;
-        let run = |(task, after, data, order): (Task, Promise<Probs>, Vec<u8>, Order), shop| {
-            crew.run(move |stop| {
-                let shop: Arc<Shop> = shop;
-                task.run(
-                    &data,
-                    &shop,
-                    Schedule {
-                        order,
-                        stop: Some(stop),
-                    },
-                    after,
-                )
-            })
-        };
-        for data in frames(data)? {
-            match self.next(data)? {
-                Next::Repeat(f) => shown = Some(f),
-                Next::Decode(h) => {
-                    let (show, adapts) = (h.show, !h.error_resilient && !h.parallel);
-                    let (task, outcome, after) = self.prepare(*h)?;
-                    let order = if adapts && crew.size() > 1 {
-                        Order::Split
-                    } else {
-                        Order::Rows
-                    };
-                    if show {
-                        shown = Some(outcome.frame.clone())
-                    }
-                    self.accept(&task.h.clone(), outcome);
-                    if let Some(job) = last.replace((task, after, data.to_vec(), order)) {
-                        before.push(run(job, self.shop.clone()))
-                    }
-                }
-            }
-        }
-        match &shown {
-            None => self.hidden = true,
-            Some(f) if m.w == 0 => (m.w, m.h) = (f.planes[0].w, f.planes[0].h),
-            _ => (),
-        }
-        let (mut m, shop) = (m.apart(), self.shop.clone());
-        Some(crew.run(move |stop| {
-            if let Some((task, after, data, order)) = last {
-                task.run(
-                    &data,
-                    &shop,
-                    Schedule {
-                        order,
-                        stop: Some(stop),
-                    },
-                    after,
-                )?
-            }
-            for t in before {
-                t.wait()?
-            }
-            let mut shot = Shot::default();
-            if let Some(f) = shown {
-                f.lines.wait(usize::MAX);
-                shot.show(wanted, move || output(&mut m, &f).map(|_| m))?
-            }
-            Some(shot)
-        }))
+
+    fn immediate(&mut self, h: Header, data: &[u8]) -> Option<Option<Arc<Frame>>> {
+        let (task, outcome, after) = self.prepare(h)?;
+        let h = task.h.clone();
+        task.run(
+            data,
+            &self.shop,
+            Schedule {
+                order: Order::Tiles,
+                stop: None,
+            },
+            after,
+        )?;
+
+        let shown = h.show.then(|| outcome.frame.clone());
+        self.accept(&h, outcome);
+        Some(shown)
     }
     /// Decode the frames of a packet and queue the last one shown.
     pub(crate) fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<()> {
@@ -255,21 +200,9 @@ impl Decoder {
             match self.next(data)? {
                 Next::Repeat(f) => shown = Some(f),
                 Next::Decode(h) => {
-                    let (task, outcome, after) = self.prepare(*h)?;
-                    let h = task.h.clone();
-                    task.run(
-                        data,
-                        &self.shop,
-                        Schedule {
-                            order: Order::Tiles,
-                            stop: None,
-                        },
-                        after,
-                    )?;
-                    if h.show {
-                        shown = Some(outcome.frame.clone())
+                    if let Some(frame) = self.immediate(*h, data)? {
+                        shown = Some(frame)
                     }
-                    self.accept(&h, outcome)
                 }
             }
         }
@@ -308,8 +241,8 @@ impl Decoder {
         self.format = h.format;
         Some(Next::Decode(Box::new(h)))
     }
-    /// Gather what a frame needs, and what it will give to others.
-    fn prepare(&mut self, h: Header) -> Option<(Task, Outcome, Promise<Probs>)> {
+
+    fn inputs(&mut self, h: &Header) -> Option<Inputs> {
         let mut refs: [Option<Arc<Frame>>; 3] = Default::default();
         if !h.modes.intra {
             refs = h.refs.map(|i| self.refs[i].clone());
@@ -319,7 +252,7 @@ impl Decoder {
         if self.last.is_none_or(|l| l.0 != size) {
             self.segments = None;
         }
-        let Some(scales) = scales(&h, &refs) else {
+        let Some(scales) = scales(h, &refs) else {
             self.mi = None;
             return None;
         };
@@ -328,6 +261,15 @@ impl Decoder {
         let old_mi = self.mi.replace(mi.field());
         let usable = self.last == Some((size, true)) && !h.error_resilient && !h.modes.intra;
         let old_mi = old_mi.filter(|m| usable && m.len() == cells);
+
+        Some(Inputs {
+            refs,
+            scales,
+            mi,
+            old_mi,
+        })
+    }
+    fn frame(&self, h: &Header) -> ([Plane<Writer<u16>>; 3], Finish, Arc<Frame>) {
         let planes = std::array::from_fn(|i| {
             let (sx, sy) = h.format.sub(i);
             let (w, high) = ((h.width + sx) >> sx, (h.height + sy) >> sy);
@@ -340,6 +282,13 @@ impl Decoder {
             lines: lines.0.clone(),
             surface: Default::default(),
         });
+        (planes, lines, frame)
+    }
+    /// Gather what a frame needs, and what it will give to others.
+    fn prepare(&mut self, h: Header) -> Option<(Task, Outcome, Promise<Probs>)> {
+        let inputs = self.inputs(&h)?;
+        let cells = h.cols * h.rows;
+        let (planes, lines, frame) = self.frame(&h);
         let map = (h.seg.enabled && h.seg.update_map)
             .then(|| FieldWriter::new(self.shop.segments.writer(cells, 0)));
         let segments = self.segments.clone();
@@ -351,11 +300,11 @@ impl Decoder {
             segments: map.as_ref().map(FieldWriter::field).or(segments.clone()),
         };
         let task = Task {
-            refs,
-            scales,
+            refs: inputs.refs,
+            scales: inputs.scales,
             planes,
-            mi,
-            old_mi,
+            mi: inputs.mi,
+            old_mi: inputs.old_mi,
             segments: segments.filter(|_| h.seg.enabled),
             map,
             probs: probs.unwrap_or_else(|| Later::known(Probs::default())),
@@ -449,7 +398,7 @@ fn output(m: &mut Media, f: &Frame) -> Option<()> {
         _ => Chroma::C444,
     };
     let planes = f.planes.each_ref().map(Plane::view);
-    planar::show(m, &planes, f.format.depth, chroma, signal)
+    planar::show(m, &planes, (f.format.depth, chroma), signal)
 }
 #[cfg(test)]
 pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {

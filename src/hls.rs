@@ -10,6 +10,12 @@ struct Playlist {
     target: f64,
     map: Option<String>,
 }
+fn unsupported(line: &str) -> bool {
+    line.starts_with("#EXT-X-KEY:") && !line[11..].split(',').any(|a| a == "METHOD=NONE")
+        || line.starts_with("#EXT-X-BYTERANGE")
+        || line == "#EXT-X-DISCONTINUITY"
+        || line.starts_with("#EXT-X-GAP")
+}
 impl Playlist {
     fn new() -> Self {
         Self {
@@ -39,12 +45,7 @@ impl Playlist {
                 return Err("Changing HLS initialization map".into());
             }
             self.map = Some(resolve(url, uri)?)
-        } else if line.starts_with("#EXT-X-KEY:")
-            && !line[11..].split(',').any(|a| a == "METHOD=NONE")
-            || line.starts_with("#EXT-X-BYTERANGE")
-            || line == "#EXT-X-DISCONTINUITY"
-            || line.starts_with("#EXT-X-GAP")
-        {
+        } else if unsupported(line) {
             return Err("Unsupported HLS encryption, byte range, gap or discontinuity".into());
         }
         Ok(())

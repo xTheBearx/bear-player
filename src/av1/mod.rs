@@ -322,7 +322,7 @@ fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> 
     let (signal, chroma) = signal(m, s);
     let planes = f.planes.each_ref().map(Plane::view);
     if !grain.apply {
-        return planar::show(m, &planes[..s.planes()], s.depth, chroma, signal);
+        return planar::show(m, &planes[..s.planes()], (s.depth, chroma), signal);
     }
     let mut noisy = tools.take::<[Plane; 3]>();
     for (o, p) in noisy.iter_mut().zip(&planes) {
@@ -331,7 +331,7 @@ fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> 
         (o.stride, o.w, o.h) = (p.stride, p.w, p.h);
     }
     grain::apply(grain, s, &mut noisy, [f.header.upscaled, f.header.height]);
-    let done = planar::show(m, &noisy[..s.planes()], s.depth, chroma, signal);
+    let done = planar::show(m, &noisy[..s.planes()], (s.depth, chroma), signal);
     tools.give(noisy);
     done
 }

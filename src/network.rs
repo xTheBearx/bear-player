@@ -68,28 +68,24 @@ impl Transfer {
         } else {
             "=http,https"
         };
+        request.args(["--disable", "--globoff", "--silent", "--fail", "--location"]);
         request.args([
-            "--disable",
-            "--globoff",
-            "--silent",
-            "--fail",
-            "--location",
             "--max-redirs",
             "5",
             "--proto",
             "=http,https",
             "--proto-redir",
             redirects,
+        ]);
+        request.args([
             "--connect-timeout",
             "12",
             "--speed-limit",
             "1",
             "--speed-time",
             "25",
-            "--no-buffer",
-            "--url",
-            url,
         ]);
+        request.args(["--no-buffer", "--url", url]);
         request
     }
     fn start(url: &str) -> Result<Self, String> {
@@ -100,30 +96,31 @@ impl Transfer {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Cannot start curl: {e}"))?;
-        let mut stdout = child.stdout.take().unwrap();
+        let stdout = child.stdout.take().ok_or("Missing curl output")?;
         let (tx, rx) = mpsc::sync_channel(BUFFER.load(Ordering::Relaxed) / 16);
         let transfer = Self { child, rx };
         std::thread::Builder::new()
             .name("bear-http".into())
-            .spawn(move || {
-                let mut buf = [0; 16384];
-                loop {
-                    match stdout.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if tx.send(Ok(buf[..n].to_vec())).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e.to_string()));
-                            break;
-                        }
-                    }
-                }
-            })
+            .spawn(move || Self::pump(stdout, tx))
             .map_err(|e| e.to_string())?;
         Ok(transfer)
+    }
+    fn pump(mut stdout: impl Read, tx: mpsc::SyncSender<Result<Vec<u8>, String>>) {
+        let mut buf = [0; 16384];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    break;
+                }
+            }
+        }
     }
     fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
         loop {
@@ -375,18 +372,7 @@ impl Radio {
         }
         Ok((rate, len))
     }
-    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
-        if self.pos >= 32768 {
-            self.bytes.drain(..self.pos);
-            self.pos = 0
-        }
-        if !self.ensure(7)? {
-            return Ok(None);
-        }
-        let (mut rate, len) = self.radio_packet()?;
-        if !self.ensure(len)? {
-            return Err("Truncated radio packet".into());
-        }
+    fn decode_radio(&mut self, len: usize, mut rate: usize) -> Result<(crate::Pcm, usize), String> {
         let data = &self.bytes[self.pos..self.pos + len];
         self.pos += len;
         let mut pcm = crate::Pcm::default();
@@ -410,6 +396,21 @@ impl Radio {
                 .frame(data, &mut pcm)
                 .ok_or("Invalid MP3 radio packet")?
         }
+        Ok((pcm, rate))
+    }
+    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
+        if self.pos >= 32768 {
+            self.bytes.drain(..self.pos);
+            self.pos = 0
+        }
+        if !self.ensure(7)? {
+            return Ok(None);
+        }
+        let (rate, len) = self.radio_packet()?;
+        if !self.ensure(len)? {
+            return Err("Truncated radio packet".into());
+        }
+        let (pcm, rate) = self.decode_radio(len, rate)?;
         if self.rate != 0 && rate as u32 != self.rate {
             return Err("Radio sample rate changed".into());
         }

@@ -97,15 +97,7 @@ fn longest_noise_code_split_inside_gain() {
     fmt[37] = 16;
     // Assign the terminal fourteen-bit code to comfort noise.
     let table = (0..17)
-        .map(|i| {
-            format!(
-                "{:03b}",
-                match i {
-                    0 => 7,
-                    _ => i / 3,
-                }
-            )
-        })
+        .map(|i| format!("{:03b}", if i == 0 { 7 } else { i / 3 }))
         .collect::<String>();
     fmt[40..47].copy_from_slice(&bytes(&format!("{table}00000")));
     let g = format!(
@@ -123,10 +115,7 @@ fn longest_noise_code_split_inside_gain() {
     data[8] ^= 16; // Corrupt the first escape pair.
     assert!(decode(&mut m, &fmt, &data).is_none());
 }
-#[test]
-fn postfilter_seek_restores_noise_and_speech_history() {
-    let mut fmt = format(23);
-    fmt[36..40].copy_from_slice(&0x4edu32.to_le_bytes());
+fn speech_noise_sequence() -> Vec<u8> {
     let mut data = Vec::new();
     for i in 0..132 {
         let noise = format!("{:024b}00{:08b}", 0x123456, 92);
@@ -141,6 +130,14 @@ fn postfilter_seek_restores_noise_and_speech_history() {
         let g = format!("10{speech}{noise}{speech}");
         data.extend(bytes(&format!("{:04b}000000100000000{g:0<165}", i % 16)));
     }
+    data
+}
+
+#[test]
+fn postfilter_seek_restores_noise_and_speech_history() {
+    let mut fmt = format(23);
+    fmt[36..40].copy_from_slice(&0x4edu32.to_le_bytes());
+    let data = speech_noise_sequence();
     let mut full = Media::default();
     decode(&mut full, &fmt, &data).unwrap();
     let mut track = Track::new(&fmt, data.len() as u64, &mut Cursor::new(&data), 0).unwrap();

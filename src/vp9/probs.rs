@@ -88,11 +88,9 @@ pub struct Modes {
     /// Single, compound, or 2 when chosen for each block.
     pub references: usize,
 }
-fn update(r: &mut Reader, p: &mut u8) -> Option<()> {
-    if !r.bit(252) {
-        return Some(());
-    }
-    let code = if !r.flag() {
+
+fn code(r: &mut Reader) -> usize {
+    if !r.flag() {
         r.take(4)
     } else if !r.flag() {
         16 + r.take(4)
@@ -105,7 +103,13 @@ fn update(r: &mut Reader, p: &mut u8) -> Option<()> {
         } else {
             2 * v - 1 + r.flag() as usize
         }
-    };
+    }
+}
+fn update(r: &mut Reader, p: &mut u8) -> Option<()> {
+    if !r.bit(252) {
+        return Some(());
+    }
+    let code = code(r);
     let n = *MAP.get(code)? as usize;
     let old = (*p).max(1) as usize - 1;
     let m = old.min(254 - old);
@@ -123,8 +127,7 @@ fn update_all(r: &mut Reader, p: &mut [u8]) -> Option<()> {
     p.iter_mut().try_for_each(|p| update(r, p))
 }
 impl Probs {
-    /// Read the compressed header.
-    pub fn read(&mut self, r: &mut Reader, m: &mut Modes) -> Option<()> {
+    fn transform(&mut self, r: &mut Reader, m: &mut Modes) -> Option<()> {
         m.tx = 0;
         if !m.lossless {
             m.tx = r.take(2);
@@ -139,6 +142,10 @@ impl Probs {
                 }
             }
         }
+
+        Some(())
+    }
+    fn coefficients(&mut self, r: &mut Reader, m: &Modes) -> Option<()> {
         for size in self
             .coeff
             .as_chunks_mut::<432>()
@@ -154,15 +161,10 @@ impl Probs {
                 }
             }
         }
-        update_all(r, &mut self.skip)?;
-        if m.intra {
-            return Some(());
-        }
-        update_all(r, &mut self.mode)?;
-        if m.filter == 4 {
-            update_all(r, &mut self.filter)?;
-        }
-        update_all(r, &mut self.inter)?;
+
+        Some(())
+    }
+    fn references(&mut self, r: &mut Reader, m: &mut Modes) -> Option<()> {
         m.references = 0;
         if m.compound_allowed && r.flag() {
             m.references = 1 + r.flag() as usize;
@@ -176,6 +178,24 @@ impl Probs {
         if m.references != 0 {
             update_all(r, &mut self.comp_ref)?;
         }
+
+        Some(())
+    }
+    /// Read the compressed header.
+    pub fn read(&mut self, r: &mut Reader, m: &mut Modes) -> Option<()> {
+        self.transform(r, m)?;
+        self.coefficients(r, m)?;
+        update_all(r, &mut self.skip)?;
+        if m.intra {
+            return Some(());
+        }
+        update_all(r, &mut self.mode)?;
+        if m.filter == 4 {
+            update_all(r, &mut self.filter)?;
+        }
+        update_all(r, &mut self.inter)?;
+
+        self.references(r, m)?;
         update_all(r, &mut self.y)?;
         update_all(r, &mut self.partition)?;
         for p in &mut self.mv[..if m.hp { 69 } else { 65 }] {
@@ -189,11 +209,11 @@ impl Probs {
     /// Values without counts keep their earlier probability.
     pub fn adapt(&mut self, old: &Probs, c: &Counts, intra: bool, after_key: bool) {
         let factor = if !intra && after_key { 128 } else { 112 };
-        merge(&mut self.coeff, &old.coeff, &c.coeff, 24, factor);
+        merge(&mut self.coeff, &old.coeff, &c.coeff, (24, factor));
         if intra {
             return;
         }
-        let go = |now: &mut [u8], old: &[u8], c: &[[u32; 2]]| merge(now, old, c, 20, 128);
+        let go = |now: &mut [u8], old: &[u8], c: &[[u32; 2]]| merge(now, old, c, (20, 128));
         go(&mut self.tx, &old.tx, &c.tx);
         go(&mut self.skip, &old.skip, &c.skip);
         go(&mut self.mode, &old.mode, &c.mode);
@@ -208,7 +228,7 @@ impl Probs {
         go(&mut self.mv, &old.mv, &c.mv);
     }
 }
-fn merge(now: &mut [u8], old: &[u8], counts: &[[u32; 2]], limit: u64, factor: u64) {
+fn merge(now: &mut [u8], old: &[u8], counts: &[[u32; 2]], (limit, factor): (u64, u64)) {
     for ((now, &old), c) in now.iter_mut().zip(old).zip(counts) {
         let [a, b] = c.map(u64::from);
         let n = a + b;
@@ -238,4 +258,16 @@ pub fn tree(r: &mut Reader, t: &[i8], p: &[u8], c: &mut [[u32; 2]]) -> usize {
         }
         i = v as usize;
     }
+}
+
+#[test]
+fn merge_preserves_unseen_probabilities_and_saturates_counts() {
+    let mut p = [0; 4];
+    merge(
+        &mut p,
+        &[128; 4],
+        &[[0, 0], [20, 0], [200, 0], [0, 20]],
+        (20, 128),
+    );
+    assert_eq!(p, [128, 192, 192, 65]);
 }

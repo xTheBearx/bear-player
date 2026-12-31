@@ -18,6 +18,43 @@ struct Part {
     /// First column of the tile.
     start: usize,
 }
+
+struct Entropy<'a> {
+    old: &'a Probs,
+    probs: Probs,
+    after: Option<Promise<Probs>>,
+    adapts: bool,
+}
+impl<'a> Entropy<'a> {
+    fn read(
+        h: &mut Header,
+        data: &[u8],
+        old: &'a Probs,
+        (after, order): (Promise<Probs>, Order),
+    ) -> Option<Self> {
+        let probs = compressed(data, h, old)?;
+        let adapts = !h.error_resilient && !h.parallel;
+        let mut after = Some(after);
+        if !adapts && order == Order::Rows {
+            after.take()?.keep(probs.clone());
+        }
+
+        Some(Self {
+            old,
+            probs,
+            after,
+            adapts,
+        })
+    }
+    fn finish(mut self, counts: &probs::Counts, intra: bool, after_key: bool) {
+        if let Some(after) = self.after {
+            if self.adapts {
+                self.probs.adapt(self.old, counts, intra, after_key);
+            }
+            after.keep(self.probs)
+        }
+    }
+}
 impl Task {
     /// Decode a frame. None if it is damaged.
     pub(super) fn run(
@@ -50,27 +87,14 @@ impl Task {
     ) -> Option<()> {
         self.mi.cells.from(0).fill(Mi::default());
         let old = self.probs.get()?;
-
         let h = &mut self.h;
-        let mut probs = compressed(data, h, old)?;
-        let data = data.get(h.compressed.end..)?;
-        let adapts = !h.error_resilient && !h.parallel;
-        let mut after = Some(after);
-        if !adapts && schedule.order == Order::Rows {
-            after.take()?.keep(probs.clone());
-        }
-        work.counts.clear();
-        work.above.clear(h.cols);
-        let paint = Paint::new(
-            h,
-            inter::Sources {
-                refs: &self.refs,
-                scales: self.scales,
-            },
-            (&mut self.planes, buffers),
-            &self.lines.0,
-        );
-        let mut job = Reconstruct {
+        let entropy = Entropy::read(h, data, old, (after, schedule.order))?;
+        let sources = inter::Sources {
+            refs: &self.refs,
+            scales: self.scales,
+        };
+        let paint = Paint::new(h, sources, (&mut self.planes, buffers), &self.lines.0);
+        let job = Reconstruct {
             paint,
             work,
             mi: &mut self.mi,
@@ -80,14 +104,7 @@ impl Task {
             schedule,
             parts: vec![],
         };
-        job.parse(data, &probs)?;
-        if let Some(after) = after {
-            if adapts {
-                probs.adapt(old, &job.work.counts, h.modes.intra, self.after_key);
-            }
-            after.keep(probs)
-        }
-        job.finish()
+        job.execute(data, entropy, self.after_key)
     }
 }
 fn compressed(data: &[u8], h: &mut Header, old: &Probs) -> Option<Probs> {
@@ -145,6 +162,15 @@ fn columns<'data>(data: &mut &'data [u8], h: &Header, tile_row: usize) -> Vec<Co
     tiles
 }
 impl Reconstruct<'_> {
+    fn execute(mut self, data: &[u8], entropy: Entropy, after_key: bool) -> Option<()> {
+        let h = self.paint.h;
+        let data = data.get(h.compressed.end..)?;
+        self.work.counts.clear();
+        self.work.above.clear(h.cols);
+        self.parse(data, &entropy.probs)?;
+        entropy.finish(&self.work.counts, h.modes.intra, after_key);
+        self.finish()
+    }
     fn parse(&mut self, mut data: &[u8], probs: &Probs) -> Option<()> {
         let h = self.paint.h;
         let order = self.schedule.order;
@@ -160,23 +186,36 @@ impl Reconstruct<'_> {
             if !fine && order != Order::Tiles {
                 return None;
             }
-            let count = tiles.len();
-            // Pairs of a row and the tiles in it, in either order.
-            let steps = (bottom - top).div_ceil(8);
-            for k in 0..steps * count {
-                let (row, tile) = match order {
-                    Order::Tiles => (k % steps, k / steps),
-                    _ => (k / count, k % count),
-                };
-                let row = top + row * 8;
 
-                self.decode_row(&mut tiles[tile], row, probs)?;
-                if order != Order::Tiles && tile + 1 == count {
-                    self.publish(row)?;
-                }
-            }
+            self.rows(&mut tiles, (top, bottom), probs)?;
             if !fine {
                 return None;
+            }
+        }
+
+        Some(())
+    }
+
+    fn rows(
+        &mut self,
+        tiles: &mut [Column],
+        (top, bottom): (usize, usize),
+        probs: &Probs,
+    ) -> Option<()> {
+        let order = self.schedule.order;
+        let count = tiles.len();
+        // Pairs of a row and the tiles in it, in either order.
+        let steps = (bottom - top).div_ceil(8);
+        for k in 0..steps * count {
+            let (row, tile) = match order {
+                Order::Tiles => (k % steps, k / steps),
+                _ => (k / count, k % count),
+            };
+            let row = top + row * 8;
+
+            self.decode_row(&mut tiles[tile], row, probs)?;
+            if order != Order::Tiles && tile + 1 == count {
+                self.publish(row)?;
             }
         }
 
@@ -200,15 +239,7 @@ impl Reconstruct<'_> {
             end: *stop,
         };
 
-        for col in (*start..*stop).step_by(8) {
-            t.superblock(row, col)?;
-            if order != Order::Split {
-                self.paint.immediate(&mut t)?;
-            }
-        }
-        if !t.r.intact() {
-            return None;
-        }
+        Self::superblocks(&mut self.paint, &mut t, row, order)?;
         *r = t.r;
         if order == Order::Split {
             self.parts.push(Part {
@@ -216,6 +247,20 @@ impl Reconstruct<'_> {
                 start: *start,
             })
         }
+        Some(())
+    }
+
+    fn superblocks(paint: &mut Paint, t: &mut Tile, row: usize, order: Order) -> Option<()> {
+        for col in (t.start..t.end).step_by(8) {
+            t.superblock(row, col)?;
+            if order != Order::Split {
+                paint.immediate(t)?;
+            }
+        }
+        if !t.r.intact() {
+            return None;
+        }
+
         Some(())
     }
     fn publish(&mut self, row: usize) -> Option<()> {
@@ -237,7 +282,6 @@ impl Reconstruct<'_> {
     fn finish(mut self) -> Option<()> {
         let h = self.paint.h;
         let paint = &mut self.paint;
-        let cols = 1usize << h.tile_cols;
         let mi = self.mi.cells.all();
         match self.schedule.order {
             Order::Tiles => {
@@ -252,7 +296,7 @@ impl Reconstruct<'_> {
             }
             Order::Rows => (),
             Order::Split => {
-                let count = cols;
+                let count = 1usize << h.tile_cols;
                 for (k, part) in self.parts.into_iter().enumerate() {
                     paint.blocks(mi, &mut self.work.log, part)?;
                     if k % count + 1 == count {
@@ -318,9 +362,9 @@ impl<'a> Paint<'a> {
             let at = log.blocks[self.next].map(|v| v as usize);
             let m = &mi[at[0] * h.cols + at[1]];
             if m.inter() {
-                inter::predict(h, self.planes, &self.sources, self.buffers, m, at)?
+                inter::predict((h, &self.sources), (self.planes, self.buffers), m, at)?
             }
-            residual::paint(h, self.planes, log, &mut self.mark, m, at, part.start);
+            residual::paint((h, m), self.planes, (log, &mut self.mark), (at, part.start));
             self.next += 1
         }
         Some(())

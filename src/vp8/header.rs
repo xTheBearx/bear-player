@@ -22,6 +22,16 @@ struct BlockSettings {
     skip: Option<u8>,
 }
 
+struct Header {
+    version: u32,
+    size: [usize; 2],
+    shown: bool,
+    settings: BlockSettings,
+    references: References,
+    parts: Vec<Range<usize>>,
+    steps: [residual::Steps; 4],
+    filter: Loop,
+}
 fn partitions(data: &[u8], start: usize, size: usize, r: &mut Reader) -> Option<Vec<Range<usize>>> {
     let count = 1 << r.take(2);
     let mut at = size + 3 * (count - 1);
@@ -40,6 +50,33 @@ fn partitions(data: &[u8], start: usize, size: usize, r: &mut Reader) -> Option<
     Some(parts)
 }
 
+impl References {
+    fn settings(
+        &self,
+        key: bool,
+        segments: Segments,
+        levels: [i32; 4],
+        adjust: bool,
+    ) -> BlockSettings {
+        BlockSettings {
+            key,
+            segments,
+            levels,
+            adjust,
+            skip: self.skip,
+        }
+    }
+    fn outcome(self, frame: Arc<Frame>, map: Vec<u8>, shown: bool) -> Outcome {
+        Outcome {
+            frame,
+            map,
+            shown,
+            saved: self.saved,
+            refresh: self.refresh,
+            copy: self.copy,
+        }
+    }
+}
 impl Decoder {
     fn reset_key_frame(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
         if b.get(3..6)? != [157, 1, 42] {
@@ -67,6 +104,21 @@ impl Decoder {
         Some(())
     }
 
+    fn update_segments(&mut self, r: &mut Reader) {
+        self.absolute = r.flag();
+        for (i, values) in self.seg.iter_mut().enumerate() {
+            for v in values {
+                *v = if r.flag() { r.signed(7 - i) } else { 0 };
+            }
+        }
+    }
+    fn segment_probs(r: &mut Reader, segprob: &mut [u8; 3]) {
+        for p in segprob {
+            if r.flag() {
+                *p = r.take(8) as u8;
+            }
+        }
+    }
     fn segments(&mut self, r: &mut Reader, blocks: usize) -> Segments {
         let segmented = r.flag();
         let mut update = false;
@@ -75,19 +127,10 @@ impl Decoder {
         if segmented {
             update = r.flag();
             if r.flag() {
-                self.absolute = r.flag();
-                for (i, values) in self.seg.iter_mut().enumerate() {
-                    for v in values {
-                        *v = if r.flag() { r.signed(7 - i) } else { 0 };
-                    }
-                }
+                self.update_segments(r);
             }
             if update {
-                for p in &mut segprob {
-                    if r.flag() {
-                        *p = r.take(8) as u8;
-                    }
-                }
+                Self::segment_probs(r, &mut segprob);
             }
         }
         Segments {
@@ -119,6 +162,19 @@ impl Decoder {
         }
         (filter, level, adjust)
     }
+
+    fn update_probs(&mut self, r: &mut Reader, key: bool) -> Option<u8> {
+        for (p, u) in self.probs.iter_mut().zip(UPDATE) {
+            if r.bit(u) {
+                *p = r.take(8) as u8;
+            }
+        }
+        let skip = r.flag().then(|| r.take(8) as u8);
+        if !key {
+            self.context.header(r);
+        }
+        skip
+    }
     fn references(&mut self, r: &mut Reader, key: bool) -> Option<References> {
         let mut refresh = [true; 3];
         let mut copy = [0; 3];
@@ -138,15 +194,7 @@ impl Decoder {
             refresh[0] = r.flag();
         }
         let saved = (!keep).then(|| (self.context.clone(), self.probs));
-        for (p, u) in self.probs.iter_mut().zip(UPDATE) {
-            if r.bit(u) {
-                *p = r.take(8) as u8;
-            }
-        }
-        let skip = r.flag().then(|| r.take(8) as u8);
-        if !key {
-            self.context.header(r);
-        }
+        let skip = self.update_probs(r, key);
         if !r.intact() {
             return None;
         }
@@ -157,25 +205,38 @@ impl Decoder {
             skip,
         })
     }
+}
+impl Decoder {
+    fn mode(
+        &mut self,
+        r: &mut Reader,
+        (mb, before): (&mut Mb, &[Mb]),
+        (above, left): (&mut [u8], &mut [u8]),
+        (size, settings): ([usize; 2], &BlockSettings),
+    ) {
+        let index = before.len();
+        let segments = &settings.segments;
+        if segments.update {
+            self.map[index] = r.tree(&[2, 4, 0, -1, -2, -3], &segments.probs) as u8;
+        }
+        mb.segment = self.map[index] & 3;
+        if let Some(p) = settings.skip {
+            mb.skip = r.bit(p);
+        }
+        if !settings.key && r.bit(self.context.choice[0]) {
+            self.context.modes(r, mb, before, size);
+        } else {
+            self.context.intra(r, mb, settings.key, (above, left));
+        }
 
+        mb.level = self.level(mb, settings.levels[mb.segment as usize], settings.adjust);
+    }
     fn decode_modes(
         &mut self,
         r: &mut Reader,
         [cols, rows]: [usize; 2],
-        settings: BlockSettings,
+        settings: &BlockSettings,
     ) -> (Box<Modes>, usize) {
-        let BlockSettings {
-            key,
-            segments,
-            levels,
-            adjust,
-            skip,
-        } = settings;
-        let Segments {
-            update,
-            probs: segprob,
-            ..
-        } = segments;
         let mut above = vec![0; cols * 4];
         let mut modes: Box<Modes> = self.shop.tools.take();
         let blocks = &mut modes.0;
@@ -189,20 +250,12 @@ impl Decoder {
                 let index = y * cols + x;
                 let (before, rest) = blocks.split_at_mut(index);
                 let mb = &mut rest[0];
-                if update {
-                    self.map[index] = r.tree(&[2, 4, 0, -1, -2, -3], &segprob) as u8;
-                }
-                mb.segment = self.map[index] & 3;
-                if let Some(p) = skip {
-                    mb.skip = r.bit(p);
-                }
-                if !key && r.bit(self.context.choice[0]) {
-                    self.context.modes(r, mb, before, cols, rows);
-                } else {
-                    self.context
-                        .intra(r, mb, key, &mut above[x * 4..][..4], &mut left);
-                }
-                mb.level = self.level(mb, levels[mb.segment as usize], adjust);
+                self.mode(
+                    r,
+                    (mb, before),
+                    (&mut above[x * 4..][..4], &mut left),
+                    ([cols, rows], settings),
+                );
             }
             complete += 1;
         }
@@ -222,8 +275,7 @@ impl Decoder {
         level.clamp(0, 63) as u8
     }
 
-    /// Read everything about a frame but its coefficients.
-    pub(super) fn prepare(&mut self, m: &mut Media, b: &[u8]) -> Option<(Task, Outcome)> {
+    fn tag(&mut self, m: &mut Media, b: &[u8]) -> Option<u32> {
         let first = b.first_chunk::<3>()?;
         let tag = u32::from_le_bytes([first[0], first[1], first[2], 0]);
         let key = tag & 1 == 0;
@@ -236,6 +288,34 @@ impl Decoder {
         } else if self.refs.iter().any(Option::is_none) {
             return None;
         }
+        Some(tag)
+    }
+    fn parameters(
+        &self,
+        r: &mut Reader,
+        level: i32,
+        segments: &Segments,
+    ) -> ([residual::Steps; 4], [i32; 4]) {
+        let quant = r.take(7) as i32;
+        let mut delta = [0; 5];
+        for v in &mut delta {
+            if r.flag() {
+                *v = r.signed(4);
+            }
+        }
+        // Quantizers and filter levels of each segment.
+        let param = |base: i32, j: usize, i: usize| match (segments.enabled, self.absolute) {
+            (false, _) => base,
+            (_, true) => self.seg[j][i],
+            _ => self.seg[j][i] + base,
+        };
+        let steps: [_; 4] =
+            std::array::from_fn(|i| residual::Steps::new(param(quant, 0, i).clamp(0, 127), delta));
+        let levels: [_; 4] = std::array::from_fn(|i| param(level, 1, i).clamp(0, 63));
+        (steps, levels)
+    }
+    fn parse<'a>(&mut self, b: &'a [u8], tag: u32) -> Option<(Header, Reader<'a>)> {
+        let key = tag & 1 == 0;
         let [cols, rows] = self.size.map(|v| v.div_ceil(16));
         let size = (tag >> 5) as usize;
         let start = if key { 10 } else { 3 };
@@ -247,41 +327,24 @@ impl Decoder {
         let segments = self.segments(&mut r, cols * rows);
         let (filter, level, adjust) = self.loop_filter(&mut r, key);
         let parts = partitions(data, start, size, &mut r)?;
-        let quant = r.take(7) as i32;
-        let mut delta = [0; 5];
-        for v in &mut delta {
-            if r.flag() {
-                *v = r.signed(4);
-            }
-        }
-        let References {
-            refresh,
-            copy,
-            saved,
-            skip,
-        } = self.references(&mut r, key)?;
-        // Quantizers and filter levels of each segment.
-        let param = |base: i32, j: usize, i: usize| match (segments.enabled, self.absolute) {
-            (false, _) => base,
-            (_, true) => self.seg[j][i],
-            _ => self.seg[j][i] + base,
+
+        let (steps, levels) = self.parameters(&mut r, level, &segments);
+        let references = self.references(&mut r, key)?;
+
+        let settings = references.settings(key, segments, levels, adjust);
+        let header = Header {
+            version: tag >> 1 & 7,
+            size: [cols, rows],
+            shown: tag & 16 != 0,
+            settings,
+            references,
+            parts,
+            steps,
+            filter,
         };
-        let steps: [_; 4] =
-            std::array::from_fn(|i| residual::Steps::new(param(quant, 0, i).clamp(0, 127), delta));
-        let levels: [_; 4] = std::array::from_fn(|i| param(level, 1, i).clamp(0, 63));
-        let map = if segments.update {
-            self.map.clone()
-        } else {
-            vec![]
-        };
-        let settings = BlockSettings {
-            key,
-            segments,
-            levels,
-            adjust,
-            skip,
-        };
-        let (modes, complete) = self.decode_modes(&mut r, [cols, rows], settings);
+        Some((header, r))
+    }
+    fn allocate(&self) -> ([Plane<Writer<u16>>; 3], Finish, Arc<Frame>) {
         let planes: [_; 3] = std::array::from_fn(|i| {
             let [w, h] = self.size.map(|v| if i == 0 { v } else { v.div_ceil(2) });
             Plane::new(w, h, &self.shop.samples[usize::from(i > 0)])
@@ -291,28 +354,36 @@ impl Decoder {
             planes: planes.each_ref().map(Plane::share),
             lines: lines.0.clone(),
         });
+
+        (planes, lines, frame)
+    }
+    /// Read everything about a frame but its coefficients.
+    pub(super) fn prepare(&mut self, m: &mut Media, b: &[u8]) -> Option<(Task, Outcome)> {
+        let tag = self.tag(m, b)?;
+        let (header, mut r) = self.parse(b, tag)?;
+        let map = if header.settings.segments.update {
+            self.map.clone()
+        } else {
+            vec![]
+        };
+
+        let (modes, complete) = self.decode_modes(&mut r, header.size, &header.settings);
+        let (planes, lines, frame) = self.allocate();
         let task = Task {
-            version,
-            size: [cols, rows],
+            version: header.version,
+            size: header.size,
             rows: complete,
             damaged: !r.intact(),
             blocks: modes,
             refs: self.refs.clone(),
             planes,
-            parts,
+            parts: header.parts,
             probs: self.probs,
-            steps,
-            filter,
+            steps: header.steps,
+            filter: header.filter,
             lines,
         };
-        let outcome = Outcome {
-            frame,
-            saved,
-            map,
-            refresh,
-            copy,
-            shown: tag & 16 != 0,
-        };
+        let outcome = header.references.outcome(frame, map, header.shown);
         Some((task, outcome))
     }
 }

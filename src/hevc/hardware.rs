@@ -79,7 +79,7 @@ impl Current {
         let offer = m.offer((w, h), signal, (x, y) == (0, 0));
         deliver(target, crew, (wanted, shot, offer), move |sheet| {
             let planar = sheet.planar([x, y, w, h]);
-            m.picture_sized(planar.into(), depth, Chroma::C420, signal, (w, h))?;
+            m.picture_sized(planar.into(), (depth, Chroma::C420), signal, (w, h))?;
             Some(m)
         })
     }

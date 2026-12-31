@@ -1,24 +1,18 @@
 //! Decode packed, planar and interleaved raw video samples.
 use crate::{Media, color::Chroma::*};
 
-/// Show uncompressed video of AVI, Matroska or QuickTime with a FourCC.
-/// Bitmaps without one go through `dib`.
-pub(crate) fn decode(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
+fn packed_order(tag: &[u8]) -> Option<[usize; 4]> {
     // Positions of both luma samples, blue and red difference in 4:2:2.
-    let packed = match &tag.to_ascii_uppercase()[..] {
+    match &tag.to_ascii_uppercase()[..] {
         b"YUY2" | b"YUYV" | b"YUNV" | b"V422" | b"YUVS" => Some([0, 2, 1, 3]),
         b"UYVY" | b"UYNV" | b"HDYC" | b"2VUY" | b"Y422" | b"AVUI" => Some([1, 3, 0, 2]),
         b"YVYU" => Some([0, 2, 3, 1]),
         _ => None,
-    };
-    if let Some(order) = packed {
-        return packed_422(m, data, order);
     }
-    if tag.eq_ignore_ascii_case(b"v210") {
-        return v210(m, data);
-    }
+}
+fn whole_order(tag: &[u8]) -> Option<(usize, [usize; 3])> {
     // Positions of red, green and blue in whole pixels.
-    let whole = match tag {
+    match tag {
         b"RGB3" => Some((3, [0, 1, 2])),
         b"BGR3" => Some((3, [2, 1, 0])),
         b"RGBA" => Some((4, [0, 1, 2])),
@@ -26,9 +20,18 @@ pub(crate) fn decode(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
         b"ARGB" => Some((4, [1, 2, 3])),
         b"ABGR" => Some((4, [3, 2, 1])),
         _ => None,
-    };
-
-    if let Some((n, order)) = whole {
+    }
+}
+/// Show uncompressed video of AVI, Matroska or QuickTime with a FourCC.
+/// Bitmaps without one go through `dib`.
+pub(crate) fn decode(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
+    if let Some(order) = packed_order(tag) {
+        return packed_422(m, data, order);
+    }
+    if tag.eq_ignore_ascii_case(b"v210") {
+        return v210(m, data);
+    }
+    if let Some((n, order)) = whole_order(tag) {
         return rgb(m, data, n, order);
     }
     planar(m, tag, data)
@@ -91,59 +94,98 @@ fn rgb(m: &mut Media, data: &[u8], n: usize, [r, g, b]: [usize; 3]) -> Option<()
     m.picture(&planes.concat(), 8, Rgb, signal)
 }
 
+struct Layout {
+    chroma: crate::color::Chroma,
+    swapped: bool,
+    paired: bool,
+    depth: usize,
+}
+impl Layout {
+    fn from_tag(tag: &[u8]) -> Option<Self> {
+        // The planes, whether red comes first and samples alternate.
+        let (chroma, swapped, paired, depth) = match &tag.to_ascii_uppercase()[..] {
+            b"I420" | b"IYUV" | b"YV12" => (C420, tag[1] == b'V', false, 8),
+            b"NV12" | b"NV21" => (C420, tag[3] == b'1', true, 8),
+            b"P010" => (C420, false, true, 16),
+            b"P210" => (C422, false, true, 16),
+            b"YV16" | b"422P" | b"I422" | b"Y42B" => (C422, tag[1] == b'V', false, 8),
+            b"YV24" | b"444P" | b"I444" => (C444, tag[1] == b'V', false, 8),
+            b"411P" | b"Y41B" | b"I411" => (C411, false, false, 8),
+            b"Y800" | b"Y8  " | b"GREY" | b"GRAY" => (Mono, false, false, 8),
+            _ => return None,
+        };
+        Some(Self {
+            chroma,
+            swapped,
+            paired,
+            depth,
+        })
+    }
+    fn strides(
+        &self,
+        (w, h): (usize, usize),
+        (cw, ch): (usize, usize),
+        len: usize,
+        total: usize,
+    ) -> (usize, usize) {
+        let bytes = self.depth / 8;
+        // Some writers align rows to four bytes.
+        let aligned = |n: usize| {
+            if len > total && !self.paired {
+                n.next_multiple_of(4)
+            } else {
+                n
+            }
+        };
+        let (full, small) = (aligned(w * bytes), aligned(cw));
+        let parts = if self.chroma == Mono { 0 } else { 2 };
+        let packed = len < full * h + parts * small * ch;
+        if packed {
+            (w * bytes, cw)
+        } else {
+            (full, small)
+        }
+    }
+}
+fn copy_rows(
+    data: &[u8],
+    out: &mut Vec<u8>,
+    from: usize,
+    (stride, n, rows): (usize, usize, usize),
+) -> Option<()> {
+    for row in data.get(from..from + stride * rows)?.chunks_exact(stride) {
+        out.extend_from_slice(&row[..n])
+    }
+    Some(())
+}
+fn split_pairs(pairs: &[u8], out: &mut Vec<u8>, swapped: bool, bytes: usize) {
+    for i in [usize::from(swapped), usize::from(!swapped)] {
+        for pair in pairs.chunks_exact(2 * bytes) {
+            out.extend_from_slice(&pair[i * bytes..][..bytes])
+        }
+    }
+}
 fn planar(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
     let (w, h) = (m.w, m.h);
-    // The planes, whether red comes first and samples alternate.
-    let (chroma, swapped, paired, depth) = match &tag.to_ascii_uppercase()[..] {
-        b"I420" | b"IYUV" | b"YV12" => (C420, tag[1] == b'V', false, 8),
-        b"NV12" | b"NV21" => (C420, tag[3] == b'1', true, 8),
-        b"P010" => (C420, false, true, 16),
-        b"P210" => (C422, false, true, 16),
-        b"YV16" | b"422P" | b"I422" | b"Y42B" => (C422, tag[1] == b'V', false, 8),
-        b"YV24" | b"444P" | b"I444" => (C444, tag[1] == b'V', false, 8),
-        b"411P" | b"Y41B" | b"I411" => (C411, false, false, 8),
-        b"Y800" | b"Y8  " | b"GREY" | b"GRAY" => (Mono, false, false, 8),
-        _ => return None,
-    };
+    let layout = Layout::from_tag(tag)?;
+
+    let (chroma, depth) = (layout.chroma, layout.depth);
     let bytes = depth / 8;
     let (dx, dy) = chroma.factors().unwrap_or((w, h));
     let (cw, ch) = (w.div_ceil(dx) * bytes, h.div_ceil(dy));
     let total = chroma.samples(w, h) * bytes;
-    // Some writers align rows to four bytes.
-    let aligned = |n: usize| {
-        if data.len() > total && !paired {
-            n.next_multiple_of(4)
-        } else {
-            n
-        }
-    };
-    let (full, small) = (aligned(w * bytes), aligned(cw));
-    let parts = if chroma == Mono { 0 } else { 2 };
-    let packed = data.len() < full * h + parts * small * ch;
-    let (full, small) = if packed {
-        (w * bytes, cw)
-    } else {
-        (full, small)
-    };
+    let (full, small) = layout.strides((w, h), (cw, ch), data.len(), total);
+    let parts = chroma != Mono;
     let mut out = Vec::with_capacity(total);
-    let mut copy = |from: usize, stride: usize, n: usize, rows: usize| {
-        for row in data.get(from..from + stride * rows)?.chunks_exact(stride) {
-            out.extend_from_slice(&row[..n])
+
+    copy_rows(data, &mut out, 0, (full, w * bytes, h))?;
+    if parts && !layout.paired {
+        for i in [usize::from(layout.swapped), usize::from(!layout.swapped)] {
+            copy_rows(data, &mut out, full * h + i * small * ch, (small, cw, ch))?
         }
-        Some(())
-    };
-    copy(0, full, w * bytes, h)?;
-    if parts > 0 && !paired {
-        for i in [usize::from(swapped), usize::from(!swapped)] {
-            copy(full * h + i * small * ch, small, cw, ch)?
-        }
-    } else if parts > 0 {
+    } else if parts {
         let pairs = data.get(full * h..full * h + 2 * cw * ch)?;
-        for i in [usize::from(swapped), usize::from(!swapped)] {
-            for pair in pairs.chunks_exact(2 * bytes) {
-                out.extend_from_slice(&pair[i * bytes..][..bytes])
-            }
-        }
+        split_pairs(pairs, &mut out, layout.swapped, bytes)
     }
     let mut signal = m.signal;
     // Cameras write luma alone with the full range.

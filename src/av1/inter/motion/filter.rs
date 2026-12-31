@@ -33,8 +33,8 @@ impl Kernel<'_> {
         match (depth == 8, first | last == 0) {
             (true, true) => weigh8(inner, steps, six, 128, (out, stride), size, to),
             (true, false) => weigh8(src, steps, f, 128, (out, stride), size, to),
-            (_, true) => weigh(signed(inner), steps, six, out, stride, size, to),
-            _ => weigh(signed(src), steps, f, out, stride, size, to),
+            (_, true) => weigh((signed(inner), steps, six), (out, stride), size, to),
+            _ => weigh((signed(src), steps, f), (out, stride), size, to),
         }
     }
     /// The second of two passes, from the lines of the first.
@@ -42,9 +42,9 @@ impl Kernel<'_> {
         let size = self.size;
         let [first, six @ .., last] = f;
         if first | last == 0 {
-            weigh(&middle[ROW..], (ROW, ROW), six, out, stride, size, to)
+            weigh((&middle[ROW..], (ROW, ROW), six), (out, stride), size, to)
         } else {
-            weigh(middle, (ROW, ROW), f, out, stride, size, to)
+            weigh((middle, (ROW, ROW), f), (out, stride), size, to)
         }
     }
 

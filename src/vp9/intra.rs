@@ -15,8 +15,8 @@ pub struct Place {
     /// Width and height of the coded picture.
     pub limits: [usize; 2],
 }
-/// Predict one transform block.
-pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
+
+fn edges(p: &Plane<Writer<u16>>, at: Place, depth: usize) -> [u16; 98] {
     let Place { x, y, n, .. } = at;
     let mid = 1u16 << (depth - 1);
     // The left column from the bottom up, the corner and the row above.
@@ -39,6 +39,15 @@ pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
     } else {
         edge[..32].fill(mid + 1);
     }
+
+    edge
+}
+/// Predict one transform block.
+pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
+    let Place { x, y, n, .. } = at;
+
+    let edge = edges(p, at, depth);
+    let stride = p.stride;
     let out = p.from(x, y);
     match n {
         4 => fill::<4>(out, stride, &edge, mode, [y > 0, at.left], depth),

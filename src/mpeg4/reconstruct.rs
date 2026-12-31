@@ -353,6 +353,6 @@ impl Decoder {
                 (signal.primaries, signal.transfer, signal.matrix) = (p, t, c)
             }
         }
-        m.picture_sized(out.into(), 8, color::Chroma::C420, signal, (w, h))
+        m.picture_sized(out.into(), (8, color::Chroma::C420), signal, (w, h))
     }
 }

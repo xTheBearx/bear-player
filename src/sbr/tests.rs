@@ -35,7 +35,15 @@ fn one_coupled_band_preserves_balance_and_noise_phase() {
         assert_eq!(d.energy[0][19..21], [64.; 2]);
         assert_eq!(d.noise[0][19..21], [64.; 2]);
     }
-    let (samples, stereo) = decoder.apply(Some(data), &[[0.; 2]; 1024], true, false, false);
+    let (samples, stereo) = decoder.apply(
+        Some(data),
+        &[[0.; 2]; 1024],
+        Output {
+            pair: true,
+            spread: false,
+            half: false,
+        },
+    );
     assert!(!stereo);
     assert_eq!(samples.len(), 2048);
     assert!(samples.iter().all(|p| p[0] == p[1] && p[0].is_finite()));
@@ -70,4 +78,19 @@ fn neutral_parametric_stereo_has_equal_channels_across_frames() {
         assert_eq!(l, r);
         assert_eq!(l[31][63], slots[31][63]);
     }
+}
+
+#[test]
+fn half_rate_passthrough_retains_core_frame_length() {
+    let mut decoder = Sbr::default();
+    let output = Output {
+        pair: false,
+        spread: true,
+        half: true,
+    };
+    let (samples, stereo) = decoder.apply(None, &[[0.25, 0.]; 1024], output);
+    assert!(!stereo);
+    assert_eq!(samples.len(), 1024);
+    assert!(samples.iter().all(|p| p[1] == 0. && p[0].is_finite()));
+    assert!(samples.iter().any(|p| p[0] != 0.));
 }

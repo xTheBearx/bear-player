@@ -61,6 +61,17 @@ impl Bank {
             self.mode[i] = mode
         }
     }
+    fn prepare(&self, slots: &[Slot], kx: usize, carry: usize) -> Vec<Slot> {
+        let mut y = slots[2..].to_vec();
+        for s in &mut y {
+            s[kx..].fill([0.; 2])
+        }
+        for (t, s) in self.carry.iter().take(carry).enumerate() {
+            y[t] = *s
+        }
+
+        y
+    }
     pub(super) fn render(
         &mut self,
         h: &Header,
@@ -68,26 +79,13 @@ impl Bank {
         ch: usize,
         core: &[[f32; 2]],
     ) -> Vec<Slot> {
-        self.tail.resize(8, [[0.; 2]; 64]);
-        let mut slots = std::mem::take(&mut self.tail);
-        for p in core.as_chunks::<32>().0 {
-            slots.push(self.analysis(p, ch))
-        }
-        self.tail = slots[32..].to_vec();
-        let mut y = slots[2..].to_vec();
-        let kx = h.high[0];
-        for s in &mut y {
-            s[kx..].fill([0.; 2])
-        }
-        for (t, s) in self.carry.iter().take(d.grid.edges[0]).enumerate() {
-            y[t] = *s
-        }
-
+        let slots = self.analyze(ch, core);
+        let mut y = self.prepare(&slots, h.high[0], d.grid.edges[0]);
         self.bandwidth(d);
         let frame = Frame {
             h,
             d,
-            predictors: (0..kx).map(|k| predict(&slots, k)).collect(),
+            predictors: (0..h.high[0]).map(|k| predict(&slots, k)).collect(),
             slots,
             limits: h.limits(),
         };
@@ -126,12 +124,7 @@ impl Bank {
         coeff
     }
     fn synthesize(&mut self, y: &mut [Slot], range: &[usize], h: &Header, bands: &Envelope) {
-        let Envelope {
-            params,
-            tones,
-            sine,
-            ..
-        } = bands;
+        let params = &bands.params;
         let attack = bands.attack;
         let kx = h.high[0];
         let k2 = *h.high.last().unwrap();
@@ -147,43 +140,46 @@ impl Bank {
                     params[k]
                 };
                 slot[k] = scale(slot[k], coeff[0]);
-                if tones[k] {
-                    let j = phase % 2;
-                    let positive = (phase / 2 + j * k).is_multiple_of(2);
-                    slot[k][j] += sine[k] * if positive { 1. } else { -1. };
-                } else if !attack {
-                    for (sample, n) in slot[k].iter_mut().zip(crate::qmf::NOISE[self.seed]) {
-                        *sample += coeff[1] * n;
-                    }
-                }
+                bands.enhance(
+                    &mut slot[k],
+                    k,
+                    phase,
+                    scale(crate::qmf::NOISE[self.seed], coeff[1]),
+                );
             }
         }
     }
 }
 
 impl Frame<'_> {
+    fn predict_band(&self, bank: &Bank, k: usize, y: &mut [Slot], range: &[usize]) -> f64 {
+        let h = self.h;
+        let slots = &self.slots;
+        let predictors = &self.predictors;
+        let mut power = 0.;
+        let src = h.source[k];
+        let bw = bank.bw[h.noise.partition_point(|&v| v <= k) - 1];
+        let [p, q] = predictors[src];
+        for t in range[0]..range[1] {
+            y[t][k] = sub(
+                sub(slots[t + 2][src], scale(mul(p, slots[t + 1][src]), bw)),
+                scale(mul(q, slots[t][src]), bw * bw),
+            );
+            power += norm(y[t][k]);
+        }
+        power
+    }
+
     fn predict(&self, bank: &Bank, env: usize, y: &mut [Slot]) -> Envelope {
         let (h, d) = (self.h, self.d);
         let range = &d.grid.edges[env..env + 2];
-        let slots = &self.slots;
-        let predictors = &self.predictors;
         let kx = h.high[0];
         let k2 = *h.high.last().unwrap();
-        let attack = d.grid.attack == Some(env) || env == 0 && bank.attack;
         let mut power = [0.; 64];
         let mut tones = [false; 64];
         for k in kx..k2 {
             tones[k] = d.tone[k] && (bank.previous_tones[k] || env >= d.grid.attack.unwrap_or(0));
-            let src = h.source[k];
-            let bw = bank.bw[h.noise.partition_point(|&v| v <= k) - 1];
-            let [p, q] = predictors[src];
-            for t in range[0]..range[1] {
-                y[t][k] = sub(
-                    sub(slots[t + 2][src], scale(mul(p, slots[t + 1][src]), bw)),
-                    scale(mul(q, slots[t][src]), bw * bw),
-                );
-                power[k] += norm(y[t][k]);
-            }
+            power[k] = self.predict_band(bank, k, y, range);
             power[k] /= (range[1] - range[0]) as f64;
         }
 
@@ -192,12 +188,24 @@ impl Frame<'_> {
             tones,
             params: [[0.; 2]; 64],
             sine: [0.; 64],
-            attack,
+            attack: d.grid.attack == Some(env) || env == 0 && bank.attack,
             env,
         }
     }
 }
 impl Envelope {
+    fn enhance(&self, sample: &mut Complex, k: usize, phase: usize, noise: Complex) {
+        if self.tones[k] {
+            let j = phase % 2;
+            let positive = (phase / 2 + j * k).is_multiple_of(2);
+            sample[j] += self.sine[k] * if positive { 1. } else { -1. };
+        } else if !self.attack {
+            for (x, n) in sample.iter_mut().zip(noise) {
+                *x += n;
+            }
+        }
+    }
+
     fn gains(&mut self, frame: &Frame) {
         let (h, d, env) = (frame.h, frame.d, self.env);
         let power = &mut self.power;
@@ -210,7 +218,6 @@ impl Envelope {
                 power[bins.clone()].fill(avg)
             }
             let harmonic = self.tones[bins.clone()].contains(&true);
-
             for k in bins {
                 let e = d.energy[env][k].min(1e13);
                 let tonal = e / (1. + noise[k]);

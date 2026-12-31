@@ -7,6 +7,8 @@ use super::{intra, transform};
 use crate::planar::Plane;
 use crate::pool::Writer;
 use std::sync::LazyLock;
+mod tokens;
+use tokens::tokens;
 
 /// Positions in coding order, each with the two neighbours giving its context.
 type Scan = Vec<[u16; 3]>;
@@ -141,12 +143,137 @@ fn mode(m: &Mi, plane: usize, x: usize, y: usize) -> u8 {
         m.mode
     }
 }
-/// Transform of a block.
-fn kind(h: &Header, m: &Mi, plane: usize, tx: usize, x: usize, y: usize) -> usize {
-    if !m.inter() && plane == 0 && tx < 3 && !h.modes.lossless {
-        KINDS[mode(m, plane, x, y) as usize] as usize
-    } else {
-        0
+
+struct Grid {
+    plane: usize,
+    tx: usize,
+    sy: usize,
+    origin: [usize; 2],
+    size: [usize; 2],
+    limits: [usize; 2],
+}
+impl Grid {
+    fn new(h: &Header, m: &Mi, plane: usize, [row, col]: [usize; 2]) -> Self {
+        let (sx, sy) = h.format.sub(plane);
+        let (bw, bh, tx) = shape(h, m, plane);
+        // In units of 4 samples.
+        let (x0, y0) = ((col * 2) >> sx, (row * 2) >> sy);
+        let (cols, rows) = ((h.cols * 2) >> sx, (h.rows * 2) >> sy);
+
+        Self {
+            plane,
+            tx,
+            sy,
+            origin: [x0, y0],
+            size: [bw, bh],
+            limits: [cols, rows],
+        }
+    }
+    fn each(&self, mut apply: impl FnMut([usize; 2], [usize; 2])) {
+        let [bw, bh] = self.size;
+        let [x0, y0] = self.origin;
+        let n = 1 << self.tx;
+        for y in (0..bh).step_by(n) {
+            for x in (0..bw).step_by(n) {
+                apply([x, y], [x0 + x, y0 + y]);
+            }
+        }
+    }
+    /// Transform of a block.
+    fn kind(&self, h: &Header, m: &Mi, [x, y]: [usize; 2]) -> usize {
+        let (plane, tx) = (self.plane, self.tx);
+        if !m.inter() && plane == 0 && tx < 3 && !h.modes.lossless {
+            KINDS[mode(m, plane, x, y) as usize] as usize
+        } else {
+            0
+        }
+    }
+
+    fn decode(&self, t: &mut Tile, m: &Mi, xy: [usize; 2], [px, py]: [usize; 2]) -> bool {
+        let [cols, rows] = self.limits;
+        let (plane, tx, sy) = (self.plane, self.tx, self.sy);
+        let n = 1 << tx;
+        let mut eob = 0;
+        if px < cols && py < rows {
+            let kind = self.kind(t.h, m, xy);
+            let block = Transform {
+                plane,
+                tx,
+                kind,
+                at: [px, py & (15 >> sy)],
+            };
+            eob = tokens(t, m, block);
+            t.w.log.eobs.push(eob as u16);
+            if eob > 0 {
+                t.w.log.used += 16 * n * n;
+            }
+        }
+
+        self.context(t, [px, py], eob);
+        eob > 0
+    }
+    fn context(&self, t: &mut Tile, [px, py]: [usize; 2], eob: usize) {
+        let [cols, rows] = self.limits;
+        let (plane, n, sy) = (self.plane, 1usize << self.tx, self.sy);
+        // Blocks outside the picture count as empty.
+        let v = (eob > 0) as u8;
+        let above = &mut t.w.above.nonzero[plane][px..];
+        let n = n.min(above.len());
+        for (i, a) in above[..n].iter_mut().enumerate() {
+            *a = v & (px + i < cols) as u8;
+        }
+        let from = py & (15 >> sy);
+        for i in 0..n {
+            t.left.nonzero[plane][from + i] = v & (py + i < rows) as u8;
+        }
+    }
+
+    fn predict(
+        &self,
+        p: &mut Plane<Writer<u16>>,
+        (h, m): (&Header, &Mi),
+        ([x, y], [px, py]): ([usize; 2], [usize; 2]),
+        left: bool,
+    ) {
+        let [cols, rows] = self.limits;
+        let [bw, _] = self.size;
+        let (n, plane) = (1 << self.tx, self.plane);
+        let place = intra::Place {
+            x: px * 4,
+            y: py * 4,
+            n: 4 * n,
+            left: x > 0 || left,
+            right: x + n < bw,
+            limits: [cols * 4, rows * 4],
+        };
+        intra::predict(p, place, mode(m, plane, x, y), h.format.depth);
+    }
+
+    fn add(
+        &self,
+        p: &mut Plane<Writer<u16>>,
+        (h, m): (&Header, &Mi),
+        (log, mark): (&mut Log, &mut Mark),
+        (xy, [px, py]): ([usize; 2], [usize; 2]),
+    ) {
+        let tx = self.tx;
+        let n = 1 << tx;
+        let eob = log.eobs[mark.eob] as usize;
+        mark.eob += 1;
+        if eob == 0 {
+            return;
+        }
+        let values = &mut log.values[mark.value..][..1024];
+        let values = values.try_into().unwrap();
+        mark.value += 16 * n * n;
+        let stride = p.stride;
+        let out = p.from(px * 4, py * 4);
+        if h.modes.lossless {
+            transform::walsh(values, out, stride, h.format.depth);
+        } else {
+            let kind = self.kind(h, m, xy);
+            transform::inverse(values, (tx, kind, eob), (out, stride), h.format.depth);
+        }
     }
 }
 /// Decode the residual of a block. Returns whether it has any.
@@ -154,52 +281,15 @@ pub fn parse(t: &mut Tile, m: &Mi, row: usize, col: usize) -> bool {
     let h = t.h;
     if m.skip {
         for p in 0..3 {
-            clear(t, m, p, row, col);
+            clear(t, m, p, [row, col]);
         }
         return false;
     }
     let first = t.w.log.eobs.len();
     let mut any = false;
     for plane in 0..3 {
-        let (sx, sy) = h.format.sub(plane);
-        let (bw, bh, tx) = shape(h, m, plane);
-        let n = 1 << tx;
-        // In units of 4 samples.
-        let (x0, y0) = ((col * 2) >> sx, (row * 2) >> sy);
-        let (cols, rows) = ((h.cols * 2) >> sx, (h.rows * 2) >> sy);
-        for y in (0..bh).step_by(n) {
-            for x in (0..bw).step_by(n) {
-                let (px, py) = (x0 + x, y0 + y);
-                let mut eob = 0;
-                if px < cols && py < rows {
-                    let kind = kind(h, m, plane, tx, x, y);
-
-                    let block = Transform {
-                        plane,
-                        tx,
-                        kind,
-                        at: [px, py & (15 >> sy)],
-                    };
-                    eob = tokens(t, m, block);
-                    t.w.log.eobs.push(eob as u16);
-                    if eob > 0 {
-                        any = true;
-                        t.w.log.used += 16 * n * n;
-                    }
-                }
-                // Blocks outside the picture count as empty.
-                let v = (eob > 0) as u8;
-                let above = &mut t.w.above.nonzero[plane][px..];
-                let n = n.min(above.len());
-                for (i, a) in above[..n].iter_mut().enumerate() {
-                    *a = v & (px + i < cols) as u8;
-                }
-                let from = py & (15 >> sy);
-                for i in 0..n {
-                    t.left.nonzero[plane][from + i] = v & (py + i < rows) as u8;
-                }
-            }
-        }
+        let grid = Grid::new(h, m, plane, [row, col]);
+        grid.each(|xy, at| any |= grid.decode(t, m, xy, at));
     }
     if !any && m.inter() && m.size >= BLOCK_8X8 {
         // The block will be marked as skipped.
@@ -210,65 +300,33 @@ pub fn parse(t: &mut Tile, m: &Mi, row: usize, col: usize) -> bool {
 /// Add the residual of a block, after predicting it when intra coded.
 /// `start` is the first column of the tile.
 pub fn paint(
-    h: &Header,
+    (h, m): (&Header, &Mi),
     planes: &mut [Plane<Writer<u16>>; 3],
-    log: &mut Log,
-    mark: &mut Mark,
-    m: &Mi,
-    [row, col]: [usize; 2],
-    start: usize,
+
+    (log, mark): (&mut Log, &mut Mark),
+    ([row, col], start): ([usize; 2], usize),
 ) {
     let inter = m.inter();
     if inter && m.skip {
         return;
     }
     for (plane, p) in planes.iter_mut().enumerate() {
-        let (sx, sy) = h.format.sub(plane);
-        let (bw, bh, tx) = shape(h, m, plane);
-        let n = 1 << tx;
-        let (x0, y0) = ((col * 2) >> sx, (row * 2) >> sy);
-        let (cols, rows) = ((h.cols * 2) >> sx, (h.rows * 2) >> sy);
-        for y in (0..bh).step_by(n) {
-            for x in (0..bw).step_by(n) {
-                let (px, py) = (x0 + x, y0 + y);
-                if px >= cols || py >= rows {
-                    continue;
-                }
-                if !inter {
-                    let place = intra::Place {
-                        x: px * 4,
-                        y: py * 4,
-                        n: 4 * n,
-                        left: x > 0 || col > start,
-                        right: x + n < bw,
-                        limits: [cols * 4, rows * 4],
-                    };
-                    intra::predict(p, place, mode(m, plane, x, y), h.format.depth);
-                }
-                if m.skip {
-                    continue;
-                }
-                let eob = log.eobs[mark.eob] as usize;
-                mark.eob += 1;
-                if eob == 0 {
-                    continue;
-                }
-                let values = &mut log.values[mark.value..][..1024];
-                let values = values.try_into().unwrap();
-                mark.value += 16 * n * n;
-                let stride = p.stride;
-                let out = p.from(px * 4, py * 4);
-                if h.modes.lossless {
-                    transform::walsh(values, out, stride, h.format.depth);
-                } else {
-                    let kind = kind(h, m, plane, tx, x, y);
-                    transform::inverse(values, tx, kind, eob, out, stride, h.format.depth);
-                }
+        let grid = Grid::new(h, m, plane, [row, col]);
+        let [cols, rows] = grid.limits;
+        grid.each(|xy, at @ [px, py]| {
+            if px >= cols || py >= rows {
+                return;
             }
-        }
+            if !inter {
+                grid.predict(p, (h, m), (xy, at), col > start);
+            }
+            if !m.skip {
+                grid.add(p, (h, m), (log, mark), (xy, at));
+            }
+        });
     }
 }
-fn clear(t: &mut Tile, m: &Mi, plane: usize, row: usize, col: usize) {
+fn clear(t: &mut Tile, m: &Mi, plane: usize, [row, col]: [usize; 2]) {
     let (sx, sy) = t.h.format.sub(plane);
     let w = (WIDE[m.size as usize] as usize * 2) >> sx;
     let h = (HIGH[m.size as usize] as usize * 2) >> sy;
@@ -282,89 +340,26 @@ struct Transform {
     kind: usize,
     at: [usize; 2],
 }
-/// Read and scale the coefficients of a transform block. Returns the position
-/// after the last one.
-fn tokens(t: &mut Tile, m: &Mi, block: Transform) -> usize {
-    let Transform {
-        plane,
-        tx,
-        kind,
-        at: [x, y],
-    } = block;
-    let n = 1 << tx;
-    let above = t.w.above.nonzero[plane][x..].iter().take(n);
-    let above = above.fold(0, |a, b| a | b);
-    let left = t.left.nonzero[plane][y..][..n].iter().fold(0, |a, b| a | b);
-    let mut ctx = (above + left) as usize;
-    let steps = t.h.steps[m.segment as usize & 7][(plane > 0) as usize];
-    let base = ((tx * 2 + (plane > 0) as usize) * 2 + m.inter() as usize) * 108;
-    let probs: &[u8; 108] = t.probs.coeff[base..][..108].try_into().unwrap();
-    let counts: &mut [[u32; 2]; 108] = (&mut t.w.counts.coeff[base..][..108]).try_into().unwrap();
-    let scan = &SCANS[tx][if kind == 3 { 0 } else { kind }][..];
-    let bands = &BANDS[(tx > 0) as usize];
-    let depth = t.h.format.depth;
-    let energy = &mut t.w.energy;
-    let values = &mut t.w.log.values[t.w.log.used..][..1024];
-    let values: &mut [i32; 1024] = values.try_into().unwrap();
-    // A copy can stay in registers.
-    let mut reader = t.r.clone();
-    let r = &mut reader;
-    let mut end = scan.len();
-    let mut check = true;
-    let mut step = steps[0];
-    for (i, &[pos, a, b]) in scan.iter().enumerate() {
-        let pos = pos as usize & 1023;
-        if i > 0 {
-            ctx =
-                (1 + energy[a as usize & 1023] as usize + energy[b as usize & 1023] as usize) >> 1;
-        }
-        let at = ((bands[i.min(21)] as usize * 6 + ctx) * 3).min(105);
-        if check && !bit(r, probs[at], &mut counts[at]) {
-            end = i;
-            break;
-        }
-        check = bit(r, probs[at + 1], &mut counts[at + 1]);
-        if !check {
-            energy[pos] = 0;
-            step = steps[1];
-            continue;
-        }
-        let mut v = 1;
-        energy[pos] = 1;
-        if bit(r, probs[at + 2], &mut counts[at + 2]) {
-            let p = &TAILS[probs[at + 2] as usize];
-            (v, energy[pos]) = large(r, p, depth);
-        }
-        let v = ((v as i64 * step as i64) >> (tx == 3) as u32) as i32;
-        values[pos] = if r.flag() { v.wrapping_neg() } else { v };
-        step = steps[1];
-    }
-    t.r = reader;
-    end
-}
-/// Read a value above one, returning it and its class.
-fn large(r: &mut crate::range::Reader, p: &[u8; 8], depth: usize) -> (i32, u8) {
-    if !r.bit(p[0]) {
-        if !r.bit(p[1]) {
-            return (2, 2);
-        }
-        return (3 + r.bit(p[2]) as i32, 3);
-    }
-    let (class, first) = if !r.bit(p[3]) {
-        if r.bit(p[4]) { (1, 7) } else { (0, 5) }
-    } else if !r.bit(p[5]) {
-        if r.bit(p[6]) { (3, 19) } else { (2, 11) }
-    } else {
-        if r.bit(p[7]) { (5, 67) } else { (4, 35) }
+
+#[test]
+fn transform_order_traverses_edges_even_when_samples_are_offscreen() {
+    let grid = Grid {
+        plane: 1,
+        tx: 1,
+        sy: 1,
+        origin: [6, 3],
+        size: [4, 4],
+        limits: [8, 4],
     };
-    let mut v = 0;
-    if class == 5 {
-        for _ in 8..depth {
-            v = v * 2 + r.bit(255) as i32;
-        }
-    }
-    for &p in EXTRA[class] {
-        v = v * 2 + r.bit(p) as i32;
-    }
-    (first + v, if class < 2 { 4 } else { 5 })
+    let mut cells = vec![];
+    grid.each(|xy, at| cells.push((xy, at)));
+    assert_eq!(
+        cells,
+        [
+            ([0, 0], [6, 3]),
+            ([2, 0], [8, 3]),
+            ([0, 2], [6, 5]),
+            ([2, 2], [8, 5])
+        ]
+    );
 }

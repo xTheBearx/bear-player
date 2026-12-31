@@ -324,7 +324,7 @@ impl Decoder {
         if signal.primaries == 0 && signal.matrix == 0 {
             signal = s.signal
         }
-        m.picture_sized(out.into(), 8, s.chroma, signal, (w, h))
+        m.picture_sized(out.into(), (8, s.chroma), signal, (w, h))
     }
 
     fn frame_type(&self, r: &mut Reader) -> Option<(bool, Vec<usize>)> {

@@ -1,35 +1,38 @@
 //! PGS palette updates, object fragments and timed display sets.
 use super::*;
 
+fn run(b: &mut &[u8], flags: u8) -> Option<(usize, u8)> {
+    let mut n = (flags & 63) as usize;
+    if flags & 64 != 0 {
+        n = n * 256 + byte(b)? as usize
+    }
+    Some((n, if flags & 128 != 0 { byte(b)? } else { 0 }))
+}
+fn read_row(b: &mut &[u8], out: &mut Vec<u8>, end: usize) -> Option<()> {
+    loop {
+        let v = byte(b)?;
+        let (n, color) = if v != 0 {
+            (1, v)
+        } else {
+            let flags = byte(b)?;
+            if flags == 0 {
+                return (out.len() == end).then_some(());
+            }
+            run(b, flags)?
+        };
+        if n == 0 || out.len() + n > end {
+            return None;
+        }
+        out.resize(out.len() + n, color)
+    }
+}
 fn pgs_pixels(mut b: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     if w == 0 || h == 0 || w * h > 16 << 20 {
         return None;
     }
     let mut out = vec![];
     for row in 1..=h {
-        loop {
-            let v = byte(&mut b)?;
-            let (n, color) = if v != 0 {
-                (1, v)
-            } else {
-                let flags = byte(&mut b)?;
-                if flags == 0 {
-                    if out.len() != row * w {
-                        return None;
-                    }
-                    break;
-                }
-                let mut n = (flags & 63) as usize;
-                if flags & 64 != 0 {
-                    n = n * 256 + byte(&mut b)? as usize
-                }
-                (n, if flags & 128 != 0 { byte(&mut b)? } else { 0 })
-            };
-            if n == 0 || out.len() + n > row * w {
-                return None;
-            }
-            out.resize(out.len() + n, color)
-        }
+        read_row(&mut b, &mut out, row * w)?;
     }
     Some(out)
 }
@@ -148,21 +151,25 @@ impl DisplaySet {
                 .extend_from_slice(data.get(4..)?);
         }
         if flags & 64 != 0 {
-            let Image { w, h, pixels } = self.pending.remove(&key)?;
-            self.total = self.total.checked_add(w.checked_mul(h)?)?;
-            if self.total > MAX {
-                return None;
-            }
-
-            self.objects.insert(
-                key,
-                Image {
-                    w,
-                    h,
-                    pixels: Arc::new(pgs_pixels(&pixels, w, h)?),
-                },
-            );
+            self.finish_object(key)?;
         }
+        Some(())
+    }
+    fn finish_object(&mut self, key: usize) -> Option<()> {
+        let Image { w, h, pixels } = self.pending.remove(&key)?;
+        self.total = self.total.checked_add(w.checked_mul(h)?)?;
+        if self.total > MAX {
+            return None;
+        }
+
+        self.objects.insert(
+            key,
+            Image {
+                w,
+                h,
+                pixels: Arc::new(pgs_pixels(&pixels, w, h)?),
+            },
+        );
         Some(())
     }
     fn finish(&mut self) -> Option<()> {
@@ -244,4 +251,14 @@ fn palette_changes_apply_only_to_later_display_sets() {
     assert_eq!(frames[0].rgba(), [255, 255, 255, 255]);
     assert_eq!(frames[1].rgba(), [0, 0, 0, 64]);
     assert!(Arc::ptr_eq(&frames[0].pixels, &frames[1].pixels));
+}
+
+#[test]
+fn long_coloured_run_requires_both_count_and_colour() {
+    let data = [0, 0xc1, 1, 7, 0, 0];
+    assert_eq!(pgs_pixels(&data, 257, 1).unwrap(), vec![7; 257]);
+    for end in 0..data.len() {
+        assert!(pgs_pixels(&data[..end], 257, 1).is_none());
+    }
+    assert!(pgs_pixels(&data, 256, 1).is_none());
 }

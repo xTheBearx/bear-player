@@ -80,7 +80,7 @@ impl Source<'_> {
             [None, Some(b)] => self.first((src, stride, stride), b, out, (w, h)),
             [Some(a), Some(b)] => {
                 self.first((src, stride, 1), a, temp, (w, h + T - 1));
-                weigh(temp, (ROW, ROW), b, out, ROW, (w, h), Round::by(0, 6))
+                weigh((temp, (ROW, ROW), b), (out, ROW), (w, h), Round::by(0, 6))
             }
         }
     }
@@ -125,7 +125,7 @@ impl Source<'_> {
             return weigh8(src, steps, taps, 64, (out, ROW), size, Round::by(0, 0));
         }
         let to = Round::by(0, (self.depth as u32 - 8).min(4));
-        weigh(signed(src), steps, taps, out, ROW, size, to)
+        weigh((signed(src), steps, taps), (out, ROW), size, to)
     }
     /// Quarter sample position.
     pub fn luma(&self, x: i32, y: i32, size: (usize, usize), target: (&mut Room, usize)) {

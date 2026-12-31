@@ -57,18 +57,19 @@ pub(crate) fn pixel(t: &Track, heads: &[Vec<u8>], size: [usize; 2]) -> f64 {
     if w == 0 || h == 0 {
         return 1.;
     }
-    let own = || match &t.codec {
-        Codec::Avc | Codec::Hevc | Codec::Vvc => {
-            let mut sets = raw::sets(&t.codec, &t.private);
-            for b in heads {
-                sets.extend(raw::sets(&t.codec, b))
-            }
-            sets.iter().find_map(|s| match t.codec {
-                Codec::Avc => avc::shape(s),
-                Codec::Hevc => hevc::shape(s),
-                _ => vvc::shape(s),
-            })
-        }
+    let v = t.shape.or_else(|| from_codec(t, heads, size)).unwrap_or(1.);
+    // Rounding of sizes in the container is no shape.
+    let near = (v - 1.).abs() * (w.max(h) as f64) < 1.5;
+    if near || !(0.1..=10.).contains(&v) {
+        1.
+    } else {
+        v
+    }
+}
+
+fn from_codec(t: &Track, heads: &[Vec<u8>], size: [usize; 2]) -> Option<f64> {
+    match &t.codec {
+        Codec::Avc | Codec::Hevc | Codec::Vvc => parameter_sets(t, heads),
         Codec::Mpeg => std::iter::once(&t.private)
             .chain(heads)
             .find_map(|b| sequence(b, size)),
@@ -81,28 +82,35 @@ pub(crate) fn pixel(t: &Track, heads: &[Vec<u8>], size: [usize; 2]) -> f64 {
             (a > 0 && b > 0).then_some(a as f64 / b as f64)
         }
         // High definition is always wide.
-        Codec::Dv => heads
-            .first()
-            .filter(|b| dv::system(b, None).is_some())
-            .map(|b| {
-                let whole = if h >= 720 || dv::wide(b) {
-                    16. / 9.
-                } else {
-                    4. / 3.
-                };
-                whole * h as f64 / w as f64
-            }),
+        Codec::Dv => dv_pixel(heads, size),
         Codec::Theora => theora::shape(&t.private),
         _ => None,
-    };
-    let v = t.shape.or_else(own).unwrap_or(1.);
-    // Rounding of sizes in the container is no shape.
-    let near = (v - 1.).abs() * (w.max(h) as f64) < 1.5;
-    if near || !(0.1..=10.).contains(&v) {
-        1.
-    } else {
-        v
     }
+}
+fn parameter_sets(t: &Track, heads: &[Vec<u8>]) -> Option<f64> {
+    let mut sets = raw::sets(&t.codec, &t.private);
+    for b in heads {
+        sets.extend(raw::sets(&t.codec, b))
+    }
+    sets.iter().find_map(|s| match t.codec {
+        Codec::Avc => avc::shape(s),
+        Codec::Hevc => hevc::shape(s),
+        _ => vvc::shape(s),
+    })
+}
+
+fn dv_pixel(heads: &[Vec<u8>], [w, h]: [usize; 2]) -> Option<f64> {
+    heads
+        .first()
+        .filter(|b| dv::system(b, None).is_some())
+        .map(|b| {
+            let whole = if h >= 720 || dv::wide(b) {
+                16. / 9.
+            } else {
+                4. / 3.
+            };
+            whole * h as f64 / w as f64
+        })
 }
 #[test]
 fn shapes() {
@@ -126,4 +134,13 @@ fn shapes() {
     assert_eq!(listed(255, (3, 2)), Some(1.5));
     assert_eq!(listed(14, (0, 0)), Some(4. / 3.));
     assert_eq!(listed(99, (1, 2)), None);
+}
+
+#[test]
+fn missing_dimensions_always_fall_back_to_square_pixels() {
+    let mut t = Track::new(Codec::Dv, "");
+    t.shape = Some(2.);
+    assert_eq!(pixel(&t, &[], [0, 720]), 1.);
+    assert_eq!(pixel(&t, &[], [720, 0]), 1.);
+    assert_eq!(pixel(&t, &[], [720, 480]), 2.);
 }

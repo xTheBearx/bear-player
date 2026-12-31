@@ -285,7 +285,7 @@ pub(super) fn output<D>(
     if signal.matrix == usize::MAX {
         signal.matrix = 0
     }
-    m.picture_sized(bytes.into(), depth, chroma, signal, (w, h))
+    m.picture_sized(bytes.into(), (depth, chroma), signal, (w, h))
 }
 
 fn output_bytes<D>(

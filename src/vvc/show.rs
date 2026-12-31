@@ -96,7 +96,7 @@ impl Current {
         let mut bytes = crate::planar::packed(chroma, depth, (w, h));
 
         self.write_crop(area, &mut bytes)?;
-        m.picture_sized(bytes.into(), depth, chroma, signal, (w, h))
+        m.picture_sized(bytes.into(), (depth, chroma), signal, (w, h))
     }
     fn write_crop(&self, [x, y, w, h]: [usize; 4], bytes: &mut [u8]) -> Option<()> {
         let (dx, dy) = self.s.sub();

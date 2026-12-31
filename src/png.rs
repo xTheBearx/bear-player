@@ -74,6 +74,12 @@ pub fn encode(mut out: impl Write, w: usize, h: usize, rgb: &[u8]) -> io::Result
         data.push(0);
         data.extend_from_slice(row);
     }
+    write_blocks(&mut out, &data)?;
+    chunk(&mut out, b"IEND", &[])?;
+    out.flush()
+}
+
+fn write_blocks(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
     let mut blocks = data.chunks(65535).peekable();
     let mut block = Vec::with_capacity(65548);
     block.extend([120, 1]);
@@ -85,13 +91,12 @@ pub fn encode(mut out: impl Write, w: usize, h: usize, rgb: &[u8]) -> io::Result
         block.extend((!n).to_le_bytes());
         block.extend(bytes);
         if last {
-            block.extend(adler(&data).to_be_bytes())
+            block.extend(adler(data).to_be_bytes())
         }
-        chunk(&mut out, b"IDAT", &block)?;
+        chunk(out, b"IDAT", &block)?;
         block.clear();
     }
-    chunk(&mut out, b"IEND", &[])?;
-    out.flush()
+    Ok(())
 }
 #[test]
 fn checksums() {
@@ -206,4 +211,13 @@ fn exported_photos_keep_transparency_and_word_precision() {
             assert_eq!(decoded.frames[0], rgb);
         }
     }
+}
+
+#[test]
+fn stored_blocks_split_after_65535_bytes() {
+    let mut out = vec![];
+    write_blocks(&mut out, &vec![0; 65536]).unwrap();
+    assert_eq!(&out[8..15], &[120, 1, 0, 255, 255, 0, 0]);
+    let second = 8 + 7 + 65535 + 4;
+    assert_eq!(&out[second + 8..second + 13], &[1, 1, 0, 254, 255]);
 }

@@ -162,7 +162,7 @@ pub(super) fn draw(
         // Pictures without colour have neutral planes.
         _ => Chroma::C420,
     };
-    m.sized_picture(planar, (w, h), depth, chroma, signal)
+    m.sized_picture(planar, (w, h), (depth, chroma), signal)
 }
 /// The visible part of a frame.
 struct Output<'a> {

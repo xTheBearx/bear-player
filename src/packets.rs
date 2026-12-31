@@ -284,13 +284,7 @@ impl Compressed {
         *self.dolby = Default::default();
         self.ad.restart();
     }
-    pub(super) fn load<R: Read + Seek>(
-        &mut self,
-        f: &mut BufReader<R>,
-        m: &mut Media,
-        n: usize,
-    ) -> Option<()> {
-        let target = (n + self.skip) / self.unit;
+    fn seek_to<R: Read + Seek>(&mut self, f: &mut BufReader<R>, target: usize) -> Option<()> {
         if target != self.next {
             self.reset();
             let warm = target.saturating_sub(match self.format.kind {
@@ -301,41 +295,55 @@ impl Compressed {
                 Kind::Mp3 => 48,
             });
             self.next = warm / 256 * 256;
-            self.pos = self.anchors[self.next / 256];
+            self.pos = *self.anchors.get(self.next / 256)?;
             while self.next < warm {
                 let (at, len) = self.locate(f, self.pos)?;
                 self.pos = at + len as u64;
                 self.next += 1
             }
         }
+        Some(())
+    }
+    fn decode_frame(&mut self, m: &mut Media, b: &[u8], target: usize) -> Option<()> {
+        let before = m.samples.len();
+        let result = match self.format.kind {
+            Kind::Dolby => self.dolby.frame(b, &mut m.samples),
+            Kind::Low => self.layer2.frame(b, &mut m.samples),
+            Kind::Mp3 => self.mp.frame(b, &mut m.samples),
+            Kind::Adts => self.ad.adts(b, &mut m.samples),
+        };
+        if self.next < target {
+            m.samples.clear()
+        } else if result.is_none() || m.samples.len() != before + self.unit {
+            if !m.recovery {
+                return None;
+            }
+            m.samples.truncate(before);
+            m.samples.resize(before + self.unit);
+            m.recovered += 1;
+            // Keep the MP3 bit reservoir for subsequent dependent frames.
+            let mut mp = std::mem::take(&mut self.mp);
+            mp.reset_signal();
+            self.reset();
+            self.mp = mp;
+        }
+        Some(())
+    }
+    pub(super) fn load<R: Read + Seek>(
+        &mut self,
+        f: &mut BufReader<R>,
+        m: &mut Media,
+        n: usize,
+    ) -> Option<()> {
+        let target = (n + self.skip) / self.unit;
+        self.seek_to(f, target)?;
         m.rate = self.rate as u32;
         m.samples.clear();
         while self.next < self.frames.min(target + 12) {
             index::active()?;
             let (at, len) = self.locate(f, self.pos)?;
             let b = read(f, at, len)?;
-            let before = m.samples.len();
-            let result = match self.format.kind {
-                Kind::Dolby => self.dolby.frame(&b, &mut m.samples),
-                Kind::Low => self.layer2.frame(&b, &mut m.samples),
-                Kind::Mp3 => self.mp.frame(&b, &mut m.samples),
-                Kind::Adts => self.ad.adts(&b, &mut m.samples),
-            };
-            if self.next < target {
-                m.samples.clear()
-            } else if result.is_none() || m.samples.len() != before + self.unit {
-                if !m.recovery {
-                    return None;
-                }
-                m.samples.truncate(before);
-                m.samples.resize(before + self.unit);
-                m.recovered += 1;
-                // Keep the MP3 bit reservoir for subsequent dependent frames.
-                let mut mp = std::mem::take(&mut self.mp);
-                mp.reset_signal();
-                self.reset();
-                self.mp = mp;
-            }
+            self.decode_frame(m, &b, target)?;
             self.pos = at + len as u64;
             self.next += 1
         }
@@ -347,6 +355,8 @@ impl Compressed {
         (!m.samples.is_empty()).then_some(())
     }
 }
+mod window;
+use window::Window;
 // Look for two matching packets in a row, or one which ends the file.
 fn resync<R: Read + Seek>(
     f: &mut BufReader<R>,
@@ -368,40 +378,12 @@ fn resync<R: Read + Seek>(
             if !matches!(b[i], 0xff | 11) {
                 continue;
             }
-            let mut fmt = format;
-            let mut at = pos + i as u64;
-            let mut good = 0;
-            let wanted = if format.is_some() { 2 } else { 4 };
-            while good < wanted {
-                let h = match at.checked_sub(pos).map(|p| p as usize) {
-                    Some(p) if p + HEAD <= size => b[p..p + HEAD].to_vec(),
-                    _ if at + HEAD as u64 > end => {
-                        // Accept a match which runs up to the end.
-                        if at == end && good > 0 {
-                            good = wanted
-                        }
-                        break;
-                    }
-                    _ => read(f, at, HEAD)?,
-                };
-                let len = match fmt {
-                    Some(v) => v.len(&h),
-                    None => Format::of(&h).map(|(v, n)| {
-                        fmt = Some(v);
-                        n
-                    }),
-                }
-                .or_else(|| {
-                    let v = fmt?;
-                    ac3::extension_size(&h, (h[2] as usize >> 3) & 7, v.rate, v.unit)
-                });
-                let Some(len) = len else {
-                    break;
-                };
-                at += len as u64;
-                good += 1;
-            }
-            if good >= wanted {
+            let window = Window {
+                pos,
+                end,
+                bytes: &b,
+            };
+            if window.matches(f, i, format)? {
                 return Some(pos + i as u64);
             }
         }

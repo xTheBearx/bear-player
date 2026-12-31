@@ -2,14 +2,88 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    data: &'a [u8],
+    size: (usize, usize),
+    depth: usize,
+    chroma: Chroma,
+}
+impl Source<'_> {
+    #[inline(always)]
+    fn load(self, at: usize, step: usize, line: &mut [f32], bias: f32) {
+        let bytes = if self.depth == 8 { 1 } else { 2 };
+        let data = self.data;
+        let words = data[bytes * at..].as_chunks::<2>().0;
+        let words = words.iter().map(|&b| u16::from_le_bytes(b) as f32 - bias);
+        if bytes == 2 {
+            spread(line, step, words)
+        } else {
+            spread(line, step, data[at..].iter().map(|&b| b as f32 - bias))
+        }
+    }
+    #[inline(always)]
+    fn rgb(self, y: usize, lines: &mut [Vec<f32>; 3], levels: f32, gain: f32) {
+        let (w, h) = self.size;
+        let [a, b, c] = lines;
+        self.load(w * (2 * h + y), 1, a, levels);
+        self.load(w * y, 1, b, levels);
+        self.load(w * (h + y), 1, c, levels);
+        for v in [&mut *a, &mut *b, &mut *c] {
+            for v in v {
+                *v *= gain
+            }
+        }
+    }
+    #[inline(always)]
+    fn yuv(self, y: usize, lines: &mut [Vec<f32>; 3], m: &Mixing) {
+        let (w, h) = self.size;
+        let [a, b, c] = lines;
+        let weights = m.weights;
+        self.load(w * y, 1, a, m.black);
+        if let Some((dx, dy)) = self.chroma.factors() {
+            let step = w.div_ceil(dx);
+            let at = w * h + y / dy * step;
+            self.load(at, dx, b, m.half);
+            self.load(at + step * h.div_ceil(dy), dx, c, m.half);
+        } else {
+            b.fill(0.);
+            c.fill(0.);
+        }
+        for ((a, b), c) in a.iter_mut().zip(b.iter_mut()).zip(c.iter_mut()) {
+            let y = *a * m.gain;
+            let (u, v) = (*b, *c);
+            *a = y + weights[0][0] * u + weights[0][1] * v;
+            *b = y + weights[1][0] * u + weights[1][1] * v;
+            *c = y + weights[2][0] * u + weights[2][1] * v;
+        }
+    }
+}
+#[inline(always)]
+fn interleave(pixels: &mut [u8], levels: &mut [Vec<u8>; 3], lines: &[Vec<f32>; 3]) {
+    for (o, v) in levels.iter_mut().zip(lines) {
+        for (o, v) in o.iter_mut().zip(v) {
+            *o = display_byte(*v);
+        }
+    }
+    let [a, b, c] = levels;
+    for (((p, a), b), c) in pixels
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(a)
+        .zip(b)
+        .zip(c)
+    {
+        *p = [*a, *b, *c]
+    }
+}
 impl Signal {
     pub(super) fn wide(self) -> bool {
         self.primaries == 9 || self.matrix == 9
     }
-    #[inline(always)]
-    pub(super) fn mixing(self, depth: usize) -> Mixing {
-        let scale = (1u32 << (depth - 8)) as f32;
-        let top = ((1u32 << depth) - 1) as f32;
+
+    fn coefficients(self) -> [f32; 3] {
         let (kr, kb) = match self.matrix {
             1 => (0.2126, 0.0722),
             4 => (0.30, 0.11),
@@ -18,6 +92,13 @@ impl Signal {
             _ => (0.299, 0.114),
         };
         let kg = 1. - kr - kb;
+        [kr, kg, kb]
+    }
+    #[inline(always)]
+    pub(super) fn mixing(self, depth: usize) -> Mixing {
+        let scale = (1u32 << (depth - 8)) as f32;
+        let top = ((1u32 << depth) - 1) as f32;
+        let [kr, kg, kb] = self.coefficients();
         let (black, yr, cr) = if self.full {
             (0., top, top)
         } else {
@@ -49,26 +130,40 @@ impl Signal {
     }
     #[cfg(test)]
     pub(crate) fn rgb(self, data: &[u8], w: usize, h: usize, shift: usize) -> Option<Vec<u8>> {
-        self.convert(data, w, h, 8 + shift, Chroma::C420)
+        self.convert(data, (w, h), 8 + shift, Chroma::C420)
     }
     /// Convert a planar picture to interleaved 8-bit RGB. Samples deeper than
     /// eight bits are little-endian 16-bit words.
     pub(crate) fn convert(
         self,
         data: &[u8],
-        w: usize,
-        h: usize,
+        (w, h): (usize, usize),
         depth: usize,
         chroma: Chroma,
     ) -> Option<Vec<u8>> {
         let bytes = if depth == 8 { 1 } else { 2 };
-        if !(8..=16).contains(&depth) || w == 0 || data.len() != chroma.samples(w, h) * bytes {
+        if !(8..=16).contains(&depth)
+            || w == 0
+            || h == 0
+            || data.len() != chroma.samples(w, h) * bytes
+        {
             return None;
         }
         if depth == 8 && !self.custom() && chroma == Chroma::C420 {
             return Some(rgb420(data, w, h));
         }
         let mut out = vec![0; w * h * 3];
+        let source = Source {
+            data,
+            size: (w, h),
+            depth,
+            chroma,
+        };
+        self.convert_rows(source, &mut out);
+        Some(out)
+    }
+    fn convert_rows(self, source: Source, out: &mut [u8]) {
+        let (w, h) = source.size;
         let threads = if w * h < 1 << 19 {
             1
         } else {
@@ -77,7 +172,7 @@ impl Signal {
         let part = h.div_ceil(threads);
         std::thread::scope(|scope| {
             for (i, rows) in out.chunks_mut(part * w * 3).enumerate() {
-                let mut work = move || self.rows(data, (w, h), depth, chroma, i * part, rows);
+                let mut work = move || self.rows(source, i * part, rows);
                 if threads == 1 {
                     work()
                 } else {
@@ -85,120 +180,41 @@ impl Signal {
                 }
             }
         });
-        Some(out)
     }
-    fn rows(
-        self,
-        data: &[u8],
-        size: (usize, usize),
-        depth: usize,
-        chroma: Chroma,
-        first: usize,
-        out: &mut [u8],
-    ) {
+    fn rows(self, source: Source, first: usize, out: &mut [u8]) {
         #[cfg(target_arch = "x86_64")]
         {
             #[target_feature(enable = "avx2")]
-            pub(super) fn wide(
-                s: Signal,
-                data: &[u8],
-                size: (usize, usize),
-                depth: usize,
-                chroma: Chroma,
-                first: usize,
-                out: &mut [u8],
-            ) {
-                s.lines(data, size, depth, chroma, first, out)
+            fn wide(s: Signal, source: Source, first: usize, out: &mut [u8]) {
+                s.lines(source, first, out)
             }
             if is_x86_feature_detected!("avx2") {
                 // SAFETY: the processor supports AVX2.
-                return unsafe { wide(self, data, size, depth, chroma, first, out) };
+                return unsafe { wide(self, source, first, out) };
             }
         }
-        self.lines(data, size, depth, chroma, first, out)
+        self.lines(source, first, out)
     }
     #[inline(always)]
-    fn lines(
-        self,
-        data: &[u8],
-        (w, h): (usize, usize),
-        depth: usize,
-        chroma: Chroma,
-        first: usize,
-        out: &mut [u8],
-    ) {
-        let bytes = if depth == 8 { 1 } else { 2 };
-        let factors = chroma.factors();
-        let Mixing {
-            black,
-            half,
-            gain,
-            weights,
-            luma,
-        } = self.mixing(depth);
-        let load = |at: usize, step: usize, line: &mut [f32], bias: f32| {
-            let words = data[bytes * at..].as_chunks::<2>().0;
-            let words = words.iter().map(|&b| u16::from_le_bytes(b) as f32 - bias);
-            if bytes == 2 {
-                spread(line, step, words)
-            } else {
-                spread(line, step, data[at..].iter().map(|&b| b as f32 - bias))
-            }
-        };
+    fn lines(self, source: Source, first: usize, out: &mut [u8]) {
+        let w = source.size.0;
+        let mixing = self.mixing(source.depth);
         let hdr = matches!(self.transfer, 16 | 18);
         let mut lines = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
         let mut levels = [vec![0u8; w], vec![0; w], vec![0; w]];
         for (i, pixels) in out.chunks_exact_mut(w * 3).enumerate() {
             let y = first + i;
-            let [a, b, c] = &mut lines;
-            if chroma == Chroma::Rgb {
-                let levels = if self.full { 0. } else { black };
-                load(w * (2 * h + y), 1, a, levels);
-                load(w * y, 1, b, levels);
-                load(w * (h + y), 1, c, levels);
-                for v in [&mut *a, &mut *b, &mut *c] {
-                    for v in v {
-                        *v *= gain
-                    }
-                }
+
+            if source.chroma == Chroma::Rgb {
+                let levels = if self.full { 0. } else { mixing.black };
+                source.rgb(y, &mut lines, levels, mixing.gain);
             } else {
-                load(w * y, 1, a, black);
-                if let Some((dx, dy)) = factors {
-                    let step = w.div_ceil(dx);
-                    let at = w * h + y / dy * step;
-                    load(at, dx, b, half);
-                    load(at + step * h.div_ceil(dy), dx, c, half);
-                } else {
-                    b.fill(0.);
-                    c.fill(0.);
-                }
-                for ((a, b), c) in a.iter_mut().zip(b.iter_mut()).zip(c.iter_mut()) {
-                    let y = *a * gain;
-                    let (u, v) = (*b, *c);
-                    *a = y + weights[0][0] * u + weights[0][1] * v;
-                    *b = y + weights[1][0] * u + weights[1][1] * v;
-                    *c = y + weights[2][0] * u + weights[2][1] * v;
-                }
+                source.yuv(y, &mut lines, &mixing);
             }
             if hdr {
-                self.tone(&mut lines, luma);
+                self.tone(&mut lines, mixing.luma);
             }
-            for (o, v) in levels.iter_mut().zip(&lines) {
-                for (o, v) in o.iter_mut().zip(v) {
-                    *o = display_byte(*v);
-                }
-            }
-            let [a, b, c] = &levels;
-            for (((p, a), b), c) in pixels
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(a)
-                .zip(b)
-                .zip(c)
-            {
-                *p = [*a, *b, *c]
-            }
+            interleave(pixels, &mut levels, &lines)
         }
     }
     fn tone(self, lines: &mut [Vec<f32>; 3], weights: [f32; 3]) {
@@ -319,4 +335,31 @@ fn transfer_vectors() {
     assert!((210..=214).contains(&rgb[3]));
     assert!(rgb[3] < rgb[6] && rgb[6] < rgb[9]);
     assert!(rgb.chunks(3).all(|v| v[0] == v[1] && v[1] == v[2]));
+}
+
+#[test]
+fn empty_dimensions_stop_before_partitioning_output() {
+    for size in [(1, 0), (0, 1), (0, 0)] {
+        assert!(
+            Signal::default()
+                .convert(&[], size, 8, Chroma::Mono)
+                .is_none()
+        );
+    }
+}
+#[test]
+fn full_rgb_planes_reorder_green_blue_red_at_odd_width() {
+    let signal = Signal {
+        full: true,
+        ..Signal::default()
+    };
+    let out = signal
+        .convert(
+            &[10, 11, 12, 20, 21, 22, 30, 31, 32],
+            (3, 1),
+            8,
+            Chroma::Rgb,
+        )
+        .unwrap();
+    assert_eq!(out, [30, 10, 20, 31, 11, 21, 32, 12, 22]);
 }

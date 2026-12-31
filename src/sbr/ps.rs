@@ -61,6 +61,12 @@ mod hybrid;
 type Parameters = [Vec<Vec<i32>>; 2];
 const UNITY: [Complex; 2] = [[1., 0.]; 2];
 
+struct Position {
+    t: usize,
+    env: usize,
+    fade: f64,
+}
+
 fn boundaries(r: &mut Bits) -> Option<Vec<usize>> {
     let variable = r.flag()?;
     let count = [[0, 1, 2, 4], [1, 2, 3, 4]][variable as usize][r.get(2)?];
@@ -78,7 +84,15 @@ fn boundaries(r: &mut Bits) -> Option<Vec<usize>> {
     }
     Some(ends)
 }
-fn deltas(r: &mut Bits, history: &mut [i32], ch: usize, book: usize, offset: i32) -> Option<()> {
+fn deltas(r: &mut Bits, history: &mut [i32], ch: usize, fine: bool) -> Option<()> {
+    let (book, offset) = if ch == 1 {
+        (73, 7)
+    } else if fine {
+        (69, 30)
+    } else {
+        (71, 14)
+    };
+
     let dt = !history.is_empty() && r.flag()?;
     let mut val = 0;
     for x in history {
@@ -98,15 +112,8 @@ impl Stereo {
             let bands = mode.map_or(0, |m| [10, 20, 34][m % 3]);
             wide |= bands == 34;
             self.last[ch].resize(bands, 0);
-            let (book, offset) = if ch == 1 {
-                (73, 7)
-            } else if fine {
-                (69, 30)
-            } else {
-                (71, 14)
-            };
             for _ in 0..count {
-                deltas(r, &mut self.last[ch], ch, book, offset)?;
+                deltas(r, &mut self.last[ch], ch, fine)?;
                 values[ch].push(self.last[ch].clone())
             }
             if count == 0 {
@@ -191,7 +198,7 @@ impl Stereo {
             let end = self.env[env].0;
             for (t, slot) in slots.iter().enumerate().take(end).skip(begin) {
                 let fade = (t + 1 - begin) as f64 / (end - begin) as f64;
-                self.process_slot(slot, env, t, fade, &mut out);
+                self.process_slot(slot, Position { t, env, fade }, &mut out);
             }
             self.last_rotation.fill(UNITY);
             if let Some(v) = self.rotations.get(env) {
@@ -204,15 +211,9 @@ impl Stereo {
         out
     }
 
-    fn process_slot(
-        &mut self,
-        slot: &Slot,
-        env: usize,
-        t: usize,
-        fade: f64,
-        out: &mut [Vec<Slot>; 2],
-    ) {
+    fn process_slot(&mut self, slot: &Slot, position: Position, out: &mut [Vec<Slot>; 2]) {
         let map = if self.wide { MAP34 } else { MAP20 };
+        let Position { t, env, .. } = position;
         let (hybrid, power) = self.hybrid(t, slot, map);
         let transient = self.suppress(power);
         for (index, (k, direct)) in hybrid.into_iter().enumerate() {
@@ -221,24 +222,33 @@ impl Stereo {
             let rotation = self.rotations.get(env);
             let current = rotation.and_then(|v| v.get(band)).copied().unwrap_or(UNITY);
             for (ch, channel) in out.iter_mut().enumerate() {
-                let blend = Blend {
-                    from: self.last_rotation[band][ch],
-                    to: current[ch],
-                    fade,
-                    previous: self.matrices[band],
-                    target: self.env[env].1[band],
-                    invert: if self.wide {
-                        (9..12).contains(&index)
-                    } else {
-                        index < 2
-                    },
-                };
+                let blend = self.blend(&position, index, ch, current);
                 let signal = mul(direct, blend.gain(ch));
                 let side = scale(mul(diffuse, blend.gain(2 + ch)), transient[band]);
                 for j in 0..2 {
                     channel[t][k][j] += signal[j] + side[j];
                 }
             }
+        }
+    }
+    fn blend(&self, pos: &Position, index: usize, ch: usize, current: [Complex; 2]) -> Blend {
+        let Position { env, fade, .. } = *pos;
+        let band = if self.wide {
+            MAP34[index]
+        } else {
+            MAP20[index]
+        };
+        Blend {
+            from: self.last_rotation[band][ch],
+            to: current[ch],
+            fade,
+            previous: self.matrices[band],
+            target: self.env[env].1[band],
+            invert: if self.wide {
+                (9..12).contains(&index)
+            } else {
+                index < 2
+            },
         }
     }
     // Suppress the decorrelated path immediately following a transient.

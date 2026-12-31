@@ -550,6 +550,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/generated/wmavoice_residual.rs`](../src/generated/wmavoice_residual.rs) | Calibrated WMA Voice residuals. |
 | [`src/generated/wmavoice_tables.rs`](../src/generated/wmavoice_tables.rs) | WMA Voice spectral codebooks. |
 | [`src/hardware/d3d11/readback.rs`](../src/hardware/d3d11/readback.rs) | Stage a hardware frame in CPU memory when sharing is unavailable. |
+| [`src/hardware/d3d11/setup.rs`](../src/hardware/d3d11/setup.rs) | Choose the Direct3D video profile, configure a decoder and bind output views. |
 | [`src/hardware/d3d11/shared.rs`](../src/hardware/d3d11/shared.rs) | Hand off an NV12 or P010 texture between the decoder and SDL devices. |
 | [`src/hardware/d3d11.rs`](../src/hardware/d3d11.rs) | Decoding with Direct3D 11 on Windows. |
 | [`src/hardware/direct.rs`](../src/hardware/direct.rs) | Keep decoder surfaces leased across presentation, redraws and captures. |
@@ -557,7 +558,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/hardware/offers.rs`](../src/hardware/offers.rs) | Select direct or software presentation for a hardware video frame. |
 | [`src/hardware/sharing/tests.rs`](../src/hardware/sharing/tests.rs) | Exercise the D3D11 transfer contract with no GPU or operating system calls. |
 | [`src/hardware/sharing.rs`](../src/hardware/sharing.rs) | Direct3D texture layout, lifetime and key transitions. |
+| [`src/hardware/sheet.rs`](../src/hardware/sheet.rs) | Unpack cropped hardware surfaces for native and converted picture delivery. |
 | [`src/hardware/vaapi/export.rs`](../src/hardware/vaapi/export.rs) | Export synchronized, read-only VA-API NV12 surfaces as DRM PRIME 2. |
+| [`src/hardware/vaapi/readback.rs`](../src/hardware/vaapi/readback.rs) | Wait for a decoded surface and copy its mapped image before releasing it. |
 | [`src/hardware/vaapi.rs`](../src/hardware/vaapi.rs) | The Video Acceleration API of Linux. |
 | [`src/hevc/cabac.rs`](../src/hevc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.265 9.3.4.3. |
 | [`src/hevc/canvas.rs`](../src/hevc/canvas.rs) | Allocate HEVC planes and share read handles with dependent pictures. |
@@ -707,6 +710,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/opus/tables.rs`](../src/opus/tables.rs) | RFC 6716, section 4.2.7, numeric SILK codebooks and probability masses. |
 | [`src/output.rs`](../src/output.rs) | Where the sound goes: a device, or nowhere at the same pace. |
 | [`src/packets/tests.rs`](../src/packets/tests.rs) | Packet resynchronization, metadata and tag boundaries. |
+| [`src/packets/window.rs`](../src/packets/window.rs) | Check a run of compatible audio frames across read boundaries. |
 | [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
 | [`src/pcm/container.rs`](../src/pcm/container.rs) | Parse RIFF, Wave64, AIFF and Sun audio containers. |
 | [`src/pcm.rs`](../src/pcm.rs) | Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun audio. |
@@ -796,13 +800,16 @@ changing an opening description. Edit the source for changes below.
 | [`src/rtp.rs`](../src/rtp.rs) | RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams. |
 | [`src/rtp_avc.rs`](../src/rtp_avc.rs) | RFC 6184 non-interleaved packetization. |
 | [`src/sbr/header.rs`](../src/sbr/header.rs) | SBR frequency tables, low-band patches and envelope time grids. |
+| [`src/sbr/levels.rs`](../src/sbr/levels.rs) | Read SBR energy and noise envelopes with independent delta histories. |
 | [`src/sbr/ps/hybrid.rs`](../src/sbr/ps/hybrid.rs) | Hybrid filter bank for the low QMF bands. |
 | [`src/sbr/ps.rs`](../src/sbr/ps.rs) | MPEG-4 parametric stereo. |
 | [`src/sbr/render.rs`](../src/sbr/render.rs) | Predict, limit and synthesize the upper SBR frequency bands. |
 | [`src/sbr/tests.rs`](../src/sbr/tests.rs) | Small, deterministic SBR payloads for coupled gains and frame state. |
 | [`src/sbr.rs`](../src/sbr.rs) | Decode spectral band replication and parametric stereo for AAC. |
 | [`src/shape.rs`](../src/shape.rs) | The shape of the pixels. |
+| [`src/simd/x86.rs`](../src/simd/x86.rs) | AVX2 two-tap sums and scalar tail handling for arbitrary line widths. |
 | [`src/simd.rs`](../src/simd.rs) | Runtime selection of wider vector instructions. |
+| [`src/stream/tests.rs`](../src/stream/tests.rs) | Check frame counts and absolute offsets for fixed-stride streams. |
 | [`src/stream.rs`](../src/stream.rs) | Access fixed-stride streams by absolute sample or frame number. |
 | [`src/surround.rs`](../src/surround.rs) | Decoded sound: a stereo mix, and next to it the channels of the file where it has more than two. |
 | [`src/system.rs`](../src/system.rs) | What a file from a stranger must not reach: programs and libraries that lie beside it, other computers, devices, and all of the memory. |
@@ -870,11 +877,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/vp9/header.rs`](../src/vp9/header.rs) | Uncompressed frame header (section 6.2). |
 | [`src/vp9/inter.rs`](../src/vp9/inter.rs) | Motion compensation (section 8.5.2). |
 | [`src/vp9/intra.rs`](../src/vp9/intra.rs) | Intra prediction (section 8.5.1). |
+| [`src/vp9/jobs.rs`](../src/vp9/jobs.rs) | Schedule software VP9 jobs without waiting for dependency rows. |
 | [`src/vp9/mod.rs`](../src/vp9/mod.rs) | VP9 decoder written from the VP9 bitstream specification. |
 | [`src/vp9/probs.rs`](../src/vp9/probs.rs) | Probabilities and their adaptation (sections 6.3 and 8.4). |
+| [`src/vp9/residual/tokens.rs`](../src/vp9/residual/tokens.rs) | Decode VP9 coefficient tokens and their context probabilities. |
 | [`src/vp9/residual.rs`](../src/vp9/residual.rs) | Coefficients and reconstruction (sections 6.4.21 to 6.4.26 and 8.6). |
 | [`src/vp9/tables.rs`](../src/vp9/tables.rs) | Normative constants from VP9 bitstream specification v0.7, sections 6, 8 and 10. |
 | [`src/vp9/tests.rs`](../src/vp9/tests.rs) | VP9 frame boundary and uncompressed header regressions. |
+| [`src/vp9/transform/sine.rs`](../src/vp9/transform/sine.rs) | Asymmetric sine transforms of four, eight and sixteen lanes. |
 | [`src/vp9/transform.rs`](../src/vp9/transform.rs) | Inverse transforms (section 8.7). |
 | [`src/vvc/affine.rs`](../src/vvc/affine.rs) | Units with motion that varies inside them, H.266 8.5.5. |
 | [`src/vvc/alf/luma.rs`](../src/vvc/alf/luma.rs) | Choose and rotate a luma filter for each 4x4 block. |
@@ -952,6 +962,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/wmapro/playback.rs`](../src/wmapro/playback.rs) | Collect split WMA Professional frames and decode a seek range. |
 | [`src/wmapro/tests.rs`](../src/wmapro/tests.rs) | WMA Professional and Lossless packet, transform and boundary regressions. |
 | [`src/wmapro.rs`](../src/wmapro.rs) | WMA Professional, multichannel transforms with vector and run/level coding. |
+| [`src/wmavoice/excitation.rs`](../src/wmavoice/excitation.rs) | Reconstruct one WMA Voice excitation frame before filtering either half. |
 | [`src/wmavoice/packet.rs`](../src/wmavoice/packet.rs) | WMA Voice superframe parsing and bounded continuation assembly. |
 | [`src/wmavoice/playback.rs`](../src/wmavoice/playback.rs) | Load speech packets, retain checkpoints and seek between groups. |
 | [`src/wmavoice/pulse.rs`](../src/wmavoice/pulse.rs) | Decode adaptive pulse positions in two consecutive 80-sample windows. |

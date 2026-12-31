@@ -96,6 +96,20 @@ mod x86 {
 }
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
+fn store_neon(q: std::arch::aarch64::int32x4_t, out: &mut [u8], i: usize, j: usize) {
+    use std::arch::aarch64::*;
+    let clamped = vminq_s32(
+        vmaxq_s32(vshrq_n_s32::<8>(q), vdupq_n_s32(0)),
+        vdupq_n_s32(255),
+    );
+    // SAFETY: one 128-bit vector is exactly four initialized i32 lanes.
+    let lanes: [i32; 4] = unsafe { std::mem::transmute(clamped) };
+    for k in 0..4 {
+        out[(i + k) * 3 + j] = lanes[k] as u8;
+    }
+}
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
 unsafe fn neon(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
     use std::arch::aarch64::*;
     let mut i = 0;
@@ -116,14 +130,7 @@ unsafe fn neon(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
         .into_iter()
         .enumerate()
         {
-            let clamped = vminq_s32(
-                vmaxq_s32(vshrq_n_s32::<8>(q), vdupq_n_s32(0)),
-                vdupq_n_s32(255),
-            );
-            let lanes: [i32; 4] = unsafe { std::mem::transmute(clamped) };
-            for k in 0..4 {
-                out[(i + k) * 3 + j] = lanes[k] as u8;
-            }
+            store_neon(q, out, i, j)
         }
         i += 4;
     }
@@ -149,8 +156,8 @@ pub(crate) mod parallel;
 pub fn rgb420(data: &[u8], w: usize, h: usize) -> Vec<u8> {
     parallel::rgb(data, w, h, parallel::workers(w * h))
 }
-#[test]
-fn compare_rows() {
+#[cfg(test)]
+fn implementations() -> Vec<Row> {
     let mut implementations = vec![best()];
     #[cfg(target_arch = "aarch64")]
     {
@@ -161,6 +168,11 @@ fn compare_rows() {
     if is_x86_feature_detected!("sse4.1") {
         implementations.push(x86::sse);
     }
+    implementations
+}
+#[test]
+fn compare_rows() {
+    let implementations = implementations();
     let mut seed = 3u32;
     for n in 1..258 {
         let mut plane = || {
@@ -357,7 +369,7 @@ impl Planes {
     /// Convert a picture as if it had been decoded to RGB.
     pub fn rgb(self, picture: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         let data = picture.get(..self.bytes(w, h))?;
-        self.signal.convert(data, w, h, self.depth, self.chroma)
+        self.signal.convert(data, (w, h), self.depth, self.chroma)
     }
     /// The colours, if every card can convert them. SDL has no odd sizes.
     pub fn basic(self) -> Option<Basic> {
@@ -373,15 +385,12 @@ impl Planes {
             (_, true) => Some(Basic::Full),
         }
     }
-    /// Build colour conversion parameters for a shader reading the stored
-    /// planes as normalised samples.
-    pub fn recipe(self) -> Recipe {
-        let s = self.signal;
-        let m = s.mixing(self.depth);
+
+    fn recipe_rows(self, m: &Mixing) -> [[f32; 4]; 3] {
         // Samples as the card sees them, and colours up to 1 in place of 255.
         let unit = if self.depth == 8 { 255. } else { 65535. } / 255.;
         let gain = m.gain * unit;
-        let rows = if self.chroma == Chroma::Rgb {
+        if self.chroma == Chroma::Rgb {
             // The planes are green, blue and red.
             let low = -m.black * m.gain / 255.;
             [
@@ -396,7 +405,14 @@ impl Planes {
                 let low = -(m.black * m.gain + m.half * (u + v)) / 255.;
                 [gain, u * unit, v * unit, low]
             })
-        };
+        }
+    }
+    /// Build colour conversion parameters for a shader reading the stored
+    /// planes as normalised samples.
+    pub fn recipe(self) -> Recipe {
+        let s = self.signal;
+        let m = s.mixing(self.depth);
+        let rows = self.recipe_rows(&m);
         Recipe {
             rows,
             transfer: match s.transfer {

@@ -59,78 +59,7 @@ pub(super) struct Data {
     noise: Vec<[f64; 64]>,
     tone: [bool; 64],
 }
-fn values(
-    r: &mut Bits,
-    edges: &[usize],
-    delta: bool,
-    coarse: bool,
-    bal: bool,
-    noise: bool,
-    prev: &mut [i32; 64],
-) -> Option<[f64; 64]> {
-    let book = if noise && delta {
-        67 + bal as usize
-    } else {
-        59 + 4 * coarse as usize + 2 * bal as usize + usize::from(!delta)
-    };
-    let bias = if coarse {
-        if bal { 12 } else { 31 }
-    } else if bal {
-        24
-    } else {
-        60
-    };
-    let mut v = 0;
-    let step = if bal { 2 } else { 1 };
-    for (j, pair) in edges.windows(2).enumerate() {
-        if !delta && j == 0 {
-            v = r.get(if noise {
-                5
-            } else {
-                7 - coarse as usize - bal as usize
-            })? as i32
-                * step
-        } else {
-            v = if delta { prev[pair[0]] } else { v };
-            v += step * (r.code(book)? as i32 - bias)
-        }
-        if !(-128..=256).contains(&v) {
-            return None;
-        }
-        prev[pair[0]..pair[1]].fill(v);
-    }
-    Some(prev.map(|v| v as f64 / if coarse { 1. } else { 2. }))
-}
-impl Data {
-    fn energy(r: &mut Bits, h: &Header, g: Grid, bal: bool, hist: &mut History) -> Option<Self> {
-        let mut energy = vec![];
-        let coarse = h.amp && !(g.fine.len() == 1 && g.edges == [0, 32]);
-        for (i, &fine) in g.fine.iter().enumerate() {
-            energy.push(values(
-                r,
-                if fine { &h.high } else { &h.low },
-                g.dt[i],
-                coarse,
-                bal,
-                false,
-                &mut hist.energy,
-            )?)
-        }
-        Some(Self {
-            grid: g,
-            energy,
-            noise: vec![],
-            tone: [false; 64],
-        })
-    }
-    fn noise(&mut self, r: &mut Bits, h: &Header, bal: bool, hist: &mut History) -> Option<()> {
-        for &dt in &self.grid.dn {
-            self.noise
-                .push(values(r, &h.noise, dt, true, bal, true, &mut hist.noise)?)
-        }
-        Some(())
-    }
-}
+mod levels;
 #[derive(Default)]
 pub struct Sbr {
     stereo: Option<ps::Stereo>,
@@ -223,7 +152,7 @@ impl Header {
     ) -> Option<Vec<Data>> {
         let mut data = vec![];
         for (i, g) in grids.into_iter().enumerate() {
-            let mut d = Data::energy(r, self, g, coupled && i == 1, &mut history[i])?;
+            let mut d = self.energy(r, g, coupled && i == 1, &mut history[i])?;
             if coupled {
                 d.noise(r, self, i == 1, &mut history[i])?
             }
@@ -244,52 +173,20 @@ impl Header {
 
         Some(data)
     }
-    fn balance(&self, data: &mut [Data], coupled: bool) -> Option<()> {
-        for noise in [false, true] {
-            if coupled {
-                let [left, right] = data else { return None };
-                let range = self.high[0]..*self.high.last()?;
-                for (a, b) in left.levels(noise).iter_mut().zip(right.levels(noise)) {
-                    for k in range.clone() {
-                        let sum = 2f64.powf(if noise { 7. - a[k] } else { 7. + a[k] });
-                        a[k] = sum / (1. + 2f64.powf(12. - b[k]));
-                        b[k] = sum - a[k];
-                    }
-                }
-            } else {
-                for d in &mut *data {
-                    for v in d.levels(noise).iter_mut().flatten() {
-                        *v = 2f64.powf(if noise { 6. - *v } else { 6. + *v });
-                    }
-                }
-            }
-        }
-        Some(())
-    }
 }
-impl Data {
-    fn levels(&mut self, noise: bool) -> &mut [[f64; 64]] {
-        if noise {
-            &mut self.noise
-        } else {
-            &mut self.energy
-        }
-    }
+pub(super) struct Output {
+    pub(super) pair: bool,
+    pub(super) spread: bool,
+    pub(super) half: bool,
 }
+
 impl Sbr {
-    /// Double the rate of one frame. Frames without usable data only pass
-    /// through the filter banks. Returns whether a single channel became two.
-    pub(super) fn apply(
+    fn channels(
         &mut self,
         data: Option<Vec<Data>>,
         core: &[[f32; 2]],
-        pair: bool,
-        spread: bool,
-        half: bool,
-    ) -> (Vec<[f32; 2]>, bool) {
-        let nc = if pair { 2 } else { 1 };
-        let band = if half { 32 } else { 64 };
-        let mut pcm = vec![[0.; 2]; core.len() / 32 * band];
+        nc: usize,
+    ) -> Vec<Vec<Slot>> {
         let mut channels = vec![];
         for ch in 0..nc {
             let d = match (&self.header, &data) {
@@ -301,6 +198,22 @@ impl Sbr {
                 None => self.banks[ch].pass(ch, core),
             })
         }
+        channels
+    }
+
+    /// Double the rate of one frame. Frames without usable data only pass
+    /// through the filter banks. Returns whether a single channel became two.
+    pub(super) fn apply(
+        &mut self,
+        data: Option<Vec<Data>>,
+        core: &[[f32; 2]],
+        output: Output,
+    ) -> (Vec<[f32; 2]>, bool) {
+        let Output { pair, spread, half } = output;
+        let nc = if pair { 2 } else { 1 };
+        let band = if half { 32 } else { 64 };
+        let mut pcm = vec![[0.; 2]; core.len() / 32 * band];
+        let mut channels = self.channels(data, core, nc);
         let mut stereo = false;
         if spread
             && nc == 1
@@ -417,50 +330,41 @@ impl Bank {
         v
     }
     fn synthesis(&mut self, x: &Slot, ch: usize, pcm: &mut [[f32; 2]]) {
-        if pcm.len() == 32 {
-            // The lower half at the rate of the core.
-            self.output.resize(640, 0.);
-            self.output.copy_within(0..576, 64);
-            for (o, row) in self.output.iter_mut().zip(&*HALF) {
-                *o = row
-                    .iter()
-                    .zip(x)
-                    .map(|(&[c, s], &[u, v])| c * u - s * v)
-                    .sum::<f64>()
-                    / 64.;
-            }
-            for (i, p) in pcm.iter_mut().enumerate() {
-                let sample = (0..10)
-                    .map(|k| self.output[64 * k + (k % 2) * 32 + i] * WINDOW[2 * (k * 32 + i)])
-                    .sum::<f64>();
-                p[ch] = (sample / 32768.) as f32
-            }
-            return;
-        }
-        self.output.resize(1280, 0.);
-        self.output.copy_within(0..1152, 128);
-        for (i, row) in SYNTHESIS.iter().enumerate() {
-            self.output[i] = row
+        // Core-rate output uses the lower 32 bands and every other window tap.
+        let bands = pcm.len();
+        let table = if bands == 32 { &*HALF } else { &*SYNTHESIS };
+        let stride = bands * 2;
+        let step = 64 / bands;
+        self.output.resize(10 * stride, 0.);
+        self.output.copy_within(0..9 * stride, stride);
+        for (o, row) in self.output.iter_mut().zip(table) {
+            *o = row
                 .iter()
                 .zip(x)
                 .map(|(&[c, s], &[u, v])| c * u - s * v)
                 .sum::<f64>()
                 / 64.;
         }
-        for i in 0..64 {
+        for (i, p) in pcm.iter_mut().enumerate() {
             let sample = (0..10)
-                .map(|k| self.output[128 * k + (k % 2) * 64 + i] * WINDOW[k * 64 + i])
+                .map(|k| {
+                    self.output[stride * k + (k % 2) * bands + i] * WINDOW[step * (k * bands + i)]
+                })
                 .sum::<f64>();
-            pcm[i][ch] = (sample / 32768.) as f32
+            p[ch] = (sample / 32768.) as f32
         }
     }
-    fn pass(&mut self, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
+    fn analyze(&mut self, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
         self.tail.resize(8, [[0.; 2]; 64]);
         let mut slots = std::mem::take(&mut self.tail);
         for p in core.as_chunks::<32>().0 {
             slots.push(self.analysis(p, ch))
         }
         self.tail = slots[32..].to_vec();
+        slots
+    }
+    fn pass(&mut self, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
+        let slots = self.analyze(ch, core);
         let mut y = slots[2..].to_vec();
         // Nothing carries over from the last frame with an upper band.
         self.smoothing.clear();

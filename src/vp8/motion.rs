@@ -91,14 +91,24 @@ impl Context {
         }
         mv
     }
-    /// Modes of a macroblock that is predicted from the frame itself.
-    /// `above` and `left` hold the modes of 4x4 blocks around it.
-    pub fn intra(&self, r: &mut Reader, mb: &mut Mb, key: bool, above: &mut [u8], left: &mut [u8]) {
-        mb.mode = if key {
+
+    fn luma(&self, r: &mut Reader, key: bool) -> u8 {
+        (if key {
             r.tree(&[-4, 2, 4, 6, 0, -2, -3, -1], &[145, 156, 163, 128])
         } else {
             r.tree(&[0, 2, 4, 6, -2, -3, -1, -4], &self.y)
-        } as u8;
+        }) as u8
+    }
+    /// Modes of a macroblock that is predicted from the frame itself.
+    /// `above` and `left` hold the modes of 4x4 blocks around it.
+    pub fn intra(
+        &self,
+        r: &mut Reader,
+        mb: &mut Mb,
+        key: bool,
+        (above, left): (&mut [u8], &mut [u8]),
+    ) {
+        mb.mode = self.luma(r, key);
         if mb.mode == B_PRED {
             for (i, b) in mb.small.iter_mut().enumerate() {
                 let (a, l) = (&mut above[i % 4], &mut left[i / 4]);
@@ -118,6 +128,15 @@ impl Context {
         let probs = if key { &[142, 114, 183] } else { &self.uv };
         mb.uv = r.tree(&[0, 2, -2, 4, -3, -1], probs) as u8;
     }
+
+    fn candidate(&self, b: &Mb, reference: u8) -> Mv {
+        let mut mv = b.mv[15];
+        if self.bias[b.reference as usize] != self.bias[reference as usize] {
+            mv = mv.map(i16::wrapping_neg)
+        }
+
+        mv
+    }
     fn candidates(&self, [top, left, corner]: [&Mb; 3], reference: u8) -> ([usize; 4], [Mv; 4]) {
         let mut weight = [0; 4];
         let mut cand = [[0; 2]; 4];
@@ -127,13 +146,8 @@ impl Context {
             if b.reference == 0 {
                 continue;
             }
-            if b.mode == 9 {
-                split += w
-            }
-            let mut mv = b.mv[15];
-            if self.bias[b.reference as usize] != self.bias[reference as usize] {
-                mv = mv.map(i16::wrapping_neg)
-            }
+            split += usize::from(b.mode == 9) * w;
+            let mv = self.candidate(b, reference);
             if mv == [0; 2] {
                 weight[0] += w;
                 continue;
@@ -144,6 +158,14 @@ impl Context {
             }
             weight[used] += w;
         }
+        Self::rank(weight, cand, used, split)
+    }
+    fn rank(
+        mut weight: [usize; 4],
+        mut cand: [Mv; 4],
+        used: usize,
+        split: usize,
+    ) -> ([usize; 4], [Mv; 4]) {
         if used == 3 && cand[3] == cand[1] {
             weight[1] += 1
         }
@@ -154,32 +176,41 @@ impl Context {
         }
         (weight, cand)
     }
-    pub fn modes(&self, r: &mut Reader, mb: &mut Mb, before: &[Mb], cols: usize, rows: usize) {
+
+    fn neighbors<'a>(before: &'a [Mb], cols: usize, empty: &'a Mb) -> [&'a Mb; 3] {
         let idx = before.len();
         let x = idx % cols;
         let y = idx / cols;
-        let empty = Mb::default();
         let neighbor = |a: usize, b: usize| {
             if x >= a && y >= b {
                 &before[idx - a - b * cols]
             } else {
-                &empty
+                empty
             }
         };
-        let top = neighbor(0, 1);
-        let left = neighbor(1, 0);
-        mb.reference = if !r.bit(self.choice[1]) {
-            1
-        } else {
-            2 + r.bit(self.choice[2]) as u8
-        };
-        let (weight, mut cand) = self.candidates([top, left, neighbor(1, 1)], mb.reference);
+
+        [neighbor(0, 1), neighbor(1, 0), neighbor(1, 1)]
+    }
+    fn constrain(cand: &mut [Mv; 4], idx: usize, [cols, rows]: [usize; 2]) {
+        let (x, y) = (idx % cols, idx / cols);
         for mv in &mut cand[1..3] {
             let limit = |v: i16, at: usize, all: usize| {
                 (v as i32).clamp(-128 * (at as i32 + 1), 128 * (all - at) as i32) as i16
             };
             *mv = [limit(mv[0], y, rows), limit(mv[1], x, cols)];
         }
+    }
+    pub fn modes(&self, r: &mut Reader, mb: &mut Mb, before: &[Mb], size: [usize; 2]) {
+        let empty = Mb::default();
+
+        let near = Self::neighbors(before, size[0], &empty);
+        mb.reference = if !r.bit(self.choice[1]) {
+            1
+        } else {
+            2 + r.bit(self.choice[2]) as u8
+        };
+        let (weight, mut cand) = self.candidates(near, mb.reference);
+        Self::constrain(&mut cand, before.len(), size);
         let best = if weight[1] >= weight[0] {
             cand[1]
         } else {
@@ -196,10 +227,36 @@ impl Context {
             });
             return;
         }
-        self.split_modes(r, mb, top, left, best);
+        self.split_modes(r, mb, [near[0], near[1]], best);
     }
-
-    fn split_modes(&self, r: &mut Reader, mb: &mut Mb, top: &Mb, left: &Mb, best: Mv) {
+    fn split_value(&self, r: &mut Reader, a: Mv, l: Mv, best: Mv) -> Mv {
+        let c = if a == l {
+            if a == [0, 0] { 4 } else { 3 }
+        } else if a == [0, 0] {
+            2
+        } else if l == [0, 0] {
+            1
+        } else {
+            0
+        };
+        let p = [
+            [147, 136, 18],
+            [106, 145, 1],
+            [179, 121, 1],
+            [223, 1, 34],
+            [208, 1, 1],
+        ][c];
+        if !r.bit(p[0]) {
+            l
+        } else if !r.bit(p[1]) {
+            a
+        } else if !r.bit(p[2]) {
+            [0, 0]
+        } else {
+            self.delta(r, best)
+        }
+    }
+    fn split_modes(&self, r: &mut Reader, mb: &mut Mb, [top, left]: [&Mb; 2], best: Mv) {
         let (w, h) = if !r.bit(110) {
             (1, 1)
         } else if !r.bit(111) {
@@ -218,31 +275,7 @@ impl Context {
                 } else {
                     mb.mv[k - 1]
                 };
-                let c = if a == l {
-                    if a == [0, 0] { 4 } else { 3 }
-                } else if a == [0, 0] {
-                    2
-                } else if l == [0, 0] {
-                    1
-                } else {
-                    0
-                };
-                let p = [
-                    [147, 136, 18],
-                    [106, 145, 1],
-                    [179, 121, 1],
-                    [223, 1, 34],
-                    [208, 1, 1],
-                ][c];
-                let v = if !r.bit(p[0]) {
-                    l
-                } else if !r.bit(p[1]) {
-                    a
-                } else if !r.bit(p[2]) {
-                    [0, 0]
-                } else {
-                    self.delta(r, best)
-                };
+                let v = self.split_value(r, a, l, best);
                 for t in 0..h {
                     mb.mv[k + 4 * t..k + 4 * t + w].fill(v)
                 }
@@ -271,24 +304,30 @@ pub(super) static LINEAR: [[i16; 8]; 8] = {
     }
     t
 };
-/// Predict the macroblock at column x and row y. `out` starts at row `first`. The reference
-/// has a size of `size` luma samples.
-pub(super) fn inter(
-    (out, first): (&mut Canvas, usize),
-    from: &Frame,
-    size: [usize; 2],
-    (x, y): (usize, usize),
-    m: &Mb,
-    version: u32,
-    b: &mut mc::Buffers,
-) {
-    // The filters and those of chroma samples need some more lines.
-    let lowest = m.mv.iter().fold(i16::MIN, |a, mv| a.max(mv[0])) as isize >> 3;
-    let lines = (16 * y as isize + lowest + 32).max(1) as usize;
-    from.lines.wait(lines.min(from.planes[0].h));
-    let sources = from.planes.each_ref().map(Plane::view);
-    let taps = if version == 0 { &SIX } else { &LINEAR };
-    let mut put = |plane: usize, at: [usize; 2], n: usize, [dy, dx]: Mv| {
+
+pub(super) struct Prediction<'a> {
+    pub from: &'a Frame,
+    pub size: [usize; 2],
+    pub version: u32,
+    pub buffers: &'a mut mc::Buffers,
+}
+impl Prediction<'_> {
+    fn extent(&self, plane: usize) -> [usize; 2] {
+        if plane == 0 {
+            self.size
+        } else {
+            self.size.map(|v| v / 2)
+        }
+    }
+    fn put(
+        &mut self,
+        (out, first): (&mut Canvas, usize),
+        (plane, source): (usize, &Plane<&[u16]>),
+        (at, n): ([usize; 2], usize),
+        [dy, dx]: Mv,
+    ) {
+        let version = self.version;
+        let taps = if version == 0 { &SIX } else { &LINEAR };
         let place = Place {
             at,
             size: [n; 2],
@@ -299,30 +338,63 @@ pub(super) fn inter(
         let stride = out[plane].stride;
         let before = first * if plane == 0 { 16 } else { 8 };
         let to = out[plane].from(at[0], at[1] - before);
-        let limits = if plane == 0 {
-            size
-        } else {
-            size.map(|v| v / 2)
-        };
+        let size = self.extent(plane);
         let mv = [dx as i32 >> 3, dy as i32 >> 3];
+        let filters = [filter(dx), filter(dy)];
         mc::put(
-            (&sources[plane], limits),
+            (source, size),
             (to, stride),
-            (place, mv, [filter(dx), filter(dy)]),
-            b,
+            (place, mv, filters),
+            self.buffers,
         );
-    };
-    let chroma = |v: [Mv; 4]| -> Mv {
-        std::array::from_fn(|i| {
-            let sum: i32 = v.iter().map(|v| v[i] as i32).sum();
-            let v = (sum + sum.signum() * 4) / 8;
-            (if version == 3 { v & !7 } else { v }) as i16
-        })
-    };
+    }
+    /// Predict the macroblock at column x and row y. `out` starts at row `first`. The reference
+    /// has a size of `size` luma samples.
+    pub(super) fn inter(
+        &mut self,
+        (out, first): (&mut Canvas, usize),
+        (x, y): (usize, usize),
+        m: &Mb,
+    ) {
+        let (from, version) = (self.from, self.version);
+        // The filters and those of chroma samples need some more lines.
+        let lowest = m.mv.iter().fold(i16::MIN, |a, mv| a.max(mv[0])) as isize >> 3;
+        let lines = (16 * y as isize + lowest + 32).max(1) as usize;
+        from.lines.wait(lines.min(from.planes[0].h));
+        let sources = from.planes.each_ref().map(Plane::view);
+
+        let put =
+            |plane: usize, at, n, mv| self.put((out, first), (plane, &sources[plane]), (at, n), mv);
+        predict((x, y), m, version, put);
+    }
+}
+fn chroma(v: [Mv; 4], version: u32) -> Mv {
+    std::array::from_fn(|i| {
+        let sum: i32 = v.iter().map(|v| v[i] as i32).sum();
+        let v = (sum + sum.signum() * 4) / 8;
+        (if version == 3 { v & !7 } else { v }) as i16
+    })
+}
+
+fn luma(at: [usize; 2], mv: [Mv; 4], put: &mut impl FnMut(usize, [usize; 2], usize, Mv)) {
+    if mv == [mv[0]; 4] {
+        put(0, at, 8, mv[0]);
+    } else {
+        for (j, mv) in mv.into_iter().enumerate() {
+            put(0, [at[0] + j % 2 * 4, at[1] + j / 2 * 4], 4, mv);
+        }
+    }
+}
+fn predict(
+    (x, y): (usize, usize),
+    m: &Mb,
+    version: u32,
+    mut put: impl FnMut(usize, [usize; 2], usize, Mv),
+) {
     if m.mode != SPLIT {
         put(0, [16 * x, 16 * y], 16, m.mv[0]);
         for plane in 1..3 {
-            put(plane, [8 * x, 8 * y], 8, chroma([m.mv[0]; 4]));
+            put(plane, [8 * x, 8 * y], 8, chroma([m.mv[0]; 4], version));
         }
         return;
     }
@@ -331,15 +403,21 @@ pub(super) fn inter(
         let k = col * 2 + row * 8;
         let mv = [0, 1, 4, 5].map(|j| m.mv[k + j]);
         let at = [16 * x + 8 * col, 16 * y + 8 * row];
-        if mv == [mv[0]; 4] {
-            put(0, at, 8, mv[0]);
-        } else {
-            for (j, mv) in mv.into_iter().enumerate() {
-                put(0, [at[0] + j % 2 * 4, at[1] + j / 2 * 4], 4, mv);
-            }
-        }
+        luma(at, mv, &mut put);
         for plane in 1..3 {
-            put(plane, [8 * x + 4 * col, 8 * y + 4 * row], 4, chroma(mv));
+            put(
+                plane,
+                [8 * x + 4 * col, 8 * y + 4 * row],
+                4,
+                chroma(mv, version),
+            );
         }
     }
+}
+
+#[test]
+fn chroma_rounds_signed_motion_and_masks_version_three() {
+    assert_eq!(chroma([[3, -3]; 4], 0), [2, -2]);
+    assert_eq!(chroma([[3, -3]; 4], 3), [0, -8]);
+    assert_eq!(chroma([[16, -16]; 4], 3), [8, -8]);
 }

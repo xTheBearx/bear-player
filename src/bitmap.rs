@@ -48,34 +48,30 @@ fn nibble(b: &[u8], pos: &mut usize) -> Option<usize> {
     *pos += 1;
     Some(n as usize)
 }
-fn spu(b: &[u8], canvas: (usize, usize), colors: &[[u8; 3]; 16], base: f64) -> Option<Bitmap> {
-    let end = word(b, 0)?;
-    let b = b.get(..end)?;
-    let commands = word(b, 2)?;
-
-    let SpuControl {
-        start,
-        stop,
-        indices,
-        alpha,
-        offsets,
-        bounds,
-    } = spu_control(b, commands, base)?;
-    let (x, right, y, bottom) = bounds;
-    if right >= canvas.0 || bottom >= canvas.1 || right < x || bottom < y {
-        return None;
-    }
-    let (w, h) = (right + 1 - x, bottom + 1 - y);
+fn spu_palette(colors: &[[u8; 3]; 16], indices: usize, alpha: usize) -> Palette {
     let mut palette = [[0; 4]; 256];
     for i in 0..4 {
         let [r, g, b] = colors[(indices >> (4 * i)) & 15];
         palette[i] = [r, g, b, ((alpha >> (4 * i)) & 15) as u8 * 17];
     }
 
-    let pixels = spu_pixels(b.get(..commands)?, w, h, offsets)?;
+    palette
+}
+fn spu(b: &[u8], canvas: (usize, usize), colors: &[[u8; 3]; 16], base: f64) -> Option<Bitmap> {
+    let end = word(b, 0)?;
+    let b = b.get(..end)?;
+    let commands = word(b, 2)?;
+    let control = spu_control(b, commands, base)?;
+    let (x, right, y, bottom) = control.bounds?;
+    if right >= canvas.0 || bottom >= canvas.1 || right < x || bottom < y {
+        return None;
+    }
+    let (w, h) = (right + 1 - x, bottom + 1 - y);
+    let palette = spu_palette(colors, control.indices, control.alpha);
+    let pixels = spu_pixels(b.get(..commands)?, w, h, control.offsets?)?;
     Some(Bitmap {
-        start,
-        end: stop,
+        start: control.start,
+        end: control.stop,
         canvas,
         x,
         y,
@@ -91,85 +87,99 @@ struct SpuControl {
     stop: f64,
     indices: usize,
     alpha: usize,
-    offsets: [usize; 2],
-    bounds: (usize, usize, usize, usize),
+    offsets: Option<[usize; 2]>,
+    bounds: Option<(usize, usize, usize, usize)>,
 }
 fn spu_control(b: &[u8], commands: usize, base: f64) -> Option<SpuControl> {
-    let (mut p, mut start, mut stop) = (commands, base, base + 5.);
-    let (mut indices, mut alpha) = (0x3210, 0xfff0);
-    let (mut offsets, mut bounds) = (None, None);
+    let mut control = SpuControl {
+        start: base,
+        stop: base + 5.,
+        indices: 0x3210,
+        alpha: 0xfff0,
+        offsets: None,
+        bounds: None,
+    };
+    let mut p = commands;
     for _ in 0..64 {
         let t = base + word(b, p)? as f64 * 1024. / 90000.;
         let next = word(b, p + 2)?;
         let prev = p;
-        p += 4;
-        loop {
-            let command = *b.get(p)?;
-            p += 1;
-            match command {
-                0 | 1 => start = t,
-                2 => stop = t,
-                3 => {
-                    indices = word(b, p)?;
-                    p += 2
-                }
-                4 => {
-                    alpha = word(b, p)?;
-                    p += 2
-                }
-                5 => {
-                    bounds = Some((
-                        word(b, p)? >> 4,
-                        word(b, p + 1)? & 4095,
-                        word(b, p + 3)? >> 4,
-                        word(b, p + 4)? & 4095,
-                    ));
-                    p += 6;
-                }
-                6 => {
-                    offsets = Some([word(b, p)?, word(b, p + 2)?]);
-                    p += 4;
-                }
-                255 => break,
-                _ => return None,
-            }
-        }
+        control.commands(b, p + 4, t)?;
         if next <= prev {
             break;
         }
         p = next;
     }
+    Some(control)
+}
+impl SpuControl {
+    fn commands(&mut self, b: &[u8], mut p: usize, t: f64) -> Option<()> {
+        loop {
+            let command = *b.get(p)?;
+            p += 1;
+            match command {
+                0 | 1 => self.start = t,
+                2 => self.stop = t,
+                3 | 4 => {
+                    let value = word(b, p)?;
+                    if command == 3 {
+                        self.indices = value
+                    } else {
+                        self.alpha = value
+                    }
+                    p += 2
+                }
+                5 => {
+                    self.bounds = Some(bounds(b, p)?);
+                    p += 6;
+                }
+                6 => {
+                    self.offsets = Some([word(b, p)?, word(b, p + 2)?]);
+                    p += 4;
+                }
+                255 => return Some(()),
+                _ => return None,
+            }
+        }
+    }
+}
+fn bounds(b: &[u8], p: usize) -> Option<(usize, usize, usize, usize)> {
+    Some((
+        word(b, p)? >> 4,
+        word(b, p + 1)? & 4095,
+        word(b, p + 3)? >> 4,
+        word(b, p + 4)? & 4095,
+    ))
+}
+fn spu_run(plane: &[u8], pos: &mut usize) -> Option<usize> {
+    let mut code = nibble(plane, pos)?;
+    for limit in [4, 16, 64] {
+        if code >= limit {
+            break;
+        }
+        code = code * 16 + nibble(plane, pos)?;
+    }
 
-    Some(SpuControl {
-        start,
-        stop,
-        indices,
-        alpha,
-        offsets: offsets?,
-        bounds: bounds?,
-    })
+    Some(code)
+}
+fn spu_row(plane: &[u8], pos: &mut usize, row: &mut [u8]) -> Option<()> {
+    let w = row.len();
+    let mut x = 0;
+    while x < w {
+        let code = spu_run(plane, pos)?;
+        let count = if code < 4 { w - x } else { code >> 2 };
+        row.get_mut(x..x + count)?.fill((code & 3) as u8);
+        x += count;
+    }
+    Some(())
 }
 fn spu_pixels(plane: &[u8], w: usize, h: usize, offsets: [usize; 2]) -> Option<Vec<u8>> {
     let mut pixels = vec![0; w * h];
     for (field, offset) in offsets.into_iter().enumerate() {
         let mut pos = offset * 2;
         for line in (field..h).step_by(2) {
-            let mut x = 0;
-            while x < w {
-                let mut code = nibble(plane, &mut pos)?;
-                for limit in [4, 16, 64] {
-                    if code >= limit {
-                        break;
-                    }
-                    code = code * 16 + nibble(plane, &mut pos)?;
-                }
-                let count = if code < 4 { w - x } else { code >> 2 };
-                if x + count > w {
-                    return None;
-                }
-                pixels[line * w + x..line * w + x + count].fill((code & 3) as u8);
-                x += count;
-            }
+            let row = &mut pixels[line * w..][..w];
+            spu_row(plane, &mut pos, row)?;
             pos = pos.next_multiple_of(2);
         }
     }
@@ -206,6 +216,34 @@ fn pes(mut bytes: &[u8], stream: u8) -> Option<Vec<u8>> {
     }
     None
 }
+
+fn timestamp(s: &str) -> Option<(usize, f64)> {
+    let (t, pos) = s.split_once(", filepos:")?;
+    let offset = usize::from_str_radix(pos.trim(), 16).ok()?;
+    let (stamp, ms) = t.rsplit_once(':')?;
+    let start = stamp
+        .split(':')
+        .try_fold(0., |n, v| Some(n * 60. + v.parse::<u32>().ok()? as f64))?
+        + ms.parse::<u32>().ok()? as f64 / 1000.;
+    Some((offset, start))
+}
+fn palette(s: &str, colors: &mut [[u8; 3]; 16]) -> Option<()> {
+    for (i, color) in s.split(',').take(16).enumerate() {
+        let v = u32::from_str_radix(color.trim(), 16).ok()?;
+        colors[i] = [(v >> 16) as u8, (v >> 8) as u8, v as u8];
+    }
+    Some(())
+}
+fn track_index(line: &str) -> Option<u8> {
+    Some(
+        line.split_once("index:")?
+            .1
+            .trim()
+            .parse::<u8>()
+            .ok()?
+            .min(31),
+    )
+}
 /// Decode VobSub rectangles from index text and its matching binary stream.
 /// Returns `None` when the index or packets cannot be decoded.
 pub fn vobsub(idx: &str, sub: &[u8]) -> Option<Vec<Bitmap>> {
@@ -219,29 +257,14 @@ pub fn vobsub(idx: &str, sub: &[u8]) -> Option<Vec<Bitmap>> {
             let (w, h) = size.split_once('x')?;
             canvas = (w.parse().ok()?, h.parse().ok()?);
         } else if let Some(s) = line.strip_prefix("palette: ") {
-            for (i, color) in s.split(',').take(16).enumerate() {
-                let v = u32::from_str_radix(color.trim(), 16).ok()?;
-                colors[i] = [(v >> 16) as u8, (v >> 8) as u8, v as u8];
-            }
+            palette(s, &mut colors)?;
         } else if line.starts_with("id:") {
             if !out.is_empty() {
                 break;
             }
-            track = line
-                .split_once("index:")?
-                .1
-                .trim()
-                .parse::<u8>()
-                .ok()?
-                .min(31);
+            track = track_index(line)?;
         } else if let Some(s) = line.strip_prefix("timestamp: ") {
-            let (t, pos) = s.split_once(", filepos:")?;
-            let offset = usize::from_str_radix(pos.trim(), 16).ok()?;
-            let (stamp, ms) = t.rsplit_once(':')?;
-            let start = stamp
-                .split(':')
-                .try_fold(0., |n, v| Some(n * 60. + v.parse::<u32>().ok()? as f64))?
-                + ms.parse::<u32>().ok()? as f64 / 1000.;
+            let (offset, start) = timestamp(s)?;
             let packet = pes(sub.get(offset..)?, 0x20 + track)?;
             let bitmap = spu(&packet, canvas, &colors, start)?;
             total += bitmap.w * bitmap.h;
@@ -327,5 +350,19 @@ fn spu_rejects_runs_past_the_right_edge_and_truncated_commands() {
     for end in 5..packet.len() {
         packet[1] = end as u8;
         assert!(spu(&packet[..end], (1, 1), &colors, 0.).is_none());
+    }
+}
+
+#[test]
+fn spu_run_consumes_exactly_the_required_nibbles() {
+    for (bytes, expected, n) in [
+        ([0x50, 0], 5, 1),
+        ([0x11, 0], 17, 2),
+        ([0x05, 0x10], 81, 3),
+        ([0, 3], 3, 4),
+    ] {
+        let mut pos = 0;
+        assert_eq!(spu_run(&bytes, &mut pos), Some(expected));
+        assert_eq!(pos, n);
     }
 }

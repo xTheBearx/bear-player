@@ -330,9 +330,13 @@ impl Mix<'_> {
             }
         }
         if enhanced || half {
-            let single = e.kind == SINGLE && count == 1;
             let stereo;
-            (pcm, stereo) = track.sbr.apply(e.sbr, &pcm, e.kind == PAIR, single, half);
+            let output = sbr::Output {
+                pair: e.kind == PAIR,
+                spread: e.kind == SINGLE && count == 1,
+                half,
+            };
+            (pcm, stereo) = track.sbr.apply(e.sbr, &pcm, output);
             if stereo {
                 gain = [mix::LEFT, mix::RIGHT]
             }

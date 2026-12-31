@@ -37,6 +37,13 @@ fn read<R: Read + Seek>(f: &mut R, pos: u64, n: usize) -> Option<Vec<u8>> {
     f.read_exact(&mut b).ok()?;
     Some(b)
 }
+fn framed_audio(h: &[u8]) -> bool {
+    h.starts_with(b"ID3")
+        || aac::header(h).is_some()
+        || mp3::header(h).is_some()
+        || ac3::header(h).is_some()
+        || mp2::header(h).is_some()
+}
 impl Stream {
     /// Self-framing sound which follows unrelated bytes.
     fn search(path: &Path) -> Option<Self> {
@@ -83,11 +90,7 @@ impl Stream {
     fn detect(path: &Path, file: &mut BufReader<File>, h: &[u8], end: u64) -> Option<Location> {
         // Missing parts of a stream without positions of its own are filled
         // by another reader.
-        let framed = h.starts_with(b"ID3")
-            || aac::header(h).is_some()
-            || mp3::header(h).is_some()
-            || ac3::header(h).is_some()
-            || mp2::header(h).is_some();
+        let framed = framed_audio(h);
         if framed && demux::holes(path)? {
             return None;
         }
@@ -149,32 +152,41 @@ impl Stream {
                 let count = s.count?;
                 (Layout::Pcm(f), p, 1, count)
             }
-            pcm::Codec::Wave(fmt) => match short(&fmt, 0)? {
-                10 => {
-                    let t = wmavoice::Track::new(&fmt, s.len, file, p)?;
-                    let count = t.count();
-                    (Layout::Voice(Box::new(t)), p, 1, count as u64)
-                }
-                0x162 | 0x163 => {
-                    let t = wmapro::Track::new(&fmt, s.len, file, p)?;
-                    let count = t.count();
-                    (Layout::Pro(t), p, 1, count as u64)
-                }
-                0x160 | 0x161 => {
-                    let track = wma::Track::new(&fmt, s.len, file, p)?;
-                    let count = track.count();
-                    (Layout::Wma(track), p, 1, count as u64)
-                }
-                0x50 | 0x55 | 0x2000 | 0xff | 0x1600 | 0x1610 => {
-                    let c = Compressed::index(file, p, end, None)?;
-                    let count = c.count();
-                    (Layout::Audio(Box::new(c)), 0, 1, count as u64)
-                }
-                _ => return None,
-            },
+            pcm::Codec::Wave(fmt) => Self::wave_codec(file, &fmt, p..end)?,
         })
     }
 
+    fn wave_codec(
+        file: &mut BufReader<File>,
+        fmt: &[u8],
+        range: std::ops::Range<u64>,
+    ) -> Option<Location> {
+        let (p, end) = (range.start, range.end);
+        let len = end - p;
+        Some(match short(fmt, 0)? {
+            10 => {
+                let t = wmavoice::Track::new(fmt, len, file, p)?;
+                let count = t.count();
+                (Layout::Voice(Box::new(t)), p, 1, count as u64)
+            }
+            0x162 | 0x163 => {
+                let t = wmapro::Track::new(fmt, len, file, p)?;
+                let count = t.count();
+                (Layout::Pro(t), p, 1, count as u64)
+            }
+            0x160 | 0x161 => {
+                let track = wma::Track::new(fmt, len, file, p)?;
+                let count = track.count();
+                (Layout::Wma(track), p, 1, count as u64)
+            }
+            0x50 | 0x55 | 0x2000 | 0xff | 0x1600 | 0x1610 => {
+                let c = Compressed::index(file, p, end, None)?;
+                let count = c.count();
+                (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+            }
+            _ => return None,
+        })
+    }
     fn y4(file: &mut BufReader<File>, end: u64) -> Option<Location> {
         file.rewind().ok()?;
         let mut header = vec![];
@@ -231,63 +243,59 @@ impl Stream {
         }
     }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
-        if let Layout::Wmv(v) = &mut self.layout {
-            return v.load(m, n);
+        let requested = n;
+        let n = n.min(self.count.saturating_sub(1));
+        let end = n.saturating_add(12288).min(self.count);
+        match &mut self.layout {
+            Layout::Voice(t) => t.load(m, n),
+            Layout::Pro(t) => t.load(&mut self.file, self.base, m, n),
+            Layout::Wma(t) => t.load(&mut self.file, self.base, m, n),
+            Layout::Asf(a) => a.load(m, n),
+            Layout::Opus(t) => {
+                m.rate = 48000;
+                t.load(&mut self.file, m, n, end)
+            }
+            Layout::Vorbis(t) => {
+                m.rate = self.base as u32;
+                t.load(&mut self.file, m, n, end)
+            }
+            Layout::Vc1(c) => {
+                c.load(&mut self.file, m, n)?;
+                m.origin = n;
+                Some(())
+            }
+            Layout::Flac(c) => c.load(&mut self.file, m, n),
+            Layout::Audio(c) => c.load(&mut self.file, m, n),
+            Layout::Pcm(_) => self.fill_pcm(m, n),
+            Layout::Y4(_) => self.fill_y4(m, n),
+            Layout::Wmv(v) => v.load(m, requested),
         }
-        let n = n.min(self.count - 1);
-        if let Layout::Voice(t) = &mut self.layout {
-            return t.load(m, n);
-        }
-        if let Layout::Pro(t) = &self.layout {
-            return t.load(&mut self.file, self.base, m, n);
-        }
-        if let Layout::Wma(t) = &mut self.layout {
-            return t.load(&mut self.file, self.base, m, n);
-        }
-        if let Layout::Asf(a) = &mut self.layout {
-            return a.load(m, n);
-        }
-        let end = (n + 12288).min(self.count);
-        if let Layout::Opus(t) = &mut self.layout {
-            m.rate = 48000;
-            return t.load(&mut self.file, m, n, end);
-        }
-        if let Layout::Vorbis(t) = &mut self.layout {
-            m.rate = self.base as u32;
-            return t.load(&mut self.file, m, n, end);
-        }
-        if let Layout::Vc1(c) = &mut self.layout {
-            c.load(&mut self.file, m, n)?;
-            m.origin = n;
-            return Some(());
-        }
-        if let Layout::Flac(c) = &mut self.layout {
-            return c.load(&mut self.file, m, n);
-        }
-        if let Layout::Audio(c) = &mut self.layout {
-            return c.load(&mut self.file, m, n);
-        }
-        if let Layout::Pcm(f) = &self.layout {
-            // Windows of about 32768 frames in whole blocks.
-            let blocks = 32768usize.div_ceil(f.unit);
-            let first = n / f.unit / blocks * blocks;
-            m.origin = first * f.unit;
-            m.rate = f.rate as u32;
-            m.samples.clear();
-            self.file
-                .seek(SeekFrom::Start(self.base + (first * f.stride) as u64))
-                .ok()?;
-            let left = self.count - m.origin;
-            let mut data = Vec::new();
-            (&mut self.file)
-                .take((blocks.min(left.div_ceil(f.unit)) * f.stride) as u64)
-                .read_to_end(&mut data)
-                .ok()?;
-            f.decode(&data, &mut m.samples)?;
-            // Damaged blocks may be short.
-            m.samples.resize((blocks * f.unit).min(left));
-            return Some(());
-        }
+    }
+    fn fill_pcm(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        let Layout::Pcm(f) = &self.layout else {
+            return None;
+        };
+        // Windows of about 32768 frames in whole blocks.
+        let blocks = 32768usize.div_ceil(f.unit);
+        let first = n / f.unit / blocks * blocks;
+        m.origin = first * f.unit;
+        m.rate = f.rate as u32;
+        m.samples.clear();
+        self.file
+            .seek(SeekFrom::Start(self.base + (first * f.stride) as u64))
+            .ok()?;
+        let left = self.count - m.origin;
+        let mut data = Vec::new();
+        (&mut self.file)
+            .take((blocks.min(left.div_ceil(f.unit)) * f.stride) as u64)
+            .read_to_end(&mut data)
+            .ok()?;
+        f.decode(&data, &mut m.samples)?;
+        // Damaged blocks may be short.
+        m.samples.resize((blocks * f.unit).min(left));
+        Some(())
+    }
+    fn fill_y4(&mut self, m: &mut Media, n: usize) -> Option<()> {
         let bytes = read(
             &mut self.file,
             self.base + (n * self.stride) as u64,
@@ -465,34 +473,5 @@ impl Media {
     }
 }
 
-#[test]
-fn y4_probe_counts_only_complete_pictures_and_bounds_dimensions() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("odd-end.y4m");
-    let mut bytes = b"YUV4MPEG2 W4 H2 F25:1 Ip A1:1 C420\n".to_vec();
-    let base = bytes.len() as u64;
-    bytes.extend(b"FRAME\n");
-    bytes.extend([128; 12]);
-    bytes.extend(b"FRAME\n");
-    std::fs::write(&path, &bytes).unwrap();
-    let stream = Stream::probe(&path).unwrap();
-    assert_eq!((stream.base, stream.stride, stream.count), (base, 18, 1));
-    drop(stream);
-    std::fs::write(&path, b"YUV4MPEG2 W8193 H2 F25:1 Ip A1:1 C420\n").unwrap();
-    assert!(Stream::probe(&path).is_none());
-}
-
-#[test]
-fn pcm_probe_preserves_absolute_byte_offset_and_frame_count() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tiny.au");
-    let mut bytes = b".snd".to_vec();
-    for field in [28u32, 8, 3, 44100, 2] {
-        bytes.extend(field.to_be_bytes());
-    }
-    bytes.extend([0; 12]);
-    std::fs::write(&path, bytes).unwrap();
-    let stream = Stream::probe(&path).unwrap();
-    assert!(matches!(stream.layout, Layout::Pcm(_)));
-    assert_eq!((stream.base, stream.count), (28, 2));
-}
+#[cfg(test)]
+mod tests;

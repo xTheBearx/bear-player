@@ -1,5 +1,6 @@
 // WMA Voice enhancement operates on 80-sample halves after LPC synthesis.
 // Transform conventions and experimental reference measurements are in DECODERS.md.
+use super::Kind;
 use std::{f64::consts::PI, sync::LazyLock};
 const TAPS: usize = 47;
 #[derive(Clone)]
@@ -55,7 +56,7 @@ impl Post {
             white: [0.; super::HISTORY + 80],
         })
     }
-    fn kernel(&self, a: &[f64], fixed: bool) -> [f64; TAPS] {
+    fn spectrum(a: &[f64]) -> [f64; 65] {
         let grid = &*GRID;
         let mut v = [0.; 18];
         v[0] = 1.;
@@ -77,6 +78,10 @@ impl Post {
                 .max(1e-30)
                 .log10();
         }
+        spec
+    }
+    fn magnitude(&self, spec: &mut [f64; 65], fixed: bool) -> [f64; 65] {
+        let grid = &*GRID;
         let max = spec.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let range = (max - spec.iter().copied().fold(f64::INFINITY, f64::min)).max(1e-12);
         let scale = range * 5. / if fixed { 13. } else { 14.7 };
@@ -88,22 +93,21 @@ impl Post {
             mag[i] = 1.071575641632
                 * 1.0331663f64.powi(((p - 0.0295) * 70.570526123).clamp(0., 2000.) as i32 - 127);
         }
+        mag
+    }
+    fn cosines(spec: &[f64; 65]) -> [f64; 64] {
+        let grid = &*GRID;
         // DCT-I followed by DST-I gives the phase at bins 1 through 63.
-        let c: [f64; 64] = std::array::from_fn(|k| {
+        std::array::from_fn(|k| {
             (spec[0]
                 + if k % 2 == 0 { spec[63] } else { -spec[63] }
                 + 2. * (1..63)
                     .map(|i| spec[i] * grid.cos[i * k % 126])
                     .sum::<f64>())
                 / 64.
-        });
-        let phase = |k: usize| {
-            c.iter()
-                .enumerate()
-                .map(|(i, x)| x * grid.sin[(i + 1) * k % 130])
-                .sum::<f64>()
-                / 32.
-        };
+        })
+    }
+    fn offset(c: &[f64; 64]) -> f64 {
         // Reference phase offset from the odd extension of the cosine
         // coefficients. Compute the auxiliary Fourier component explicitly
         // rather than relying on scratch values outside the DST output.
@@ -112,12 +116,23 @@ impl Post {
             1..=64 => -c[j - 1],
             _ => c[129 - j],
         };
-        let base = (0..65)
+        (0..65)
             .map(|n| {
                 let (s, b) = (2. * PI * n as f64 / 65.).sin_cos();
                 ext(2 * n) * s + ext(2 * n + 1) * b
             })
-            .sum::<f64>();
+            .sum::<f64>()
+    }
+    fn bins(c: &[f64; 64], mag: &[f64; 65]) -> [(f64, f64); 64] {
+        let grid = &*GRID;
+        let base = Self::offset(c);
+        let phase = |k: usize| {
+            c.iter()
+                .enumerate()
+                .map(|(i, x)| x * grid.sin[(i + 1) * k % 130])
+                .sum::<f64>()
+                / 32.
+        };
         let mut bins = [(0., 0.); 64];
         for k in 0..65 {
             let code = ((if k % 2 == 0 { base } else { -base }) - 2. * phase(k))
@@ -131,6 +146,14 @@ impl Post {
                 bins[k] = (mag[k] * b, mag[k] * s);
             }
         }
+        bins
+    }
+    fn kernel(&self, a: &[f64], fixed: bool) -> [f64; TAPS] {
+        let grid = &*GRID;
+        let mut spec = Self::spectrum(a);
+        let mag = self.magnitude(&mut spec, fixed);
+        let c = Self::cosines(&spec);
+        let bins = Self::bins(&c, &mag);
         let mut impulse: [f64; TAPS] = std::array::from_fn(|t| {
             bins[0].0
                 + 2. * bins
@@ -152,15 +175,7 @@ impl Post {
         let norm = 2. / impulse.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-15);
         impulse.map(|x| x * norm)
     }
-    pub(super) fn apply(
-        &mut self,
-        a: &[f64],
-        samples: &mut [f64],
-        fixed: bool,
-        noise: bool,
-        pitch: usize,
-    ) {
-        let orig = samples.iter().map(|x| x.abs()).sum::<f64>();
+    fn whiten(&mut self, a: &[f64], samples: &[f64]) {
         // Whiten with the half-frame predictor. Keep unenhanced samples
         // for pitch matching and re-synthesise with a separate delay line.
         debug_assert_eq!(samples.len(), 80);
@@ -171,32 +186,48 @@ impl Post {
             self.past.rotate_right(1);
             self.past[0] = x;
         }
-        let mut blend = 0.;
+    }
+    fn best_lag(&self, pitch: usize) -> (usize, f64) {
+        let start = super::HISTORY;
+        if pitch == 0 {
+            return (0, 0.);
+        }
         let mut lag = 0;
-        if pitch != 0 {
-            let mut best = 0.;
-            for d in pitch.saturating_sub(3).max(self.min_pitch)..=(pitch + 3).min(self.max_pitch) {
-                let dot = self.white[start..]
-                    .iter()
-                    .zip(&self.white[start - d..])
-                    .map(|(x, y)| x * y)
-                    .sum::<f64>();
-                if dot > best {
-                    best = dot;
-                    lag = d;
-                }
-            }
-            if lag != 0 {
-                let e = self.white[start - lag..start - lag + 80]
-                    .iter()
-                    .map(|x| x * x)
-                    .sum::<f64>();
-                if e > 0. {
-                    let ratio = 0.6 * (best / e).min(1.);
-                    blend = ratio / (1. + ratio);
-                }
+        let mut best = 0.;
+        for d in pitch.saturating_sub(3).max(self.min_pitch)..=(pitch + 3).min(self.max_pitch) {
+            let dot = self.white[start..]
+                .iter()
+                .zip(&self.white[start - d..])
+                .map(|(x, y)| x * y)
+                .sum::<f64>();
+            if dot > best {
+                best = dot;
+                lag = d;
             }
         }
+        (lag, best)
+    }
+
+    fn pitch_blend(&self, pitch: usize) -> (usize, f64) {
+        let start = super::HISTORY;
+        let (lag, best) = self.best_lag(pitch);
+        if lag == 0 {
+            return (0, 0.);
+        }
+        let e = self.white[start - lag..start - lag + 80]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f64>();
+        if e > 0. {
+            let ratio = 0.6 * (best / e).min(1.);
+            (lag, ratio / (1. + ratio))
+        } else {
+            (lag, 0.)
+        }
+    }
+    fn synthesize(&mut self, a: &[f64], samples: &mut [f64], pitch: usize) {
+        let start = super::HISTORY;
+        let (lag, blend) = self.pitch_blend(pitch);
         for (i, x) in samples.iter_mut().enumerate() {
             let value = self.white[start + i];
             *x = value + blend * (self.white[start + i - lag] - value)
@@ -204,13 +235,14 @@ impl Post {
             self.synth.rotate_right(1);
             self.synth[0] = *x;
         }
+    }
+    fn convolve(&mut self, a: &[f64], block: &[f64], kind: Kind) -> [f64; 128] {
         // Mix in the tail from the previous half even on entry to silence.
-        let block = samples;
         let mut signal = [0.; 128];
-        if noise {
+        if kind == Kind::Noise {
             signal[..block.len()].copy_from_slice(block);
         } else {
-            let h = self.kernel(a, fixed);
+            let h = self.kernel(a, kind == Kind::Fixed);
             for (i, s) in block.iter().enumerate() {
                 for (k, x) in h.iter().enumerate() {
                     signal[i + k] += x * s;
@@ -221,6 +253,13 @@ impl Post {
             signal[i] += self.tail[i];
             self.tail[i] = signal[block.len() + i];
         }
+        signal
+    }
+    pub(super) fn apply(&mut self, a: &[f64], block: &mut [f64], kind: Kind, pitch: usize) {
+        let orig = block.iter().map(|x| x.abs()).sum::<f64>();
+        self.whiten(a, block);
+        self.synthesize(a, block, pitch);
+        let signal = self.convolve(a, block, kind);
         let energy = signal[..block.len()].iter().map(|x| x.abs()).sum::<f64>();
         let target = if energy > 0. { orig / energy } else { 0. };
         for (x, y) in block.iter_mut().zip(signal) {
@@ -237,7 +276,7 @@ impl Post {
 
 #[cfg(test)]
 mod tests {
-    use super::Post;
+    use super::{Kind, Post};
     use crate::wmavoice::HISTORY;
 
     #[test]
@@ -247,10 +286,10 @@ mod tests {
         state.min_pitch = 80;
         state.max_pitch = 80;
         state.white[HISTORY..].fill(1.);
-        state.apply(&[0.; 10], &mut [2.; 80], false, false, 80);
+        state.apply(&[0.; 10], &mut [2.; 80], Kind::Adaptive, 80);
         assert_eq!(state.synth[0], 1.625);
         assert_eq!(state.white[HISTORY], 2.);
-        state.apply(&[0.; 10], &mut [1.; 80], false, false, 80);
+        state.apply(&[0.; 10], &mut [1.; 80], Kind::Adaptive, 80);
         assert!((state.synth[0] - 1.6 / 1.3).abs() < 1e-12);
         assert_eq!(state.white[HISTORY], 1.);
     }
@@ -260,12 +299,12 @@ mod tests {
         for pitch in [1, HISTORY] {
             let mut state = Post::new(1, 16000).unwrap();
             let mut samples = [0.; 80];
-            state.apply(&[0.; 16], &mut samples, false, false, pitch);
+            state.apply(&[0.; 16], &mut samples, Kind::Adaptive, pitch);
             assert_eq!(samples, [0.; 80]);
         }
         let mut state = Post::new(1, 16000).unwrap();
         state.white.fill(-1.);
-        state.apply(&[0.; 16], &mut [1.; 80], false, false, 170);
+        state.apply(&[0.; 16], &mut [1.; 80], Kind::Adaptive, 170);
         assert_eq!(state.synth, [1.; 16]);
     }
 }

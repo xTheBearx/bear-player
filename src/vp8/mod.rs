@@ -152,7 +152,7 @@ pub(crate) fn key(data: &[u8]) -> Option<bool> {
 fn output(m: &mut Media, f: &Frame) -> Option<()> {
     f.lines.wait(usize::MAX);
     let planes = f.planes.each_ref().map(Plane::view);
-    planar::show(m, &planes, 8, Chroma::C420, m.signal)
+    planar::show(m, &planes, (8, Chroma::C420), m.signal)
 }
 impl Decoder {
     /// Forget all references. Decoding continues at the next key frame.
@@ -257,12 +257,9 @@ impl Task {
             }
             // Prediction in the next row needs samples of this one as they
             // were before the filter.
+
             if y > 0 {
-                self.smooth(y - 1);
-                for (i, p) in self.planes.iter_mut().enumerate() {
-                    p.open((y - 1) * if i == 0 { 16 } else { 8 })
-                }
-                self.lines.0.set((y - 1) * 16)
+                self.complete(y - 1);
             }
         }
         if self.damaged {
@@ -272,6 +269,14 @@ impl Task {
         shop.tools.give(tool);
         shop.tools.give(self.blocks);
         Ok(())
+    }
+
+    fn complete(&mut self, y: usize) {
+        self.smooth(y);
+        for (i, p) in self.planes.iter_mut().enumerate() {
+            p.open(y * if i == 0 { 16 } else { 8 })
+        }
+        self.lines.0.set(y * 16)
     }
     /// The unfinished lines and the row of macroblocks where they start.
     fn canvas<'a>(planes: &'a mut [Plane<Writer<u16>>; 3], y: usize) -> (Canvas<'a>, usize) {
@@ -284,7 +289,7 @@ impl Task {
         let (mut pic, first) = Self::canvas(&mut self.planes, y + 1);
         let cols = self.size[0];
         for (x, mb) in self.blocks.0[y * cols..][..cols].iter().enumerate() {
-            filter::apply(&mut pic, x, y - first, mb, &self.filter)
+            filter::apply(&mut pic, (x, y - first), mb, &self.filter)
         }
     }
     fn row(&mut self, y: usize, part: &mut Reader, top: &mut [residual::Edge], t: &mut Scratch) {
@@ -297,36 +302,50 @@ impl Task {
             let steps = &self.steps[mb.segment as usize];
             let any = t
                 .coeffs
-                .read(part, &self.probs, mb, &mut top[x], &mut edge, steps);
+                .read((part, &self.probs), mb, (&mut top[x], &mut edge), steps);
             mb.inner = any || mb.small();
             let from = match mb.reference {
                 0 => None,
                 i => self.refs[i as usize - 1].as_ref(),
             };
             if let Some(from) = from {
-                let out = (&mut pic, first);
-                motion::inter(out, from, area, (x, y), mb, self.version, &mut t.buffers);
-            } else {
-                if mb.mode != B_PRED {
-                    predict::whole(&mut pic[0], 16 * x, 16 * line, 16, mb.mode);
-                }
-                for p in &mut pic[1..] {
-                    predict::whole(p, 8 * x, 8 * line, 8, mb.uv);
-                }
-            }
-            for i in 0..24 {
-                let (plane, x, y) = if i < 16 {
-                    (0, 16 * x + 4 * (i % 4), 16 * line + 4 * (i / 4))
-                } else {
-                    (i / 4 - 3, 8 * x + 4 * (i % 2), 8 * line + 4 * (i % 4 / 2))
+                let mut prediction = motion::Prediction {
+                    from,
+                    size: area,
+                    version: self.version,
+                    buffers: &mut t.buffers,
                 };
-                let p = &mut pic[plane];
-                if i < 16 && mb.mode == B_PRED {
-                    predict::small(p, x, y, area[0], mb.small[i]);
-                }
-                let stride = p.stride;
-                t.coeffs.add(i, p.from(x, y), stride);
+                prediction.inter((&mut pic, first), (x, y), mb);
+            } else {
+                Scratch::intra(&mut pic, mb, (x, line));
             }
+            t.finish(&mut pic, mb, (x, line), area[0]);
+        }
+    }
+}
+impl Scratch {
+    fn intra(pic: &mut Canvas, mb: &Mb, (x, line): (usize, usize)) {
+        if mb.mode != B_PRED {
+            predict::whole(&mut pic[0], (16 * x, 16 * line), 16, mb.mode);
+        }
+        for p in &mut pic[1..] {
+            predict::whole(p, (8 * x, 8 * line), 8, mb.uv);
+        }
+    }
+
+    fn finish(&mut self, pic: &mut Canvas, mb: &Mb, (x, line): (usize, usize), width: usize) {
+        for i in 0..24 {
+            let (plane, x, y) = if i < 16 {
+                (0, 16 * x + 4 * (i % 4), 16 * line + 4 * (i / 4))
+            } else {
+                (i / 4 - 3, 8 * x + 4 * (i % 2), 8 * line + 4 * (i % 4 / 2))
+            };
+            let p = &mut pic[plane];
+            if i < 16 && mb.mode == B_PRED {
+                predict::small(p, (x, y), width, mb.small[i]);
+            }
+            let stride = p.stride;
+            self.coeffs.add(i, p.from(x, y), stride);
         }
     }
 }

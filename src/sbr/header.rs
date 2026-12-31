@@ -16,7 +16,7 @@ fn geometric(a: usize, b: usize, n: usize) -> Option<Vec<usize>> {
     Some(v)
 }
 
-fn bounds(rate: usize, start: usize, stop: usize) -> Option<(usize, usize)> {
+fn start_band(rate: usize) -> Option<(usize, usize)> {
     let row = match rate {
         16000 => 0,
         22050 => 1,
@@ -33,6 +33,11 @@ fn bounds(rate: usize, start: usize, stop: usize) -> Option<(usize, usize)> {
     } else {
         5000
     };
+    Some((row, base))
+}
+
+fn bounds(rate: usize, start: usize, stop: usize) -> Option<(usize, usize)> {
+    let (row, base) = start_band(rate)?;
     let k0 = ((128 * base + rate / 2) / rate) as i32 + OFFSET[row][start];
     if !(1..=32).contains(&k0) {
         return None;
@@ -157,12 +162,7 @@ fn patches(widths: &[usize], kx: usize, rate: usize) -> Option<Vec<usize>> {
     Some(source)
 }
 impl Header {
-    pub(super) fn parse(r: &mut Bits, rate: usize) -> Option<Self> {
-        let amp = r.flag()?;
-        let start = r.get(4)?;
-        let stop = r.get(4)?;
-        let cross = r.get(3)?;
-        r.skip(2)?;
+    fn options(r: &mut Bits) -> Option<(usize, bool, usize, Self)> {
         let extra = r.flag()?;
         let ext = r.flag()?;
         let (scale, alter, nq) = if extra {
@@ -176,6 +176,22 @@ impl Header {
             (2, 2, true, true)
         };
 
+        let settings = Self {
+            limiter,
+            gain,
+            interp,
+            smooth,
+            ..Self::default()
+        };
+        Some((scale, alter, nq, settings))
+    }
+    pub(super) fn parse(r: &mut Bits, rate: usize) -> Option<Self> {
+        let amp = r.flag()?;
+        let start = r.get(4)?;
+        let stop = r.get(4)?;
+        let cross = r.get(3)?;
+        r.skip(2)?;
+        let (scale, alter, nq, ext) = Self::options(r)?;
         let edges = bounds(rate, start, stop)?;
         let widths = master(edges, scale, alter, cross)?;
         let high = widths[cross..].to_vec();
@@ -183,20 +199,17 @@ impl Header {
         let source = patches(&widths, high[0], rate)?;
         Some(Self {
             amp,
-            limiter,
-            gain,
-            interp,
-            smooth,
             high,
             low,
             noise,
             source,
+            ..ext
         })
     }
 }
 
 impl Grid {
-    fn variable(r: &mut Bits, class: usize) -> Option<(Vec<usize>, Vec<bool>, usize)> {
+    fn edges(r: &mut Bits, class: usize) -> Option<Vec<usize>> {
         let start = if class >= 2 { 2 * r.get(2)? } else { 0 };
         let end = if class & 1 != 0 {
             32 + 2 * r.get(2)?
@@ -218,6 +231,11 @@ impl Grid {
         for i in 1..=h {
             edges[n - i] = edges[n - i + 1].checked_sub(4 + 4 * r.get(2)?)?
         }
+        Some(edges)
+    }
+    fn variable(r: &mut Bits, class: usize) -> Option<(Vec<usize>, Vec<bool>, usize)> {
+        let edges = Self::edges(r, class)?;
+        let n = edges.len() - 1;
         let pointer = r.get(n.ilog2() as usize + 1)?;
         let mut fine = vec![];
         for _ in 0..n {
@@ -272,7 +290,6 @@ impl Grid {
             return None;
         }
         let n = fine.len();
-
         let split = Self::division(n, class, pointer)?;
         Some(Self {
             edges,
