@@ -85,23 +85,14 @@ impl<'a> Post<'a> {
         let (s, h) = (self.s, self.h);
         let all = h.mi_rows * 4;
         let last = end >= all;
-        deblock::filter(
-            s,
-            h,
-            self.canvas,
-            &m.mi,
-            lf_tx,
-            m.stride,
-            &mut self.deblocked,
-            end,
-        );
+        deblock::filter(s, h, self.canvas, m, lf_tx, &mut self.deblocked, end);
         let mut done = if last { all } else { end - LAG };
         if h.cdef {
             let mut out: Vec<_> = (self.enhanced.iter_mut().zip(&mut self.out))
                 .filter_map(|(a, b)| a.as_mut().or(b.as_mut()))
                 .collect();
             let range = self.enhanced_to..done;
-            cdef::filter(s, h, self.canvas, &mut out, &m.mi, m.stride, &m.cdef, range);
+            cdef::filter(s, h, self.canvas, &mut out, m, range);
             self.enhanced_to = done
         }
         if h.upscaled != h.width {

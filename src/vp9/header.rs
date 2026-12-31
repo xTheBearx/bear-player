@@ -171,94 +171,130 @@ impl Header {
         h.key = !r.flag()?;
         h.show = r.flag()?;
         h.error_resilient = r.flag()?;
-        let mut size = None;
-        if h.key {
+
+        let size = h.frame_type(r, d)?;
+        h.dimensions(r, size)?;
+        h.context(r, d)?;
+        h.loop_filter(r, d)?;
+        h.quantization(r, d)?;
+        h.tiles(r)?;
+        Some(h)
+    }
+    fn frame_type(&mut self, r: &mut Bits, d: &Decoder) -> Option<Option<(usize, usize)>> {
+        let profile = self.profile;
+        if self.key {
             sync(r)?;
-            h.format = format(r, profile)?;
-            h.refresh = 255;
-            h.modes.intra = true;
+            self.format = format(r, profile)?;
+            self.refresh = 255;
+            self.modes.intra = true;
         } else {
-            h.modes.intra = !h.show && r.flag()?;
-            if !h.error_resilient {
-                h.reset = r.get(2)?;
+            self.modes.intra = !self.show && r.flag()?;
+            if !self.error_resilient {
+                self.reset = r.get(2)?;
             }
-            if h.modes.intra {
-                sync(r)?;
-                h.format = if profile > 0 {
-                    format(r, profile)?
-                } else {
-                    Format {
-                        depth: 8,
-                        sx: 1,
-                        sy: 1,
-                        ..d.format
-                    }
-                };
-                h.refresh = r.get(8)? as u8;
+            if self.modes.intra {
+                self.intra_refresh(r)?;
             } else {
-                h.refresh = r.get(8)? as u8;
-                for i in 0..3 {
-                    h.refs[i] = r.get(3)?;
-                    h.bias[i + 1] = r.flag()?;
-                }
-                for i in h.refs {
-                    if r.flag()? {
-                        let f = d.refs[i].as_ref()?;
-                        size = Some((f.planes[0].w, f.planes[0].h));
-                        break;
-                    }
-                }
+                return self.references(r, d);
             }
         }
-        (h.width, h.height) = match size {
+        Some(None)
+    }
+    fn intra_refresh(&mut self, r: &mut Bits) -> Option<()> {
+        let profile = self.profile;
+        sync(r)?;
+        self.format = if profile > 0 {
+            format(r, profile)?
+        } else {
+            Format {
+                depth: 8,
+                sx: 1,
+                sy: 1,
+                ..self.format
+            }
+        };
+        self.refresh = r.get(8)? as u8;
+
+        Some(())
+    }
+    fn references(&mut self, r: &mut Bits, d: &Decoder) -> Option<Option<(usize, usize)>> {
+        self.refresh = r.get(8)? as u8;
+        for i in 0..3 {
+            self.refs[i] = r.get(3)?;
+            self.bias[i + 1] = r.flag()?;
+        }
+        for i in self.refs {
+            if r.flag()? {
+                let f = d.refs[i].as_ref()?;
+
+                return Some(Some((f.planes[0].w, f.planes[0].h)));
+            }
+        }
+        Some(None)
+    }
+    fn dimensions(&mut self, r: &mut Bits, size: Option<(usize, usize)>) -> Option<()> {
+        (self.width, self.height) = match size {
             Some(v) => v,
             None => (1 + r.get(16)?, 1 + r.get(16)?),
         };
-        if h.width > 8192 || h.height > 8192 {
+        if self.width > 8192 || self.height > 8192 {
             return None;
         }
-        h.cols = h.width.div_ceil(8);
-        h.rows = h.height.div_ceil(8);
+        self.cols = self.width.div_ceil(8);
+        self.rows = self.height.div_ceil(8);
         // The size for display is only a hint.
         if r.flag()? {
             r.skip(32)?;
         }
-        if !h.modes.intra {
-            h.modes.hp = r.flag()?;
-            h.modes.filter = if r.flag()? {
+        if !self.modes.intra {
+            self.modes.hp = r.flag()?;
+            self.modes.filter = if r.flag()? {
                 4
             } else {
                 [1, 0, 2, 3][r.get(2)?]
             };
-            h.modes.compound_allowed = h.bias[1] != h.bias[2] || h.bias[1] != h.bias[3];
+            self.modes.compound_allowed =
+                self.bias[1] != self.bias[2] || self.bias[1] != self.bias[3];
         }
-        h.parallel = true;
-        if !h.error_resilient {
-            h.keep = r.flag()?;
-            h.parallel = r.flag()?;
+
+        Some(())
+    }
+    fn context(&mut self, r: &mut Bits, d: &mut Decoder) -> Option<()> {
+        self.parallel = true;
+        if !self.error_resilient {
+            self.keep = r.flag()?;
+            self.parallel = r.flag()?;
         }
-        h.context = r.get(2)?;
-        h.independent = h.modes.intra || h.error_resilient;
-        if h.independent {
+        self.context = r.get(2)?;
+        self.independent = self.modes.intra || self.error_resilient;
+        if self.independent {
             d.seg = Segments::default();
             d.lf_ref = [1, 0, -1, -1];
             d.lf_mode = [0; 2];
         }
+
+        Some(())
+    }
+    fn loop_filter(&mut self, r: &mut Bits, d: &mut Decoder) -> Option<()> {
         let level = r.get(6)? as i32;
-        h.filtered = level > 0;
-        h.sharp = r.get(3)? as i32;
-        h.level = level;
+        self.filtered = level > 0;
+        self.sharp = r.get(3)? as i32;
+        self.level = level;
         let deltas = r.flag()?;
-        h.deltas = deltas;
-        h.new_deltas = deltas && r.flag()?;
-        if h.new_deltas {
+        self.deltas = deltas;
+        self.new_deltas = deltas && r.flag()?;
+        if self.new_deltas {
             for v in d.lf_ref.iter_mut().chain(&mut d.lf_mode) {
                 if r.flag()? {
                     *v = signed(r, 6)?;
                 }
             }
         }
-        (h.lf_ref, h.lf_mode) = (d.lf_ref, d.lf_mode);
+        (self.lf_ref, self.lf_mode) = (d.lf_ref, d.lf_mode);
+
+        Some(())
+    }
+    fn quantization(&mut self, r: &mut Bits, d: &mut Decoder) -> Option<()> {
         let q = r.get(8)? as i32;
         let mut delta = [0; 3];
         for v in &mut delta {
@@ -266,50 +302,60 @@ impl Header {
                 *v = signed(r, 4)?;
             }
         }
-        (h.q, h.delta_q) = (q, delta);
-        h.modes.lossless = q == 0 && delta == [0; 3];
+        (self.q, self.delta_q) = (q, delta);
+        self.modes.lossless = q == 0 && delta == [0; 3];
         d.seg.read(r)?;
-        h.seg = d.seg.clone();
-        let (dc, ac) = match h.format.depth {
+        self.seg = d.seg.clone();
+        let (dc, ac) = match self.format.depth {
             8 => (&DC, &AC),
             10 => (&DC10, &AC10),
             _ => (&DC12, &AC12),
         };
         for k in 0..8 {
-            let base = h.seg.value(k, 0, q).clamp(0, 255);
+            let base = self.seg.value(k, 0, q).clamp(0, 255);
             let at = |n: i32| (base + n).clamp(0, 255) as usize;
-            h.steps[k] = [
+            self.steps[k] = [
                 [dc[at(delta[0])], ac[at(0)]],
                 [dc[at(delta[1])], ac[at(delta[2])]],
             ];
-            let base = h.seg.value(k, 1, level).clamp(0, 63);
-            let shift = level >> 5;
-            for i in 0..4 {
-                for j in 0..2 {
-                    let mut v = base;
-                    if deltas {
-                        v += d.lf_ref[i] << shift;
-                        if i > 0 {
-                            v += d.lf_mode[j] << shift;
-                        }
+
+            self.segment_filter(k);
+        }
+        Some(())
+    }
+    fn segment_filter(&mut self, k: usize) {
+        let level = self.level;
+        let base = self.seg.value(k, 1, level).clamp(0, 63);
+        let shift = level >> 5;
+        for i in 0..4 {
+            for j in 0..2 {
+                let mut v = base;
+                if self.deltas {
+                    v += self.lf_ref[i] << shift;
+                    if i > 0 {
+                        v += self.lf_mode[j] << shift;
                     }
-                    h.levels[k][i][j] = v.clamp(0, 63) as u8;
                 }
+                self.levels[k][i][j] = v.clamp(0, 63) as u8;
             }
         }
-        let wide = h.cols.div_ceil(8);
-        while 64 << h.tile_cols < wide {
-            h.tile_cols += 1;
+    }
+
+    fn tiles(&mut self, r: &mut Bits) -> Option<()> {
+        let wide = self.cols.div_ceil(8);
+        while 64 << self.tile_cols < wide {
+            self.tile_cols += 1;
         }
-        while wide >> (h.tile_cols + 1) >= 4 && r.flag()? {
-            h.tile_cols += 1;
+        while wide >> (self.tile_cols + 1) >= 4 && r.flag()? {
+            self.tile_cols += 1;
         }
         if r.flag()? {
-            h.tile_rows = 1 + r.get(1)?;
+            self.tile_rows = 1 + r.get(1)?;
         }
         let len = r.get(16)?;
         let at = r.pos.div_ceil(8);
-        h.compressed = at..at + len;
-        (len > 0).then_some(h)
+        self.compressed = at..at + len;
+
+        (len > 0).then_some(())
     }
 }

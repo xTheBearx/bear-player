@@ -1,5 +1,5 @@
 //! Constrained directional enhancement (section 7.15 of the specification).
-use super::block::Mi;
+use super::block::Maps;
 use super::header::{Header, Sequence};
 use super::tables::{CDEF_DIRECTIONS, CDEF_UV_DIR};
 use crate::planar::Plane;
@@ -13,18 +13,15 @@ const ROW: usize = 16;
 
 /// Filter some lines, a multiple of 8, from `src` to `out`, which starts as a
 /// copy of it.
-#[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
     src: &[Plane<Writer<u16>>; 3],
     out: &mut [&mut Plane<Writer<u16>>],
-    mi: &[Mi],
-    stride: usize,
-    index: &[i8],
+    maps: &Maps,
     lines: Range<usize>,
 ) {
-    let up = s.depth - 8;
+    let (mi, stride, index) = (&maps.mi, maps.stride, &maps.cdef);
     for (i, (p, o)) in src.iter().zip(&mut *out).enumerate().take(s.planes()) {
         let sy = if i > 0 { s.sy } else { 0 };
         let range = (lines.start >> sy) * p.stride..(lines.end >> sy) * p.stride;
@@ -43,63 +40,75 @@ pub fn filter(
             if strength == [[0; 2]; 2] {
                 continue;
             }
-            let (dir, variance) = direction(
-                &src[0].data[row * 4 * src[0].stride + col * 4..],
-                src[0].stride,
-                up as u32,
-            );
-            for plane in 0..s.planes() {
-                let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
-                let [pri, sec] = strength[(plane > 0) as usize];
-                let turn = match (pri, plane) {
-                    (0, _) => 0,
-                    (_, 0) => dir,
-                    _ => CDEF_UV_DIR[sx][sy][dir] as usize,
-                };
-                let mut pri = pri << up;
-                if plane == 0 {
-                    let v = variance >> 6;
-                    let v = if v > 0 { v.ilog2().min(12) as i32 } else { 0 };
-                    pri = if variance > 0 {
-                        (pri * (4 + v) + 8) >> 4
-                    } else {
-                        0
-                    };
-                }
-                let sec = sec << up;
-                if pri == 0 && sec == 0 {
-                    continue;
-                }
-                let damping = h.cdef_damping + up as i32 - (plane > 0) as i32;
-                let p = &src[plane];
-                let (x, y) = ((col * 4) >> sx, (row * 4) >> sy);
-                let (w, height) = (8 >> sx, 8 >> sy);
-                let full = [(h.mi_cols * 4) >> sx, (h.mi_rows * 4) >> sy];
-                let f = Filter {
-                    pri,
-                    sec,
-                    pri_shift: shift(damping, pri),
-                    sec_shift: shift(damping, sec),
-                    odd: (pri >> up & 1) as usize,
-                    dir: turn,
-                };
-                let o = &mut out[plane];
-                let out_stride = o.stride;
-                let o = o.from(x, y);
-                let inside = x >= 2 && y >= 2 && x + w + 2 <= full[0] && y + height + 2 <= full[1];
-                if inside {
-                    let from = &p.data[(y - 2) * p.stride + x - 2..];
-                    block(from, p.stride, o, out_stride, w, height, f);
-                } else {
-                    let mut edge = [OUTSIDE; ROW * 12];
-                    let (left, right) = (x.saturating_sub(2), (x + w + 2).min(full[0]));
-                    for line in y.saturating_sub(2)..(y + height + 2).min(full[1]) {
-                        edge[(line + 2 - y) * ROW + left + 2 - x..][..right - left]
-                            .copy_from_slice(&p.row(line)[left..right]);
-                    }
-                    block(&edge, ROW, o, out_stride, w, height, f);
-                }
+
+            enhance(s, h, src, out, [row, col], strength);
+        }
+    }
+}
+fn enhance(
+    s: &Sequence,
+    h: &Header,
+    src: &[Plane<Writer<u16>>; 3],
+    out: &mut [&mut Plane<Writer<u16>>],
+    [row, col]: [usize; 2],
+    strength: [[i32; 2]; 2],
+) {
+    let up = s.depth - 8;
+    let (dir, variance) = direction(
+        &src[0].data[row * 4 * src[0].stride + col * 4..],
+        src[0].stride,
+        up as u32,
+    );
+    for plane in 0..s.planes() {
+        let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
+        let [pri, sec] = strength[(plane > 0) as usize];
+        let turn = match (pri, plane) {
+            (0, _) => 0,
+            (_, 0) => dir,
+            _ => CDEF_UV_DIR[sx][sy][dir] as usize,
+        };
+        let mut pri = pri << up;
+        if plane == 0 {
+            let v = variance >> 6;
+            let v = if v > 0 { v.ilog2().min(12) as i32 } else { 0 };
+            pri = if variance > 0 {
+                (pri * (4 + v) + 8) >> 4
+            } else {
+                0
+            };
+        }
+        let sec = sec << up;
+        if pri == 0 && sec == 0 {
+            continue;
+        }
+        let damping = h.cdef_damping + up as i32 - (plane > 0) as i32;
+        let p = &src[plane];
+        let (x, y) = ((col * 4) >> sx, (row * 4) >> sy);
+        let (w, height) = (8 >> sx, 8 >> sy);
+        let full = [(h.mi_cols * 4) >> sx, (h.mi_rows * 4) >> sy];
+        let f = Filter {
+            pri,
+            sec,
+            pri_shift: shift(damping, pri),
+            sec_shift: shift(damping, sec),
+            odd: (pri >> up & 1) as usize,
+            dir: turn,
+        };
+        let o = &mut out[plane];
+        let out_stride = o.stride;
+        let o = o.from(x, y);
+        let inside = x >= 2 && y >= 2 && x + w + 2 <= full[0] && y + height + 2 <= full[1];
+        if inside {
+            let from = &p.data[(y - 2) * p.stride + x - 2..];
+            block(from, p.stride, o, out_stride, w, height, f);
+        } else {
+            let mut edge = [OUTSIDE; ROW * 12];
+            let (left, right) = (x.saturating_sub(2), (x + w + 2).min(full[0]));
+            for line in y.saturating_sub(2)..(y + height + 2).min(full[1]) {
+                edge[(line + 2 - y) * ROW + left + 2 - x..][..right - left]
+                    .copy_from_slice(&p.row(line)[left..right]);
             }
+            block(&edge, ROW, o, out_stride, w, height, f);
         }
     }
 }
@@ -217,13 +226,9 @@ fn lines<const W: usize>(
     // Steps, weight, strength and shift of up to six pairs of taps.
     let mut taps = [(0, [0; 2], 0); 6];
     let mut n = 0;
-    for k in 0..2 {
+    for (k, weight) in TAPS[f.odd].into_iter().enumerate() {
         if f.pri > 0 {
-            taps[n] = (
-                step(f.dir, k),
-                [TAPS[f.odd][k], f.pri as i16],
-                f.pri_shift & 15,
-            );
+            taps[n] = (step(f.dir, k), [weight, f.pri as i16], f.pri_shift & 15);
             n += 1;
         }
         if f.sec > 0 {

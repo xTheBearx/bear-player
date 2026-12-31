@@ -1,6 +1,6 @@
 //! Reconstruction of parsed blocks: prediction and residual.
 use super::Frame;
-use super::block::{Area, Block, ColorMap, Decoded, Log, Mark, Mi, distances, modes};
+use super::block::{Area, Block, ColorMap, Decoded, Log, Maps, Mark, Mi, distances, modes};
 use super::header::{Header, Sequence};
 use super::inter::{Buffers, Scale};
 use super::intra::Place;
@@ -53,26 +53,22 @@ pub struct Paint<'a> {
     pub t: &'a mut Easel,
 }
 impl<'a> Paint<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        s: &'a Sequence,
-        h: &'a Header,
+        picture: super::Picture<'a>,
         area: Area,
         planes: &'a mut [Plane<Writer<u16>>; 3],
-        mi: &'a [Mi],
-        inter_tx: &'a [u8],
-        refs: &'a [Option<Arc<Frame>>; 7],
-        scales: &'a [Scale; 7],
+        maps: &'a Maps,
         t: &'a mut Easel,
     ) -> Self {
+        let super::Picture { s, h, refs, scales } = picture;
         Self {
             s,
             h,
             area,
             planes,
-            mi,
+            mi: &maps.mi,
             stride: h.mi_cols.next_multiple_of(32),
-            inter_tx,
+            inter_tx: &maps.inter_tx,
             refs,
             scales,
             distance: distances(s, h),
@@ -210,16 +206,7 @@ impl<'a> Paint<'a> {
         if self.b.lossless {
             transform::walsh(&mut t.values, out, stride, self.s.depth);
         } else {
-            transform::inverse(
-                &mut t.values,
-                at.tx,
-                unit.kind,
-                unit.eob as usize,
-                unit.rows as usize,
-                out,
-                stride,
-                self.s.depth,
-            );
+            transform::inverse(&mut t.values, at.tx, unit, out, stride, self.s.depth);
         }
     }
 }

@@ -38,11 +38,9 @@ impl Work<'_> {
     // Predict one plane of a part of a macroblock.
     fn predict(
         &self,
-        dir: usize,
-        plane: usize,
-        k: usize,
+        (dir, parity): (usize, Option<usize>),
+        (plane, k): (usize, usize),
         mut v: Vector,
-        parity: Option<usize>,
         area: Area,
         out: &mut Block,
         average: bool,
@@ -96,7 +94,7 @@ impl Work<'_> {
                 step: 1,
             };
             let v = shift(self.mv[dir][i], same);
-            self.predict(dir, 0, k, v, parity(same), area, out, average)?
+            self.predict((dir, parity(same)), (0, k), v, area, out, average)?
         }
         let (v, same) = self.dominant(dir, k);
         let mut v = shift(v.map(halve), same);
@@ -118,7 +116,7 @@ impl Work<'_> {
             step: 1,
         };
         for plane in [1, 2] {
-            self.predict(dir, plane, k, v, parity(same), area, out, average)?
+            self.predict((dir, parity(same)), (plane, k), v, area, out, average)?
         }
         Some(())
     }
@@ -171,7 +169,7 @@ impl Work<'_> {
                     h: size,
                     step: 1,
                 };
-                self.predict(dirs[0], plane, k, v, None, area, out, average)?;
+                self.predict((dirs[0], None), (plane, k), v, area, out, average)?;
                 continue;
             }
             for part in 0..4 {
@@ -188,7 +186,7 @@ impl Work<'_> {
                     if plane > 0 {
                         v = v.map(halve)
                     }
-                    self.predict(dir, plane, k, v, None, area, out, average)?;
+                    self.predict((dir, None), (plane, k), v, area, out, average)?;
                     continue;
                 }
                 if plane > 0 {

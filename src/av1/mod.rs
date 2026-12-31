@@ -593,6 +593,15 @@ impl Decoder {
         Some(f)
     }
 }
+
+/// Immutable frame parameters shared by tile parsing and reconstruction.
+#[derive(Clone, Copy)]
+struct Picture<'a> {
+    s: &'a Sequence,
+    h: &'a Header,
+    refs: &'a [Option<Arc<Frame>>; 7],
+    scales: &'a [inter::Scale; 7],
+}
 /// Blocks of a row of superblocks in a tile.
 struct Part {
     /// Number of blocks up to its end.
@@ -620,6 +629,13 @@ impl Task {
     ) -> Option<()> {
         let stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
         let (s, h) = (&*self.s, &self.h);
+
+        let picture = Picture {
+            s,
+            h,
+            refs: &self.refs,
+            scales: &self.scales,
+        };
         let Work {
             maps,
             scratch,
@@ -672,18 +688,19 @@ impl Task {
                 let previous = self.previous.as_ref().map(|f| f.get(end));
                 for (i, cursor) in tiles.iter_mut().enumerate() {
                     let area = cursor.area;
-                    let mut t =
-                        Tile::new(s, h, cursor, maps, previous, &self.scales, field, scratch);
+                    let mut t = Tile::new(picture, cursor, maps, previous, field, scratch);
                     for col in (area.left..area.right).step_by(n) {
                         t.superblock(row, col)?;
                         if split {
                             continue;
                         }
                         let log = &mut t.t.log;
-                        let (mi, inter_tx) = (&t.m.mi, &t.m.inter_tx);
-                        let (planes, refs) = (&mut *post.canvas, &self.refs);
-                        Paint::new(s, h, area, planes, mi, inter_tx, refs, &self.scales, easel)
-                            .blocks(log, &mut Default::default(), log.len());
+
+                        Paint::new(picture, area, post.canvas, t.m, easel).blocks(
+                            log,
+                            &mut Default::default(),
+                            log.len(),
+                        );
                         log.clear()
                     }
                     if !t.intact() {
@@ -736,19 +753,12 @@ impl Task {
         let mut at = Default::default();
         for part in parts {
             let planes = &mut *post.canvas;
-            let (mi, inter_tx) = (&maps.mi, &maps.inter_tx);
-            Paint::new(
-                s,
-                h,
-                part.area,
-                planes,
-                mi,
-                inter_tx,
-                &self.refs,
-                &self.scales,
-                easel,
-            )
-            .blocks(&scratch.log, &mut at, part.blocks);
+
+            Paint::new(picture, part.area, planes, maps, easel).blocks(
+                &scratch.log,
+                &mut at,
+                part.blocks,
+            );
             if let Some(end) = part.lines {
                 post.step(maps, &easel.lf_tx, end, shop);
                 if stopped() {

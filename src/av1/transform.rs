@@ -1,4 +1,5 @@
 //! Inverse transforms (section 7.13 of the specification).
+use super::residual::Unit;
 use super::tables::*;
 use crate::simd::vectorized;
 
@@ -105,6 +106,12 @@ fn stage(t: &mut Lanes, from: usize, groups: usize, n: usize, max: i32) {
 /// Numbered steps are those of section 7.13.2.3.
 #[inline(always)]
 fn dct<const N: u32>(t: &mut Lanes, max: i32) {
+    dct_split::<N>(t, max);
+    dct_butterflies::<N>(t, max);
+    dct_merge::<N>(t, max);
+}
+#[inline(always)]
+fn dct_split<const N: u32>(t: &mut Lanes, max: i32) {
     let old = *t;
     for i in 0..1 << N {
         t[i] = old[brev(N, i)];
@@ -138,6 +145,9 @@ fn dct<const N: u32>(t: &mut Lanes, max: i32) {
             }
         }
     }
+}
+#[inline(always)]
+fn dct_butterflies<const N: u32>(t: &mut Lanes, max: i32) {
     if N >= 3 {
         for i in 0..2 {
             rotate::<false>(t, 4 + i, 7 - i, 56 - 32 * i);
@@ -178,6 +188,9 @@ fn dct<const N: u32>(t: &mut Lanes, max: i32) {
             }
         }
     }
+}
+#[inline(always)]
+fn dct_merge<const N: u32>(t: &mut Lanes, max: i32) {
     stage(t, 0, 1, 4, max);
     if N >= 3 {
         rotate::<true>(t, 6, 5, 32);
@@ -295,10 +308,11 @@ fn adst<const N: u32>(t: &mut Lanes, max: i32) {
         rotate::<true>(t, 2 + 4 * i, 3 + 4 * i, 32);
     }
     let old = *t;
-    for i in 0..n {
+
+    for (i, slot) in t[..n].iter_mut().enumerate() {
         let g = i ^ (i >> 1);
         let v = old[brev(N, g & (n - 1))];
-        t[i] = if i & 1 == 1 {
+        *slot = if i & 1 == 1 {
             v.map(i32::wrapping_neg)
         } else {
             v
@@ -376,19 +390,17 @@ vectorized! {
 fn scale(v: i32) -> i32 {
     (v * 2896 + 2048) >> 12
 }
-/// Transform coefficients, of which only the first `rows` rows are used, and
-/// add them to the prediction. The coefficients are cleared.
-#[allow(clippy::too_many_arguments)]
+
+/// Transform and clear a coded unit, adding its residual to the prediction.
 pub fn inverse(
     values: &mut [i32; 32 * 32],
     tx: usize,
-    kind: u8,
-    eob: usize,
-    rows: usize,
+    unit: Unit,
     out: &mut [u16],
     stride: usize,
     depth: usize,
 ) {
+    let (kind, eob, rows) = (unit.kind, unit.eob, unit.rows as usize);
     let (lw, lh) = (TX_WIDTH_LOG2[tx] as u32, TX_HEIGHT_LOG2[tx] as u32);
     let (w, h) = (1usize << lw, 1usize << lh);
     let row_max = (1 << (depth + 7)) - 1;
@@ -485,12 +497,37 @@ mod tests {
                 let mut two = one.clone();
                 let mut values = [0; 1024];
                 values[0] = dc;
-                inverse(&mut values, tx, 0, 1, 1, &mut one, 64, 8);
+
+                let unit = Unit {
+                    eob: 1,
+                    count: 1,
+                    kind: 0,
+                    rows: 1,
+                };
+                inverse(&mut values, tx, unit, &mut one, 64, 8);
                 values[0] = dc;
-                inverse(&mut values, tx, 0, 2, 1, &mut two, 64, 8);
+                inverse(&mut values, tx, Unit { eob: 2, ..unit }, &mut two, 64, 8);
                 assert_eq!(one, two, "size {tx} value {dc}");
                 assert!(values.iter().all(|&v| v == 0));
             }
         }
+    }
+
+    #[test]
+    fn dc_broadcast_preserves_lane_signs_and_inactive_samples() {
+        fn check<const N: u32>() {
+            let mut t = [V::default(); 64];
+            t[0].0 = [4096, -4096, 0, 0, 0, 0, 0, 8192];
+            dct::<N>(&mut t, 32767);
+            for row in &t[..1 << N] {
+                assert_eq!(row.0, [2896, -2896, 0, 0, 0, 0, 0, 5792]);
+            }
+            assert!(t[1 << N..].iter().all(|row| row.0 == [0; 8]));
+        }
+        check::<2>();
+        check::<3>();
+        check::<4>();
+        check::<5>();
+        check::<6>();
     }
 }

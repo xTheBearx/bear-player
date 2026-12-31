@@ -52,30 +52,34 @@ impl Tile<'_, '_> {
         }
         let mut tx = if self.b.lossless { 0 } else { largest };
         if split && !(self.b.mi.skip && inter) {
-            let a = match self.above {
-                Some(m) if m.inter => MI_W[m.size as usize],
-                Some(_) => self.above_tx_width(row, col),
-                None => 0,
-            };
-            let l = match self.before {
-                Some(m) if m.inter => MI_H[m.size as usize],
-                Some(_) => self.left_tx_height(row, col),
-                None => 0,
-            };
-            let ctx = (a >= 1 << (TX_WIDTH_LOG2[largest] - 2)) as usize
-                + (l >= 1 << (TX_HEIGHT_LOG2[largest] - 2)) as usize;
-            let depth = match MAX_TX_DEPTH[size] {
-                4 => self.c.sym.read(&mut self.c.cdf.tx_64x64[ctx]),
-                3 => self.c.sym.read(&mut self.c.cdf.tx_32x32[ctx]),
-                2 => self.c.sym.read(&mut self.c.cdf.tx_16x16[ctx]),
-                _ => self.c.sym.read(&mut self.c.cdf.tx_8x8[ctx]),
-            };
+            let depth = self.transform_depth(row, col, largest, size);
             for _ in 0..depth {
                 tx = SPLIT_TX[tx] as usize;
             }
         }
         self.b.tx = tx;
         self.fill_inter_tx(row, col, w4, h4, tx);
+    }
+
+    fn transform_depth(&mut self, row: usize, col: usize, largest: usize, size: usize) -> usize {
+        let a = match self.above {
+            Some(m) if m.inter => MI_W[m.size as usize],
+            Some(_) => self.above_tx_width(row, col),
+            None => 0,
+        };
+        let l = match self.before {
+            Some(m) if m.inter => MI_H[m.size as usize],
+            Some(_) => self.left_tx_height(row, col),
+            None => 0,
+        };
+        let ctx = (a >= 1 << (TX_WIDTH_LOG2[largest] - 2)) as usize
+            + (l >= 1 << (TX_HEIGHT_LOG2[largest] - 2)) as usize;
+        match MAX_TX_DEPTH[size] {
+            4 => self.c.sym.read(&mut self.c.cdf.tx_64x64[ctx]),
+            3 => self.c.sym.read(&mut self.c.cdf.tx_32x32[ctx]),
+            2 => self.c.sym.read(&mut self.c.cdf.tx_16x16[ctx]),
+            _ => self.c.sym.read(&mut self.c.cdf.tx_8x8[ctx]),
+        }
     }
     fn var_tx_size(&mut self, row: usize, col: usize, tx: usize, depth: usize) {
         if row >= self.h.mi_rows || col >= self.h.mi_cols {

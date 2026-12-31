@@ -1,5 +1,5 @@
 //! Deblocking (section 7.14 of the specification).
-use super::block::{Mi, modes};
+use super::block::{Maps, Mi, modes};
 use super::header::{Header, SEG_LF, Sequence};
 use super::tables::*;
 use crate::planar::Plane;
@@ -53,14 +53,12 @@ fn level(h: &Header, index: usize, segment: usize, r: usize, mode: usize, delta:
 /// the rows of 4x4 samples of each plane that are finished. The last one of
 /// those before `end`, a multiple of 64 lines or the end of the frame, is left
 /// out: intra prediction still needs it.
-#[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
     planes: &mut [Plane<Writer<u16>>; 3],
-    mi: &[Mi],
+    maps: &Maps,
     lf_tx: &[Vec<u8>; 2],
-    stride: usize,
     done: &mut [usize; 3],
     end: usize,
 ) {
@@ -72,7 +70,6 @@ pub fn filter(
             continue;
         }
         let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
-        let tx_map = &lf_tx[(plane > 0) as usize];
         // Units of 4x4 samples with a sample inside the picture.
         let cols = h.width.div_ceil(4).div_ceil(1 << sx);
         let mut rows = h.height.div_ceil(4).div_ceil(1 << sy);
@@ -81,63 +78,100 @@ pub fn filter(
         }
         for pass in 0..2 {
             let levels = Levels::new(h, if plane == 0 { pass } else { plane + 1 });
+
+            let scan = Scan {
+                maps,
+                plane,
+                sx,
+                sy,
+                tx_map: &lf_tx[(plane > 0) as usize],
+                depth: s.depth,
+                levels,
+                pass,
+            };
             for y in *done..rows {
-                if pass == 1 && y == 0 {
-                    continue;
-                }
-                let mut x = 0;
-                while x < cols {
-                    let at = (y << sy | sy) * stride + (x << sx | sx);
-                    let tx = tx_map[y * stride + x] as usize;
-                    let (across, size) = if pass == 0 {
-                        (TX_WIDTH_LOG2[tx], x)
-                    } else {
-                        (TX_HEIGHT_LOG2[tx], y)
-                    };
-                    // Walk along a row, one transform or one unit at a time.
-                    let step = if pass == 0 { 1 << across >> 2 } else { 1 };
-                    let on_edge = size > 0 && size & ((1 << across >> 2) - 1) == 0;
-                    if on_edge {
-                        let m = &mi[at];
-                        let back = if pass == 0 { 1 << sx } else { stride << sy };
-                        let previous = &mi[at - back];
-                        let area = SUBSAMPLED_SIZE[m.size as usize][sx][sy] as usize;
-                        let block = if pass == 0 { MI_W[area] } else { MI_H[area] } as usize;
-                        let apply = size & (block - 1) == 0 || !m.skip || m.refs[0] <= 0;
-                        let mut level = if apply { levels.of(m) } else { 0 };
-                        if apply && level == 0 {
-                            level = levels.of(previous);
-                        }
-                        if level > 0 {
-                            let other = if pass == 0 {
-                                TX_WIDTH_LOG2[tx_map[y * stride + x - 1] as usize]
-                            } else {
-                                TX_HEIGHT_LOG2[tx_map[(y - 1) * stride + x] as usize]
-                            };
-                            let most = if plane == 0 { 4 } else { 3 };
-                            let size = across.min(other).min(most);
-                            let taps = match (size, plane) {
-                                (2, _) => 4,
-                                (_, 1..) => 6,
-                                (3, _) => 8,
-                                _ => 16,
-                            };
-                            let edge = Edge::new(level, h.lf_sharp, s.depth);
-                            let at = y * 4 * p.stride + x * 4;
-                            let step = if pass == 0 {
-                                [1, p.stride]
-                            } else {
-                                [p.stride, 1]
-                            };
-                            let (data, start) = p.data.tail();
-                            smooth(data, at - start, step, taps, edge);
-                        }
-                    }
-                    x += step;
-                }
+                scan.row(p, y, cols);
             }
         }
         *done = rows
+    }
+}
+
+/// One plane in a vertical or horizontal pass.
+struct Scan<'a> {
+    maps: &'a Maps,
+    plane: usize,
+    sx: usize,
+    sy: usize,
+    tx_map: &'a [u8],
+    depth: usize,
+    levels: Levels<'a>,
+    pass: usize,
+}
+impl Scan<'_> {
+    fn row(&self, p: &mut Plane<Writer<u16>>, y: usize, cols: usize) {
+        let pass = self.pass;
+        let stride = self.maps.stride;
+        if pass == 1 && y == 0 {
+            return;
+        }
+        let mut x = 0;
+        while x < cols {
+            let tx = self.tx_map[y * stride + x] as usize;
+            let (across, size) = if pass == 0 {
+                (TX_WIDTH_LOG2[tx], x)
+            } else {
+                (TX_HEIGHT_LOG2[tx], y)
+            };
+            // Walk along a row, one transform or one unit at a time.
+            let step = if pass == 0 { 1 << across >> 2 } else { 1 };
+            let on_edge = size > 0 && size & ((1 << across >> 2) - 1) == 0;
+            if on_edge {
+                self.filter_edge(p, x, y, size, across);
+            }
+            x += step;
+        }
+    }
+    fn filter_edge(&self, p: &mut Plane<Writer<u16>>, x: usize, y: usize, size: usize, across: u8) {
+        let (sx, sy, plane, pass) = (self.sx, self.sy, self.plane, self.pass);
+        let (mi, stride) = (&self.maps.mi, self.maps.stride);
+        let tx_map = self.tx_map;
+        let levels = &self.levels;
+        let at = (y << sy | sy) * stride + (x << sx | sx);
+        let m = &mi[at];
+        let back = if pass == 0 { 1 << sx } else { stride << sy };
+        let previous = &mi[at - back];
+        let area = SUBSAMPLED_SIZE[m.size as usize][sx][sy] as usize;
+        let block = if pass == 0 { MI_W[area] } else { MI_H[area] } as usize;
+        let apply = size & (block - 1) == 0 || !m.skip || m.refs[0] <= 0;
+        let mut level = if apply { levels.of(m) } else { 0 };
+        if apply && level == 0 {
+            level = levels.of(previous);
+        }
+        if level > 0 {
+            let other = if pass == 0 {
+                TX_WIDTH_LOG2[tx_map[y * stride + x - 1] as usize]
+            } else {
+                TX_HEIGHT_LOG2[tx_map[(y - 1) * stride + x] as usize]
+            };
+            let most = if plane == 0 { 4 } else { 3 };
+            let size = across.min(other).min(most);
+            let taps = match (size, plane) {
+                (2, _) => 4,
+                (_, 1..) => 6,
+                (3, _) => 8,
+                _ => 16,
+            };
+            let edge = Edge::new(level, levels.h.lf_sharp, self.depth);
+            let at = y * 4 * p.stride + x * 4;
+            let step = if pass == 0 {
+                [1, p.stride]
+            } else {
+                [p.stride, 1]
+            };
+            let (data, start) = p.data.tail();
+            smooth(data, at - start, step, taps, edge);
+        }
     }
 }
 /// Limits deciding how an edge is filtered.
@@ -183,12 +217,9 @@ fn spread(a: L, b: L, high: L) -> L {
 /// Average each of the `n` lines on both sides of an edge with those around
 /// it, the `2 * twice + 1` nearest of which count twice.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn average(
-    p: &[L; 7],
-    q: &[L; 7],
-    np: &mut [L; 7],
-    nq: &mut [L; 7],
+    [p, q]: [&[L; 7]; 2],
+    [np, nq]: [&mut [L; 7]; 2],
     n: i32,
     twice: i32,
     shift: u32,
@@ -294,13 +325,13 @@ vectorized! {
         }
         if flat != [0; 4] {
             if taps == 6 {
-                average(&p, &q, &mut np, &mut nq, 2, 1, 3, flat);
+                average([&p, &q], [&mut np, &mut nq], 2, 1, 3, flat);
             } else {
-                average(&p, &q, &mut np, &mut nq, 3, 0, 3, flat);
+                average([&p, &q], [&mut np, &mut nq], 3, 0, 3, flat);
             }
         }
         if flat2 != [0; 4] {
-            average(&p, &q, &mut np, &mut nq, 6, 1, 4, flat2);
+            average([&p, &q], [&mut np, &mut nq], 6, 1, 4, flat2);
         }
         let n = if flat2 != [0; 4] { 6 } else if flat != [0; 4] { reach.min(4) - 1 } else { 2 };
         for i in 0..n {
@@ -308,6 +339,18 @@ vectorized! {
                 data[at + i * across + j * along] = nq[i][j] as u16;
                 data[at - (i + 1) * across + j * along] = np[i][j] as u16;
             }
+        }
+    }
+}
+
+#[test]
+fn smooth_preserves_flat_edges_at_all_reaches_and_depths() {
+    for depth in [8, 10, 12] {
+        let mid = 1 << (depth - 1);
+        for taps in [4, 6, 8, 16] {
+            let mut samples = [mid; 64];
+            smooth(&mut samples, 8, [1, 16], taps, Edge::new(31, 4, depth));
+            assert_eq!(samples, [mid; 64]);
         }
     }
 }

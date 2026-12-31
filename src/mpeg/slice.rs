@@ -99,8 +99,7 @@ impl Coded<'_> {
         &self,
         current: &Current,
         place: (usize, usize),
-        kind: usize,
-        d: usize,
+        (kind, d): (usize, usize),
         m: &Motion,
         out: &mut Block,
         average: bool,
@@ -116,7 +115,7 @@ impl Coded<'_> {
         if p.structure == FRAME {
             let old = old?;
             if kind == 2 {
-                self.predict(old, None, (x, y), m.vectors[0][d], all, out, average);
+                self.predict((old, None), (x, y), m.vectors[0][d], all, out, average);
                 return Some(());
             }
             for r in 0..2 {
@@ -127,15 +126,15 @@ impl Coded<'_> {
                 };
                 if kind == 1 {
                     let f = Some(m.select[r][d]);
-                    self.predict(old, f, (x, y / 2), m.vectors[r][d], lines, out, average);
+                    self.predict((old, f), (x, y / 2), m.vectors[r][d], lines, out, average);
                     continue;
                 }
                 // Dual prime: the same field first, then the opposite one.
                 let base = m.vectors[0][d];
-                self.predict(old, Some(r), (x, y / 2), base, lines, out, false);
+                self.predict((old, Some(r)), (x, y / 2), base, lines, out, false);
                 let far = if p.top_first == (r == 0) { 1 } else { 3 };
                 let v = other(base, m.vectors[1][d], far, r);
-                self.predict(old, Some(1 - r), (x, y / 2), v, lines, out, true);
+                self.predict((old, Some(1 - r)), (x, y / 2), v, lines, out, true);
             }
             return Some(());
         }
@@ -152,8 +151,7 @@ impl Coded<'_> {
             1 => {
                 let f = m.select[0][d];
                 self.predict(
-                    source(f)?,
-                    Some(f),
+                    (source(f)?, Some(f)),
                     (x, y),
                     m.vectors[0][d],
                     all,
@@ -171,8 +169,7 @@ impl Coded<'_> {
                     };
                     let at = (x, y + 8 * r);
                     self.predict(
-                        source(f)?,
-                        Some(f),
+                        (source(f)?, Some(f)),
                         at,
                         m.vectors[r][d],
                         lines,
@@ -183,9 +180,9 @@ impl Coded<'_> {
             }
             _ => {
                 let base = m.vectors[0][d];
-                self.predict(source(own)?, Some(own), (x, y), base, all, out, false);
+                self.predict((source(own)?, Some(own)), (x, y), base, all, out, false);
                 let v = other(base, m.vectors[1][d], 1, own);
-                self.predict(source(1 - own)?, Some(1 - own), (x, y), v, all, out, true);
+                self.predict((source(1 - own)?, Some(1 - own)), (x, y), v, all, out, true);
             }
         }
         Some(())
@@ -372,10 +369,10 @@ impl Coded<'_> {
         out: &mut Block,
     ) -> Option<()> {
         if mode & 8 != 0 {
-            self.motion(current, place, kind, 0, m, out, false)?
+            self.motion(current, place, (kind, 0), m, out, false)?
         }
         if mode & 4 != 0 {
-            self.motion(current, place, kind, 1, m, out, mode & 8 != 0)?
+            self.motion(current, place, (kind, 1), m, out, mode & 8 != 0)?
         }
         Some(())
     }
@@ -398,7 +395,7 @@ impl Coded<'_> {
                 let place = (i % self.s.columns, i / self.s.columns);
                 let mut out: Block = [[128; 256]; 3];
                 let d = usize::from(self.p.kind == 3 && self.refs[0].is_none());
-                let _ = self.motion(current, place, still, d, &m, &mut out, false);
+                let _ = self.motion(current, place, (still, d), &m, &mut out, false);
                 self.put(current, place, &out);
                 count += 1;
             }

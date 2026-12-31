@@ -177,7 +177,6 @@ fn luma(d: &mut [u16], edge: Edge, beta: i32) {
         }
     }
 }
-#[allow(clippy::too_many_arguments)]
 fn chroma(d: &mut [u16], edge: Edge, lines: usize) {
     let Edge {
         at,

@@ -59,16 +59,13 @@ fn scaling(points: &[[u8; 2]], depth: usize) -> Vec<u8> {
         })
         .collect()
 }
-/// Add grain to a picture of the given size.
-pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usize) {
+
+fn templates(g: &Grain, s: &Sequence, used: [bool; 3]) -> [Box<Template>; 3] {
     let depth = s.depth;
     let up = depth as u32 - 8;
     let low = -(128 << up);
     let limit = move |v: i32| v.clamp(low, -low - 1);
     let (sx, sy) = (s.sx, s.sy);
-    let used: [bool; 3] = std::array::from_fn(|p| {
-        p < s.planes() && (!g.points[p].is_empty() || p > 0 && g.from_luma)
-    });
     let size = [
         if sx == 1 { 44 } else { COLS },
         if sy == 1 { 38 } else { ROWS },
@@ -96,7 +93,7 @@ pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usiz
             }
         }
     }
-    let mut chroma = [1, 2].map(|p| {
+    let chroma = [1, 2].map(|p| {
         let seed = g.seed ^ [0xb524, 0x49d8][p - 1];
         let mut t = noise(g, depth, seed, used[p], size);
         let c = &g.coeffs[p];
@@ -120,6 +117,67 @@ pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usiz
         }
         t
     });
+
+    let [cb, cr] = chroma;
+    [luma, cb, cr]
+}
+
+type Stripes = [[Vec<i16>; 2]; 3];
+fn fill_stripes(
+    g: &Grain,
+    s: &Sequence,
+    templates: &[Box<Template>; 3],
+    used: [bool; 3],
+    stripes: &mut Stripes,
+    n: usize,
+    w: usize,
+) {
+    let depth = s.depth;
+    let up = depth as u32 - 8;
+    let low = -(128 << up);
+    let limit = move |v: i32| v.clamp(low, -low - 1);
+    let (sx, sy) = (s.sx, s.sy);
+    let wide = w + 64;
+    let mut random =
+        Random(g.seed ^ ((((n * 37 + 178) & 255) << 8) as u32) ^ ((n * 173 + 105) & 255) as u32);
+    for s in &mut *stripes {
+        s.swap(0, 1);
+    }
+    for x in (0..w.div_ceil(2)).step_by(16) {
+        let r = random.get(8);
+        let (ox, oy) = (r >> 4, r & 15);
+        for p in 0..3 {
+            if !used[p] {
+                continue;
+            }
+            let (sx, sy) = if p > 0 { (sx, sy) } else { (0, 0) };
+            let from_x = if sx == 1 { 6 + ox } else { 9 + ox * 2 };
+            let from_y = if sy == 1 { 6 + oy } else { 9 + oy * 2 };
+            let at = (x * 2) >> sx;
+            for i in 0..34 >> sy {
+                let src = &templates[p][from_y + i][from_x..][..34 >> sx];
+                let line = &mut stripes[p][1][i * wide + at..][..34 >> sx];
+                let mut keep = [0i16; 2];
+                let overlap = if g.overlap && x > 0 { 2 >> sx } else { 0 };
+                keep[..overlap].copy_from_slice(&line[..overlap]);
+                line.copy_from_slice(src);
+                for j in 0..overlap {
+                    line[j] = limit(mix(keep[j], src[j], j, sx)) as i16;
+                }
+            }
+        }
+    }
+}
+/// Add grain to a picture of the given size.
+pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usize) {
+    let depth = s.depth;
+    let up = depth as u32 - 8;
+    let low = -(128 << up);
+    let limit = move |v: i32| v.clamp(low, -low - 1);
+    let (sx, sy) = (s.sx, s.sy);
+    let used: [bool; 3] = std::array::from_fn(|p| {
+        p < s.planes() && (!g.points[p].is_empty() || p > 0 && g.from_luma)
+    });
     let tables: [Vec<u8>; 3] =
         std::array::from_fn(|p| scaling(&g.points[if g.from_luma { 0 } else { p }], depth));
     let [max_y, max_uv] = if g.clip {
@@ -129,43 +187,14 @@ pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usiz
         [(256 << up) - 1; 2]
     };
     let min = if g.clip { 16 << up } else { 0 };
-    let [cb, cr] = &mut chroma;
-    let templates = [&*luma, &**cb, &**cr];
+
+    let templates = templates(g, s, used);
     // Noise of two consecutive stripes; the overlap needs both.
     let wide = w + 64;
     let mut stripes = [0, 1, 2].map(|_| [vec![0i16; wide * 34], vec![0i16; wide * 34]]);
     let mut average = vec![0u16; w + 2];
     for (n, top) in (0..h).step_by(32).enumerate() {
-        let mut random = Random(
-            g.seed ^ ((((n * 37 + 178) & 255) << 8) as u32) ^ ((n * 173 + 105) & 255) as u32,
-        );
-        for s in &mut stripes {
-            s.swap(0, 1);
-        }
-        for x in (0..w.div_ceil(2)).step_by(16) {
-            let r = random.get(8);
-            let (ox, oy) = (r >> 4, r & 15);
-            for p in 0..3 {
-                if !used[p] {
-                    continue;
-                }
-                let (sx, sy) = if p > 0 { (sx, sy) } else { (0, 0) };
-                let from_x = if sx == 1 { 6 + ox } else { 9 + ox * 2 };
-                let from_y = if sy == 1 { 6 + oy } else { 9 + oy * 2 };
-                let at = (x * 2) >> sx;
-                for i in 0..34 >> sy {
-                    let src = &templates[p][from_y + i][from_x..][..34 >> sx];
-                    let line = &mut stripes[p][1][i * wide + at..][..34 >> sx];
-                    let mut keep = [0i16; 2];
-                    let overlap = if g.overlap && x > 0 { 2 >> sx } else { 0 };
-                    keep[..overlap].copy_from_slice(&line[..overlap]);
-                    line.copy_from_slice(src);
-                    for j in 0..overlap {
-                        line[j] = limit(mix(keep[j], src[j], j, sx)) as i16;
-                    }
-                }
-            }
-        }
+        fill_stripes(g, s, &templates, used, &mut stripes, n, w);
         // Chroma scaling depends on luma without grain.
         for p in [1, 2, 0] {
             if !used[p] {
@@ -245,5 +274,37 @@ vectorized! {
             let noise = (table[at as usize & mask] as i32 * *g as i32 + half) >> shift;
             *v = (*v as i32 + noise).clamp(range[0], range[1]) as u16;
         }
+    }
+}
+
+#[test]
+fn grain_respects_inactive_chroma_and_padding_in_odd_stripes() {
+    let g = Grain {
+        seed: 17,
+        scaling_shift: 8,
+        coeff_shift: 6,
+        overlap: true,
+        points: [vec![[0, 100]], vec![], vec![]],
+        ..Grain::default()
+    };
+    let s = Sequence {
+        depth: 10,
+        sx: 1,
+        sy: 1,
+        ..Sequence::default()
+    };
+    let mut planes = std::array::from_fn(|_| Plane {
+        w: 35,
+        h: 33,
+        stride: 40,
+        data: vec![500; 40 * 33],
+    });
+    apply(&g, &s, &mut planes, 35, 33);
+    assert!(planes[0].row(32)[..35].iter().any(|&v| v != 500));
+    for y in 0..33 {
+        assert_eq!(planes[0].row(y)[35..], [500; 5]);
+    }
+    for p in &planes[1..] {
+        assert!(p.data.iter().all(|&v| v == 500));
     }
 }

@@ -6,23 +6,19 @@ macro_rules! vectorized {
     ($($(#[$meta:meta])* $vis:vis fn $name:ident $(<const $g:ident: usize>)?
         ($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block)*) => {$(
         $(#[$meta])*
-        #[allow(clippy::too_many_arguments)]
         $vis fn $name $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? {
             #[inline(always)]
-            #[allow(clippy::too_many_arguments)]
             fn body $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? $body
             #[cfg(target_arch = "x86_64")]
             {
                 #[target_feature(enable = "avx2")]
-                #[allow(clippy::too_many_arguments)]
                 fn wide $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? {
                     body $(::<$g>)? ($($arg),*)
                 }
                 if std::arch::is_x86_feature_detected!("avx2") {
                     // SAFETY: the processor supports AVX2.
-                    #[allow(unsafe_code, clippy::let_unit_value)]
-                    let done = unsafe { wide $(::<$g>)? ($($arg),*) };
-                    return done;
+                    #[allow(unsafe_code)]
+                    return unsafe { wide $(::<$g>)? ($($arg),*) };
                 }
             }
             body $(::<$g>)? ($($arg),*)
@@ -194,7 +190,6 @@ pub(crate) fn signed_mut(v: &mut [u16]) -> &mut [i16] {
 }
 /// Weighted sums of `T` values, an even number, which lie `step` apart in
 /// `src`, for a block of `w * h`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn weigh<const T: usize>(
     src: &[i16],
     (stride, step): (usize, usize),
@@ -233,7 +228,6 @@ fn weigh_line<const T: usize>(
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 fn weigh_wide<const T: usize>(
     src: &[i16],
     (stride, step): (usize, usize),

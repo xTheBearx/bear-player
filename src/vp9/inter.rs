@@ -98,7 +98,8 @@ pub fn predict(
         }
     }
     let filter = &TAPS[(m.filter as usize & 3) * 16..][..16];
-    for plane in 0..3 {
+
+    for (plane, dest) in planes.iter_mut().enumerate() {
         let (sx, sy) = h.format.sub(plane);
         let (bw, bh) = ((8 * wide) >> sx, (8 * high) >> sy);
         let (x, y) = ((8 * col) >> sx, (8 * row) >> sy);
@@ -130,8 +131,8 @@ pub fn predict(
                     second: i == 1,
                     max: (1 << h.format.depth) - 1,
                 };
-                let stride = planes[plane].stride;
-                let out = (planes[plane].from(x, y), stride);
+                let stride = dest.stride;
+                let out = (dest.from(x, y), stride);
                 if scale.same() {
                     let limits = [source.w, source.h];
                     let filters =
@@ -140,7 +141,15 @@ pub fn predict(
                     mc::put(source, limits, out, place, mv, filters, &mut buffers.plain);
                 } else {
                     let luma = [x << sx, y << sy];
-                    scaled(source, out, place, luma, mv, scale, filter, buffers);
+
+                    let sampling = Sampling {
+                        place,
+                        luma,
+                        mv,
+                        scale,
+                        filter,
+                    };
+                    sampling.scaled(source, out, buffers);
                 }
             };
             let mv = &m.mv[i];
@@ -165,52 +174,60 @@ pub fn predict(
     }
     Some(())
 }
-/// Predict from a reference of another size.
-#[allow(clippy::too_many_arguments)]
-fn scaled(
-    source: &Plane<&[u16]>,
-    (out, stride): (&mut [u16], usize),
-    p: Place,
+
+struct Sampling<'a> {
+    place: Place,
     luma: [usize; 2],
     mv: [i32; 2],
     scale: Scale,
-    filter: &[[i16; 8]],
-    b: &mut Buffers,
-) {
-    let [w, h] = p.size;
-    let start = |at: usize, luma: usize, mv: i32, s: i64| {
-        let base = (at as i64 * s) >> 14;
-        let fraction = ((16 * luma as i64 * s) >> 14) & 15;
-        (base << 4) + ((mv as i64 * s) >> 14) + fraction
-    };
-    let (step_x, step_y) = ((16 * scale.x) >> 14, (16 * scale.y) >> 14);
-    let x = start(p.at[0], luma[0], mv[0], scale.x);
-    let y = start(p.at[1], luma[1], mv[1], scale.y);
-    let lines = ((((h as i64 - 1) * step_y + 15) >> 4) + 8) as usize;
-    b.tall.resize(TALL * ROW, 0);
-    let (last_x, last_y) = (source.w as i64 - 1, source.h as i64 - 1);
-    for (r, o) in b.tall.chunks_mut(ROW).take(lines).enumerate() {
-        let line = source.row(((y >> 4) + r as i64 - 3).clamp(0, last_y) as usize);
-        for (c, o) in o[..w].iter_mut().enumerate() {
-            let at = x + step_x * c as i64;
-            let f = &filter[at as usize & 15];
-            let mut sum = 0;
-            for (k, f) in f.iter().enumerate() {
-                let s = line[((at >> 4) + k as i64 - 3).clamp(0, last_x) as usize];
-                sum += s as i32 * *f as i32;
+    filter: &'a [[i16; 8]],
+}
+impl Sampling<'_> {
+    /// Predict from a reference of another size.
+
+    fn scaled(self, source: &Plane<&[u16]>, (out, stride): (&mut [u16], usize), b: &mut Buffers) {
+        let Self {
+            place: p,
+            luma,
+            mv,
+            scale,
+            filter,
+        } = self;
+        let [w, h] = p.size;
+        let start = |at: usize, luma: usize, mv: i32, s: i64| {
+            let base = (at as i64 * s) >> 14;
+            let fraction = ((16 * luma as i64 * s) >> 14) & 15;
+            (base << 4) + ((mv as i64 * s) >> 14) + fraction
+        };
+        let (step_x, step_y) = ((16 * scale.x) >> 14, (16 * scale.y) >> 14);
+        let x = start(p.at[0], luma[0], mv[0], scale.x);
+        let y = start(p.at[1], luma[1], mv[1], scale.y);
+        let lines = ((((h as i64 - 1) * step_y + 15) >> 4) + 8) as usize;
+        b.tall.resize(TALL * ROW, 0);
+        let (last_x, last_y) = (source.w as i64 - 1, source.h as i64 - 1);
+        for (r, o) in b.tall.chunks_mut(ROW).take(lines).enumerate() {
+            let line = source.row(((y >> 4) + r as i64 - 3).clamp(0, last_y) as usize);
+            for (c, o) in o[..w].iter_mut().enumerate() {
+                let at = x + step_x * c as i64;
+                let f = &filter[at as usize & 15];
+                let mut sum = 0;
+                for (k, f) in f.iter().enumerate() {
+                    let s = line[((at >> 4) + k as i64 - 3).clamp(0, last_x) as usize];
+                    sum += s as i32 * *f as i32;
+                }
+                finish::<0>(o, sum, p.max);
             }
-            finish::<0>(o, sum, p.max);
         }
-    }
-    let lines = out.chunks_mut(stride);
-    for (r, o) in lines.take(h).enumerate() {
-        let at = (y & 15) + step_y * r as i64;
-        let f = &filter[at as usize & 15];
-        let src = &b.tall[(at >> 4) as usize * ROW..];
-        if p.second {
-            across::<1>(src, ROW, f, &mut o[..w], p.max);
-        } else {
-            across::<0>(src, ROW, f, &mut o[..w], p.max);
+        let lines = out.chunks_mut(stride);
+        for (r, o) in lines.take(h).enumerate() {
+            let at = (y & 15) + step_y * r as i64;
+            let f = &filter[at as usize & 15];
+            let src = &b.tall[(at >> 4) as usize * ROW..];
+            if p.second {
+                across::<1>(src, ROW, f, &mut o[..w], p.max);
+            } else {
+                across::<0>(src, ROW, f, &mut o[..w], p.max);
+            }
         }
     }
 }

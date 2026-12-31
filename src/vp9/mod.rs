@@ -4,6 +4,8 @@
 //! after this one was. Jobs that run side by side therefore parse a frame as
 //! a whole before they reconstruct it, while other jobs parse the next.
 mod block;
+mod decode;
+use decode::Schedule;
 mod deblock;
 mod hardware;
 mod header;
@@ -184,7 +186,15 @@ impl Decoder {
         let run = |(task, after, data, order): (Task, Promise<Probs>, Vec<u8>, Order), shop| {
             crew.run(move |stop| {
                 let shop: Arc<Shop> = shop;
-                task.run(&data, &shop, order, after, Some(stop))
+                task.run(
+                    &data,
+                    &shop,
+                    Schedule {
+                        order,
+                        stop: Some(stop),
+                    },
+                    after,
+                )
             })
         };
         for data in frames(data)? {
@@ -216,7 +226,15 @@ impl Decoder {
         let (mut m, shop) = (m.apart(), self.shop.clone());
         Some(crew.run(move |stop| {
             if let Some((task, after, data, order)) = last {
-                task.run(&data, &shop, order, after, Some(stop))?
+                task.run(
+                    &data,
+                    &shop,
+                    Schedule {
+                        order,
+                        stop: Some(stop),
+                    },
+                    after,
+                )?
             }
             for t in before {
                 t.wait()?
@@ -239,7 +257,15 @@ impl Decoder {
                 Next::Decode(h) => {
                     let (task, outcome, after) = self.prepare(*h)?;
                     let h = task.h.clone();
-                    task.run(data, &self.shop, Order::Tiles, after, None)?;
+                    task.run(
+                        data,
+                        &self.shop,
+                        Schedule {
+                            order: Order::Tiles,
+                            stop: None,
+                        },
+                        after,
+                    )?;
                     if h.show {
                         shown = Some(outcome.frame.clone())
                     }
@@ -388,208 +414,6 @@ fn frames(mut data: &[u8]) -> Option<Vec<&[u8]>> {
     }
     Some(out)
 }
-/// Where the superblock rows of a frame begin and end in the log.
-#[derive(Clone, Copy)]
-struct Part {
-    blocks: usize,
-    /// First column of the tile.
-    start: usize,
-}
-impl Task {
-    /// Decode a frame. None if it is damaged.
-    fn run(
-        mut self,
-        data: &[u8],
-        shop: &Shop,
-        order: Order,
-        after: Promise<Probs>,
-        stop: Option<&Arc<AtomicBool>>,
-    ) -> Option<()> {
-        let mut work = shop.tools.take::<Work>();
-        let mut buffers = shop.tools.take::<inter::Buffers>();
-        let done = self.decode(data, order, after, stop, &mut work, &mut buffers);
-        if done.is_some() {
-            work.log.rewind()
-        } else {
-            work.log.clear()
-        }
-        shop.tools.give(work);
-        shop.tools.give(buffers);
-        done
-    }
-    fn decode(
-        &mut self,
-        data: &[u8],
-        order: Order,
-        after: Promise<Probs>,
-        stop: Option<&Arc<AtomicBool>>,
-        work: &mut Work,
-        buffers: &mut inter::Buffers,
-    ) -> Option<()> {
-        let stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
-        self.mi.cells.from(0).fill(Mi::default());
-        let old = self.probs.get()?;
-        let mut probs = old.clone();
-        let mut r = Reader::new(data.get(self.h.compressed.clone())?);
-        if r.flag() {
-            return None;
-        }
-        let h = &mut self.h;
-        probs.read(&mut r, &mut h.modes)?;
-        if !r.intact() {
-            return None;
-        }
-        let h = &*h;
-        let mut data = data.get(h.compressed.end..)?;
-        let adapts = !h.error_resilient && !h.parallel;
-        let mut after = Some(after);
-        if !adapts && order == Order::Rows {
-            after.take()?.keep(probs.clone())
-        }
-        work.counts.clear();
-        work.above.clear(h.cols);
-        let mut paint = Paint {
-            h,
-            sources: inter::Sources {
-                refs: &self.refs,
-                scales: self.scales,
-            },
-            planes: &mut self.planes,
-            buffers,
-            filter: deblock::Filter::new(h),
-            lines: &self.lines.0,
-            mark: Default::default(),
-            next: 0,
-        };
-        let mut parts: Vec<Part> = vec![];
-        let (cols, rows) = (1 << h.tile_cols, 1 << h.tile_rows);
-        let cut = |i: usize, all: usize, log: usize| ((i * all.div_ceil(8)) >> log << 3).min(all);
-        for tile_row in 0..rows {
-            let (top, bottom) = (
-                cut(tile_row, h.rows, h.tile_rows),
-                cut(tile_row + 1, h.rows, h.tile_rows),
-            );
-            let mut tiles = vec![];
-            let mut fine = true;
-            for col in 0..cols {
-                let tile = cut_tile(&mut data, tile_row + 1 < rows || col + 1 < cols);
-                let r = tile.map(Reader::new).filter(|_| tile != Some(&[]));
-                let Some(mut r) = r.filter(|r| !r.clone().flag()) else {
-                    fine = false;
-                    break;
-                };
-                r.flag();
-                let area = [
-                    cut(col, h.cols, h.tile_cols),
-                    cut(col + 1, h.cols, h.tile_cols),
-                ];
-                tiles.push((r, area))
-            }
-            if !fine && order != Order::Tiles {
-                return None;
-            }
-            let count = tiles.len();
-            // Pairs of a row and the tiles in it, in either order.
-            let steps = (bottom - top).div_ceil(8);
-            for k in 0..steps * count {
-                let (row, tile) = match order {
-                    Order::Tiles => (k % steps, k / steps),
-                    _ => (k / count, k % count),
-                };
-                let row = top + row * 8;
-                let end = (row + 8).min(h.rows);
-                let (r, [start, stop]) = &mut tiles[tile];
-                let mut t = Tile {
-                    h,
-                    probs: &probs,
-                    w: work,
-                    mi: &mut self.mi.cells,
-                    old_mi: self.old_mi.as_ref().map_or(&[], |m| m.get(end)),
-                    segments: self.segments.as_ref().map_or(&[], |m| m.get(end)),
-                    r: r.clone(),
-                    left: Left::default(),
-                    start: *start,
-                    end: *stop,
-                };
-                for col in (*start..*stop).step_by(8) {
-                    t.superblock(row, col)?;
-                    if order != Order::Split {
-                        let blocks = t.w.log.blocks.len();
-                        let part = Part {
-                            blocks,
-                            start: *start,
-                        };
-                        paint.blocks(t.mi.all(), &mut t.w.log, part)?;
-                        t.w.log.rewind();
-                        paint.rewind()
-                    }
-                }
-                if !t.r.intact() {
-                    return None;
-                }
-                *r = t.r;
-                if order == Order::Split {
-                    parts.push(Part {
-                        blocks: work.log.blocks.len(),
-                        start: *start,
-                    })
-                }
-                if order == Order::Tiles || tile + 1 < count {
-                    continue;
-                }
-                if let Some(map) = &mut self.map {
-                    for i in row * h.cols..end * h.cols {
-                        map.cells[i] = self.mi.cells[i].segment
-                    }
-                    map.finish(end, h.cols)
-                }
-                self.mi.finish(end, h.cols);
-                if order == Order::Rows {
-                    paint.finish(self.mi.cells.all(), row)
-                }
-                if stopped() {
-                    return None;
-                }
-            }
-            if !fine {
-                return None;
-            }
-        }
-        if let Some(after) = after {
-            if adapts {
-                probs.adapt(old, &work.counts, h.modes.intra, self.after_key);
-            }
-            after.keep(probs)
-        }
-        let mi = self.mi.cells.all();
-        match order {
-            Order::Tiles => {
-                if let Some(map) = &mut self.map {
-                    for (to, m) in map.cells.from(0).iter_mut().zip(mi) {
-                        *to = m.segment
-                    }
-                }
-                for row in (0..h.rows).step_by(8) {
-                    paint.filter.row(paint.planes, mi, row)
-                }
-            }
-            Order::Rows => (),
-            Order::Split => {
-                let count = cols;
-                for (k, part) in parts.into_iter().enumerate() {
-                    paint.blocks(mi, &mut work.log, part)?;
-                    if k % count + 1 == count {
-                        paint.finish(mi, k / count * 8);
-                        if stopped() {
-                            return None;
-                        }
-                    }
-                }
-            }
-        }
-        Some(())
-    }
-}
 /// Take the data of a tile. All but the last one have a size in front.
 fn cut_tile<'a>(data: &mut &'a [u8], sized: bool) -> Option<&'a [u8]> {
     let mut size = data.len();
@@ -601,54 +425,6 @@ fn cut_tile<'a>(data: &mut &'a [u8], sized: bool) -> Option<&'a [u8]> {
     let (tile, rest) = data.split_at_checked(size)?;
     *data = rest;
     Some(tile)
-}
-/// Reconstructs parsed blocks.
-struct Paint<'a> {
-    h: &'a Header,
-    sources: inter::Sources<'a>,
-    planes: &'a mut [Plane<Writer<u16>>; 3],
-    buffers: &'a mut inter::Buffers,
-    filter: deblock::Filter<'a>,
-    lines: &'a Progress,
-    /// Position in the log and next block.
-    mark: residual::Mark,
-    next: usize,
-}
-impl Paint<'_> {
-    fn rewind(&mut self) {
-        self.mark = Default::default();
-        self.next = 0
-    }
-    /// Reconstruct the blocks of a tile up to a place in the log.
-    fn blocks(&mut self, mi: &[Mi], log: &mut residual::Log, part: Part) -> Option<()> {
-        let h = self.h;
-        while self.next < part.blocks {
-            let at = log.blocks[self.next].map(|v| v as usize);
-            let m = &mi[at[0] * h.cols + at[1]];
-            if m.inter() {
-                inter::predict(h, self.planes, &self.sources, self.buffers, m, at)?
-            }
-            residual::paint(h, self.planes, log, &mut self.mark, m, at, part.start);
-            self.next += 1
-        }
-        Some(())
-    }
-    /// Filter what no prediction needs any more after a row of superblocks,
-    /// and publish what does not change any more.
-    fn finish(&mut self, mi: &[Mi], row: usize) {
-        if row >= 8 {
-            self.filter.row(self.planes, mi, row - 8)
-        }
-        let mut lines = (row * 8).saturating_sub(16);
-        if row + 8 >= self.h.rows {
-            self.filter.row(self.planes, mi, row);
-            lines = usize::MAX
-        }
-        for (i, p) in self.planes.iter_mut().enumerate() {
-            p.open(lines >> self.h.format.sub(i).1)
-        }
-        self.lines.set(lines)
-    }
 }
 /// The meaning of the samples.
 fn signal(m: &Media, format: &Format) -> crate::color::Signal {
@@ -679,3 +455,6 @@ fn output(m: &mut Media, f: &Frame) -> Option<()> {
 pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {
     tables::TAPS.iter()
 }
+
+#[cfg(test)]
+mod tests;

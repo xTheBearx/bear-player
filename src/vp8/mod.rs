@@ -524,7 +524,7 @@ impl Task {
             };
             if let Some(from) = from {
                 let out = (&mut pic, first);
-                motion::inter(out, from, area, x, y, mb, self.version, &mut t.buffers);
+                motion::inter(out, from, area, (x, y), mb, self.version, &mut t.buffers);
             } else {
                 if mb.mode != B_PRED {
                     predict::whole(&mut pic[0], 16 * x, 16 * line, 16, mb.mode);

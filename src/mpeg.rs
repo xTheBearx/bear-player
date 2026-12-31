@@ -180,8 +180,7 @@ impl Params {
 }
 // Average of up to four samples around a half sample position.
 fn fetch(
-    source: &[u8],
-    stride: usize,
+    (source, stride): (&[u8], usize),
     (w, h): (usize, usize),
     (x, y): (i32, i32),
     (bw, bh): (usize, usize),
@@ -327,8 +326,7 @@ impl Coded<'_> {
     /// Predict lines from a frame or from one field of it.
     fn predict(
         &self,
-        source: From<'_>,
-        field: Option<usize>,
+        (source, field): (From<'_>, Option<usize>),
         (x, y): (usize, usize),
         v: Vector,
         lines: Lines,
@@ -357,8 +355,7 @@ impl Coded<'_> {
                 lines.first >> sy
             };
             fetch(
-                plane,
-                stride,
+                (plane, stride),
                 (width, height),
                 (
                     2 * (x >> sx) as i32 + v[0] / (1 << sx),
@@ -501,78 +498,10 @@ impl Decoder {
     }
     fn header(&mut self, m: &mut Media, id: u8, b: &mut Bits) -> Option<()> {
         match id {
-            179 => {
-                let w = b.get(12)?;
-                let h = b.get(12)?;
-                b.skip(4)?;
-                let fps = *[
-                    25.,
-                    24000. / 1001.,
-                    24.,
-                    25.,
-                    30000. / 1001.,
-                    30.,
-                    50.,
-                    60000. / 1001.,
-                    60.,
-                ]
-                .get(b.get(4)?)?;
-                b.skip(30)?;
-                let s = Sequence {
-                    w,
-                    h,
-                    fps,
-                    columns: w.div_ceil(16),
-                    rows: h.div_ceil(16),
-                    second: false,
-                    chroma: 1,
-                };
-                self.matrix = Some(Box::new([DEFAULT, [16; 64], DEFAULT, [16; 64]]));
-                self.matrices(b, false)?;
-                self.sequence = Some(s);
-                self.resize(m)?;
-            }
-            0 => {
-                self.sequence.as_ref()?;
-                b.skip(10)?;
-                let kind = b.get(3)?;
-                if !(1..=3).contains(&kind) {
-                    return None;
-                }
-                b.skip(16)?;
-                self.p = Params {
-                    kind,
-                    ..Default::default()
-                };
-                for i in 0..kind - 1 {
-                    self.p.full[i] = b.flag()?;
-                    self.p.codes[i] = [b.get(3)?; 2]
-                }
-            }
+            179 => self.sequence_header(m, b)?,
+            0 => self.picture_header(b)?,
             181 => match b.get(4)? {
-                1 => {
-                    let s = self.sequence.as_mut()?;
-                    b.skip(8)?;
-                    let progressive = b.flag()?;
-                    s.chroma = b.get(2)?;
-                    if s.chroma == 0 {
-                        s.chroma = 1;
-                        return None;
-                    }
-                    s.w = s.w & 4095 | b.get(2)? << 12;
-                    s.h = s.h & 4095 | b.get(2)? << 12;
-                    b.skip(21)?;
-                    let up = b.get(2)? + 1;
-                    s.fps *= up as f64 / (b.get(5)? + 1) as f64;
-                    s.second = true;
-                    s.columns = s.w.div_ceil(16);
-                    s.rows = if progressive {
-                        s.h.div_ceil(16)
-                    } else {
-                        2 * s.h.div_ceil(32)
-                    };
-                    self.resize(m)?;
-                }
+                1 => self.sequence_extension(m, b)?,
                 2 => {
                     b.skip(3)?;
                     if b.flag()? {
@@ -582,25 +511,7 @@ impl Decoder {
                     }
                 }
                 3 => self.matrices(b, true)?,
-                8 => {
-                    let p = &mut self.p;
-                    for a in p.codes.iter_mut().flatten() {
-                        *a = b.get(4)?
-                    }
-                    p.full = [false; 2];
-                    p.precision = b.get(2)?;
-                    let structure = b.get(2)?;
-                    if structure == 0 {
-                        return None;
-                    }
-                    p.structure = structure;
-                    p.top_first = b.flag()?;
-                    p.simple = b.flag()?;
-                    p.conceal = b.flag()?;
-                    p.nonlinear = b.flag()?;
-                    p.table = b.flag()?;
-                    p.alternate = b.flag()?;
-                }
+                8 => self.picture_extension(b)?,
                 _ => (),
             },
             184 => {
@@ -609,6 +520,100 @@ impl Decoder {
             }
             _ => (),
         }
+        Some(())
+    }
+    fn sequence_header(&mut self, m: &mut Media, b: &mut Bits) -> Option<()> {
+        let w = b.get(12)?;
+        let h = b.get(12)?;
+        b.skip(4)?;
+        let fps = *[
+            25.,
+            24000. / 1001.,
+            24.,
+            25.,
+            30000. / 1001.,
+            30.,
+            50.,
+            60000. / 1001.,
+            60.,
+        ]
+        .get(b.get(4)?)?;
+        b.skip(30)?;
+        let s = Sequence {
+            w,
+            h,
+            fps,
+            columns: w.div_ceil(16),
+            rows: h.div_ceil(16),
+            second: false,
+            chroma: 1,
+        };
+        self.matrix = Some(Box::new([DEFAULT, [16; 64], DEFAULT, [16; 64]]));
+        self.matrices(b, false)?;
+        self.sequence = Some(s);
+        self.resize(m)?;
+        Some(())
+    }
+    fn picture_header(&mut self, b: &mut Bits) -> Option<()> {
+        self.sequence.as_ref()?;
+        b.skip(10)?;
+        let kind = b.get(3)?;
+        if !(1..=3).contains(&kind) {
+            return None;
+        }
+        b.skip(16)?;
+        self.p = Params {
+            kind,
+            ..Default::default()
+        };
+        for i in 0..kind - 1 {
+            self.p.full[i] = b.flag()?;
+            self.p.codes[i] = [b.get(3)?; 2]
+        }
+        Some(())
+    }
+    fn sequence_extension(&mut self, m: &mut Media, b: &mut Bits) -> Option<()> {
+        let s = self.sequence.as_mut()?;
+        b.skip(8)?;
+        let progressive = b.flag()?;
+        s.chroma = b.get(2)?;
+        if s.chroma == 0 {
+            s.chroma = 1;
+            return None;
+        }
+        s.w = s.w & 4095 | b.get(2)? << 12;
+        s.h = s.h & 4095 | b.get(2)? << 12;
+        b.skip(21)?;
+        let up = b.get(2)? + 1;
+        s.fps *= up as f64 / (b.get(5)? + 1) as f64;
+        s.second = true;
+        s.columns = s.w.div_ceil(16);
+        s.rows = if progressive {
+            s.h.div_ceil(16)
+        } else {
+            2 * s.h.div_ceil(32)
+        };
+        self.resize(m)?;
+        Some(())
+    }
+    fn picture_extension(&mut self, b: &mut Bits) -> Option<()> {
+        let p = &mut self.p;
+        for a in p.codes.iter_mut().flatten() {
+            *a = b.get(4)?
+        }
+        p.full = [false; 2];
+        p.precision = b.get(2)?;
+        let structure = b.get(2)?;
+        if structure == 0 {
+            return None;
+        }
+        p.structure = structure;
+        p.top_first = b.flag()?;
+        p.simple = b.flag()?;
+        p.conceal = b.flag()?;
+        p.nonlinear = b.flag()?;
+        p.table = b.flag()?;
+        p.alternate = b.flag()?;
         Some(())
     }
     // Later sequence headers must describe pictures of the same size.

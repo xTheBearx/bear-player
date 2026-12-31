@@ -173,7 +173,14 @@ pub fn parse(t: &mut Tile, m: &Mi, row: usize, col: usize) -> bool {
                 let mut eob = 0;
                 if px < cols && py < rows {
                     let kind = kind(h, m, plane, tx, x, y);
-                    eob = tokens(t, m, plane, tx, kind, px, py & (15 >> sy), n);
+
+                    let block = Transform {
+                        plane,
+                        tx,
+                        kind,
+                        at: [px, py & (15 >> sy)],
+                    };
+                    eob = tokens(t, m, block);
                     t.w.log.eobs.push(eob as u16);
                     if eob > 0 {
                         any = true;
@@ -268,19 +275,24 @@ fn clear(t: &mut Tile, m: &Mi, plane: usize, row: usize, col: usize) {
     t.w.above.nonzero[plane][(col * 2) >> sx..][..w].fill(0);
     t.left.nonzero[plane][((row * 2) >> sy) & (15 >> sy)..][..h].fill(0);
 }
-/// Read and scale the coefficients of a transform block. Returns the position
-/// after the last one.
-#[allow(clippy::too_many_arguments)]
-fn tokens(
-    t: &mut Tile,
-    m: &Mi,
+
+struct Transform {
     plane: usize,
     tx: usize,
     kind: usize,
-    x: usize,
-    y: usize,
-    n: usize,
-) -> usize {
+    at: [usize; 2],
+}
+/// Read and scale the coefficients of a transform block. Returns the position
+/// after the last one.
+
+fn tokens(t: &mut Tile, m: &Mi, block: Transform) -> usize {
+    let Transform {
+        plane,
+        tx,
+        kind,
+        at: [x, y],
+    } = block;
+    let n = 1 << tx;
     let above = t.w.above.nonzero[plane][x..].iter().take(n);
     let above = above.fold(0, |a, b| a | b);
     let left = t.left.nonzero[plane][y..][..n].iter().fold(0, |a, b| a | b);

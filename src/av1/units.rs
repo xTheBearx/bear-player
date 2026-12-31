@@ -33,3 +33,64 @@ fn units_of_both_raw_formats() {
     assert!(units(&[1, 2, 3]).is_none());
     assert!(units(&[]).is_none());
 }
+
+#[test]
+fn reduced_still_requires_complete_dimensions_and_lossless_header() {
+    // Reduced Main profile with four bits per dimension, mono and full range.
+    let data = [24, 12, 254, 16, 208];
+    for end in 0..data.len() {
+        assert!(Sequence::parse(&data[..end]).is_none());
+    }
+    let s = Sequence::parse(&data).unwrap();
+    assert_eq!((s.width, s.height, s.depth), (16, 9, 10));
+    assert!(s.reduced && s.still && s.mono && s.full && s.filter_intra);
+    assert_eq!(s.points, [(0, false)]);
+    // No screen tools, default render size, uniform tile, q=0, no deltas.
+    let payload = [0x10, 0x00, 0xab];
+    let refs = Refs::default();
+    for end in 0..16 {
+        let mut b = Bits {
+            end,
+            ..Bits::new(&payload)
+        };
+        assert!(Header::parse(&mut b, &s, &refs, [0, 0]).is_none());
+    }
+    let mut b = Bits::new(&payload);
+    let h = Header::parse(&mut b, &s, &refs, [0, 0]).unwrap();
+    assert_eq!(h.render, [16, 9]);
+    assert!(h.intra && h.resilient && h.show && h.all_coded_lossless);
+    assert_eq!((h.refresh, h.mi_cols, h.mi_rows), (255, 4, 4));
+    assert_eq!(b.get(8), Some(0xab));
+}
+
+#[test]
+fn existing_frame_ends_before_frame_type_and_model_timing() {
+    let s = Sequence {
+        model: Some([4, 3, 2]),
+        ..Sequence::default()
+    };
+    let mut b = Bits::new(&[0xd9]);
+    let h = Header::parse(&mut b, &s, &Refs::default(), [1, 0]).unwrap();
+    assert_eq!(h.show_existing, Some(5));
+    assert_eq!(b.get(4), Some(9));
+}
+
+#[test]
+fn tile_groups_require_order_and_bounded_sizes() {
+    let mut pending = Pending {
+        header: Header {
+            tile_cols: vec![0, 16, 32],
+            tile_rows: vec![0, 16],
+            tile_bits: 1,
+            tile_size_bytes: 1,
+            ..Header::default()
+        },
+        tiles: vec![],
+    };
+    assert!(pending.group(&[0xe0, 2]).is_none());
+    assert!(pending.group(&[0, 9, 1, 2]).is_none());
+    assert_eq!(pending.group(&[0x80, 1]), Some(false));
+    assert!(pending.group(&[0x80, 1]).is_none());
+    assert_eq!(pending.group(&[0xe0, 2]), Some(true));
+    assert_eq!(pending.tiles, [&[1][..], &[2][..]]);
+}
