@@ -27,15 +27,20 @@ fn sound() -> Vec<u8> {
     let wave = |k| if k % 20 < 10 { 8000i16 } else { -8000 };
     (0..step).flat_map(|k| wave(k).to_le_bytes()).collect()
 }
-fn avi(jpeg: Option<&[u8]>) -> Vec<u8> {
+fn stream(
+    kind: &[u8; 4],
+    codec: &[u8; 4],
+    [scale, rate, count, unit]: [u32; 4],
+    format: &[u8],
+) -> Vec<u8> {
+    let mut h = [&kind[..], codec].concat();
+    h.extend(words(&[0, 0, 0, scale, rate, 0, count, 0, !0, unit, 0, 0]));
+    let list = [chunk(b"strh", &h), chunk(b"strf", format)].concat();
+    chunk(b"LIST", &[&b"strl"[..], &list].concat())
+}
+fn avi_header(jpeg: Option<&[u8]>) -> Vec<u8> {
     let size = W * H * 3;
     let codec = jpeg.map_or(*b"DIB ", |_| *b"MJPG");
-    let stream = |kind: &[u8; 4], codec: &[u8; 4], scale, rate, count, unit, format: &[u8]| {
-        let mut h = [&kind[..], codec].concat();
-        h.extend(words(&[0, 0, 0, scale, rate, 0, count, 0, !0, unit, 0, 0]));
-        let list = [chunk(b"strh", &h), chunk(b"strf", format)].concat();
-        chunk(b"LIST", &[&b"strl"[..], &list].concat())
-    };
     let (w, h, bytes) = (W as u32, H as u32, size as u32);
     let mut picture = words(&[40, w, h, 1 | 24 << 16, 0, bytes]);
     if jpeg.is_some() {
@@ -46,13 +51,17 @@ fn avi(jpeg: Option<&[u8]>) -> Vec<u8> {
     let pcm = words(&[1 | 1 << 16, rate, rate * 2, 2 | 16 << 16]);
     let mut main = words(&[40000, 0, 0, 16, FRAMES as u32, 0, 2, bytes, w, h]);
     main.extend([0; 16]);
-    let head = [
+    [
         b"hdrl".to_vec(),
         chunk(b"avih", &main),
-        stream(b"vids", &codec, 1, FPS as u32, FRAMES as u32, 0, &picture),
-        stream(b"auds", &[0; 4], 2, rate * 2, 4 * rate, 2, &pcm),
+        stream(b"vids", &codec, [1, FPS as u32, FRAMES as u32, 0], &picture),
+        stream(b"auds", &[0; 4], [2, rate * 2, 4 * rate, 2], &pcm),
     ]
-    .concat();
+    .concat()
+}
+fn avi(jpeg: Option<&[u8]>) -> Vec<u8> {
+    let size = W * H * 3;
+    let head = avi_header(jpeg);
     let mut movie = b"movi".to_vec();
     let mut index = vec![];
     for i in 0..FRAMES {
@@ -83,8 +92,7 @@ fn element(id: u32, data: &[u8]) -> Vec<u8> {
 fn number(id: u32, v: u64) -> Vec<u8> {
     element(id, &v.to_be_bytes())
 }
-fn mkv() -> Vec<u8> {
-    let head = element(0x1a45dfa3, &element(0x4282, b"matroska"));
+fn tracks() -> Vec<u8> {
     let size = [number(0xb0, W as u64), number(0xba, H as u64)].concat();
     let video = [
         number(0xd7, 1),
@@ -104,6 +112,10 @@ fn mkv() -> Vec<u8> {
         element(0xae, &video.concat()),
         element(0xae, &audio.concat()),
     ];
+    tracks.concat()
+}
+fn mkv() -> Vec<u8> {
+    let head = element(0x1a45dfa3, &element(0x4282, b"matroska"));
     let length = (1000 * FRAMES / FPS) as f64;
     let info = [
         number(0x2ad7b1, 1_000_000),
@@ -111,7 +123,7 @@ fn mkv() -> Vec<u8> {
     ];
     let mut body = [
         element(0x1549a966, &info.concat()),
-        element(0x1654ae6b, &tracks.concat()),
+        element(0x1654ae6b, &tracks()),
     ]
     .concat();
     for start in (0..FRAMES).step_by(5) {
@@ -137,6 +149,49 @@ fn open(path: &Path) -> Media {
     m.enable_recovery();
     m
 }
+
+fn compare(m: &mut Media, whole: &mut Media, holes: &[(f64, f64)], what: &str) {
+    assert!(
+        !m.missing().is_empty() || m.notice().is_some(),
+        "{what}: not noticed"
+    );
+    for i in 0..FRAMES {
+        let t = (i as f64 + 0.5) / FPS as f64;
+        let near = |&(a, b): &(f64, f64)| t / 4. > a - 0.06 && t / 4. < b + 0.06;
+        if holes.iter().any(near) {
+            continue;
+        }
+        let picture = |m: &mut Media| {
+            let n = m.timeline.frame(t, m.fps);
+            m.prepare(n)
+                .unwrap_or_else(|e| panic!("{what} at {t}: {e}"));
+            m.frames[n.saturating_sub(m.origin()).min(m.frames.len() - 1)][0]
+        };
+        assert_eq!(picture(m), picture(whole), "{what} at {t}");
+        let n = (t * RATE as f64) as usize;
+        assert!(m.sample(n).unwrap()[0].abs() > 0.1, "{what}: silent at {t}");
+        let inside = m.missing().iter().any(|g| g.0 < t && t < g.1);
+        assert!(!inside, "{what}: {t} is there");
+    }
+}
+
+type Missing = (&'static str, Vec<(f64, f64)>, bool);
+// Parts of the file without data. Nothing can tell what raw pictures
+// without a header are, so that is there. The last case has an earlier end.
+fn missing_ranges() -> [Missing; 5] {
+    [
+        ("start", vec![(0.003, 0.3)], false),
+        ("middle", vec![(0.4, 0.6)], false),
+        ("end", vec![(0.7, 1.)], false),
+        (
+            "everywhere",
+            vec![(0.003, 0.2), (0.45, 0.6), (0.8, 1.)],
+            false,
+        ),
+        ("cut", vec![(0.6, 1.)], true),
+    ]
+}
+
 #[test]
 fn missing_parts() {
     let dir = tempfile::tempdir().unwrap();
@@ -147,19 +202,7 @@ fn missing_parts() {
         assert!(whole.missing().is_empty() && whole.notice().is_none());
         let length = whole.duration();
         assert!((length - 4.).abs() < 0.1, "{name} {length}");
-        // Parts of the file without data. Nothing can tell what raw pictures
-        // without a header are, so that is there. The last case has an earlier end.
-        for (case, holes, cut) in [
-            ("start", vec![(0.003, 0.3)], false),
-            ("middle", vec![(0.4, 0.6)], false),
-            ("end", vec![(0.7, 1.)], false),
-            (
-                "everywhere",
-                vec![(0.003, 0.2), (0.45, 0.6), (0.8, 1.)],
-                false,
-            ),
-            ("cut", vec![(0.6, 1.)], true),
-        ] {
+        for (case, holes, cut) in missing_ranges() {
             let mut part = data.clone();
             let place = |v: f64| (data.len() as f64 * v) as usize;
             for &(a, b) in &holes {
@@ -172,28 +215,7 @@ fn missing_parts() {
             std::fs::write(&path, part).unwrap();
             let mut m = open(&path);
             let what = format!("{name}, {case} missing");
-            assert!(
-                !m.missing().is_empty() || m.notice().is_some(),
-                "{what}: not noticed"
-            );
-            for i in 0..FRAMES {
-                let t = (i as f64 + 0.5) / FPS as f64;
-                let near = |&(a, b): &(f64, f64)| t / 4. > a - 0.06 && t / 4. < b + 0.06;
-                if holes.iter().any(near) {
-                    continue;
-                }
-                let picture = |m: &mut Media| {
-                    let n = m.timeline.frame(t, m.fps);
-                    m.prepare(n)
-                        .unwrap_or_else(|e| panic!("{what} at {t}: {e}"));
-                    m.frames[n.saturating_sub(m.origin()).min(m.frames.len() - 1)][0]
-                };
-                assert_eq!(picture(&mut m), picture(&mut whole), "{what} at {t}");
-                let n = (t * RATE as f64) as usize;
-                assert!(m.sample(n).unwrap()[0].abs() > 0.1, "{what}: silent at {t}");
-                let inside = m.missing().iter().any(|g| g.0 < t && t < g.1);
-                assert!(!inside, "{what}: {t} is there");
-            }
+            compare(&mut m, &mut whole, &holes, &what);
         }
     }
 }

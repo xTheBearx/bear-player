@@ -39,6 +39,14 @@ impl Frame {
         for c in &mut self.ch[1..=n] {
             c.dither = (self.e.active && !self.e.dither) || b.flag()?
         }
+        self.dynamic_range(b)?;
+        if self.e.active {
+            self.e.spectral.read(b, self.e.block == 0, n)?;
+        }
+        Some(())
+    }
+
+    fn dynamic_range(&mut self, b: &mut Bits) -> Option<()> {
         // Dynamic range gain, kept until the frame sends another value.
         for k in 0..if self.mode == 0 { 2 } else { 1 } {
             if b.flag()? {
@@ -47,12 +55,8 @@ impl Frame {
                 self.range[k] = (32 + (v & 31)) as f64 / 64. * 2f64.powi(exponent + 1);
             }
         }
-        if self.e.active {
-            self.e.spectral.read(b, self.e.block == 0, n)?;
-        }
         Some(())
     }
-
     fn span(&self) -> Span {
         let n = self.n;
         let coupled = !self.bands.is_empty();
@@ -130,7 +134,7 @@ impl Frame {
         Some(())
     }
 
-    fn allocation(&mut self, b: &mut Bits, span: Span) -> Option<()> {
+    fn allocation_gains(&mut self, b: &mut Bits, span: Span) -> Option<()> {
         let Span { start, last, .. } = span;
         if (!self.e.active || self.e.allocation) && b.flag()? {
             self.a.info(b)?
@@ -144,6 +148,11 @@ impl Frame {
                 c.gain = (1 + b.get(3)? as i32) * 128
             }
         }
+        Some(())
+    }
+    fn allocation(&mut self, b: &mut Bits, span: Span) -> Option<()> {
+        let Span { start, last, .. } = span;
+        self.allocation_gains(b, span)?;
         let coupled = start == 0;
         if coupled && ((self.e.active && !self.e.leak) || b.flag()?) {
             self.e.leak = true;
@@ -161,7 +170,7 @@ impl Frame {
         Some(())
     }
 
-    fn enhanced_gains(&mut self, b: &mut Bits, span: Span) -> Option<()> {
+    fn enhanced_snr(&mut self, b: &mut Bits, span: Span) -> Option<()> {
         let Span { start, last, .. } = span;
         if self.e.snr != 0 && (self.e.block == 0 || b.flag()?) {
             self.a.snr = (b.get(6)? as i32 - 15) * 64;
@@ -173,6 +182,11 @@ impl Frame {
                 c.fine = fine;
             }
         }
+        Some(())
+    }
+    fn enhanced_gains(&mut self, b: &mut Bits, span: Span) -> Option<()> {
+        let Span { start, last, .. } = span;
+        self.enhanced_snr(b, span)?;
         let gains = self.e.gains && b.flag()?;
         for c in &mut self.ch[start..=last] {
             c.gain = if gains {

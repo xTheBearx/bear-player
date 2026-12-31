@@ -364,12 +364,7 @@ fn resync<R: Read + Seek>(
     end: u64,
     format: Option<Format>,
 ) -> Option<u64> {
-    // A new stream may only hide behind a limited amount of other data.
-    let limit = if format.is_some() {
-        end
-    } else {
-        pos + (1 << 20)
-    };
+    let limit = format.map_or_else(|| pos.saturating_add(1 << 20), |_| end);
     while pos + (HEAD as u64) < end && pos < limit {
         index::active()?;
         let size = (end - pos).min(1 << 16) as usize;

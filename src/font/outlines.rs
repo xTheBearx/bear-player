@@ -18,6 +18,23 @@ pub(super) fn simple(
     }
     let mut at = 10 + 2 * contours;
     at += 2 + short(b, at)?;
+
+    let (flags, at) = point_flags(b, count, at)?;
+    let points = coordinates(b, &flags, at)?;
+    let mut first = 0;
+    for i in 0..contours {
+        let end = short(b, 10 + 2 * i)? + 1;
+        let ring = points.get(first..end)?;
+        if ring.len() > 1 {
+            let point = |k: usize| place(ring[k % ring.len()]);
+            trace(&flags[first..end], &point, pen)?;
+        }
+        first = end
+    }
+    Some(())
+}
+
+fn point_flags(b: &[u8], count: usize, mut at: usize) -> Option<(Vec<u8>, usize)> {
     let mut flags = Vec::with_capacity(count);
     while flags.len() < count {
         let f = *b.get(at)?;
@@ -29,57 +46,61 @@ pub(super) fn simple(
             flags.resize((flags.len() + more).min(count), f)
         }
     }
-    let mut points = vec![[0.; 2]; count];
-    for (axis, (small, same)) in [(2, 16), (4, 32)].into_iter().enumerate() {
+    Some((flags, at))
+}
+
+fn delta(b: &[u8], at: &mut usize, f: u8, (small, same): (u8, u8)) -> Option<f32> {
+    if f & small != 0 {
+        let d = *b.get(*at)? as f32;
+        *at += 1;
+        Some(if f & same != 0 { d } else { -d })
+    } else if f & same == 0 {
+        let d = signed(b, *at)?;
+        *at += 2;
+        Some(d)
+    } else {
+        Some(0.)
+    }
+}
+fn coordinates(b: &[u8], flags: &[u8], mut at: usize) -> Option<Vec<Point>> {
+    let mut points = vec![[0.; 2]; flags.len()];
+    for (axis, mask) in [(2, 16), (4, 32)].into_iter().enumerate() {
         let mut v = 0.;
-        for (p, f) in points.iter_mut().zip(&flags) {
-            if f & small != 0 {
-                let d = *b.get(at)? as f32;
-                at += 1;
-                v += if f & same != 0 { d } else { -d }
-            } else if f & same == 0 {
-                v += signed(b, at)?;
-                at += 2
-            }
+        for (p, f) in points.iter_mut().zip(flags) {
+            v += delta(b, &mut at, *f, mask)?;
             p[axis] = v
         }
     }
-    let mut first = 0;
-    for i in 0..contours {
-        let end = short(b, 10 + 2 * i)? + 1;
-        let ring = points.get(first..end)?;
-        let on = |k: usize| flags[first + k % ring.len()] & 1 != 0;
-        let point = |k: usize| place(ring[k % ring.len()]);
-        let between = |a: Point, b: Point| [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
-        if ring.len() > 1 {
-            // Begin at a point of the line, or between two that bend it.
-            let begin = (0..ring.len()).find(|&k| on(k));
-            let start = begin.map_or_else(|| between(point(0), point(1)), point);
-            let begin = begin.unwrap_or(0);
-            pen.start(start)?;
-            let mut bend = None;
-            for k in begin + 1..=begin + ring.len() {
-                let p = point(k);
-                match (on(k), bend.take()) {
-                    (true, None) => pen.line(p)?,
-                    (true, Some(c)) => pen.quad(c, p)?,
-                    (false, None) => bend = Some(p),
-                    (false, Some(c)) => {
-                        pen.quad(c, between(c, p))?;
-                        bend = Some(p)
-                    }
-                }
+
+    Some(points)
+}
+fn trace(flags: &[u8], point: &impl Fn(usize) -> Point, pen: &mut Pen) -> Option<()> {
+    let on = |k: usize| flags[k % flags.len()] & 1 != 0;
+    let between = |a: Point, b: Point| [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+    // Begin at a point of the line, or between two that bend it.
+    let begin = (0..flags.len()).find(|&k| on(k));
+    let start = begin.map_or_else(|| between(point(0), point(1)), point);
+    let begin = begin.unwrap_or(0);
+    pen.start(start)?;
+    let mut bend = None;
+    for k in begin + 1..=begin + flags.len() {
+        let p = point(k);
+        match (on(k), bend.take()) {
+            (true, None) => pen.line(p)?,
+            (true, Some(c)) => pen.quad(c, p)?,
+            (false, None) => bend = Some(p),
+            (false, Some(c)) => {
+                pen.quad(c, between(c, p))?;
+                bend = Some(p)
             }
-            if let Some(c) = bend {
-                pen.quad(c, start)?
-            }
-            pen.close()
         }
-        first = end
     }
+    if let Some(c) = bend {
+        pen.quad(c, start)?
+    }
+    pen.close();
     Some(())
 }
-
 /// Collects the lines of a letter in pixels.
 pub(super) struct Pen {
     scale: f32,
@@ -153,6 +174,19 @@ impl Pen {
             return None;
         }
         let (width, height) = (w as usize, h as usize);
+        let mask = self.raster([left, top], [width, height]);
+        let m = Metrics {
+            xmin: left as i32,
+            ymin: low as i32,
+            width,
+            height,
+            advance_width: 0.,
+        };
+        Some((m, mask))
+    }
+
+    fn raster(&self, [left, top]: Point, [width, height]: [usize; 2]) -> Vec<u8> {
+        let (w, h) = (width as f32, height as f32);
         // Every row has room for what lies right of its last pixel.
         let row = width + 2;
         let mut sums = vec![0f32; row * height];
@@ -178,13 +212,18 @@ impl Pen {
                 (sum.abs() * 255.9).min(255.) as u8
             }))
         }
-        let m = Metrics {
-            xmin: left as i32,
-            ymin: low as i32,
-            width,
-            height,
-            advance_width: 0.,
-        };
-        Some((m, mask))
+        mask
     }
+}
+
+#[test]
+fn repeated_flags_keep_the_start_of_the_coordinate_stream() {
+    let data = [0x3f, 1, 0x07, 2, 3, 4, 4, 6, 8];
+    let (flags, at) = point_flags(&data, 3, 0).unwrap();
+    assert_eq!(flags, [0x3f, 0x3f, 7]);
+    assert_eq!(at, 3);
+    let points = coordinates(&data, &flags, at).unwrap();
+    assert_eq!(points, [[2., 4.], [5., 10.], [1., 2.]]);
+    assert_eq!(coordinates(&data[..8], &flags, at), None);
+    assert_eq!(point_flags(&data[..1], 3, 0), None);
 }

@@ -90,15 +90,11 @@ impl Line<'_> {
         Cow::Borrowed(text)
     }
 
-    fn elide(&self, text: &str) -> String {
+    fn suffix(&self, text: &str, mut room: i32) -> (usize, i32) {
         let file = MONO
             .get()
             .and_then(Option::as_ref)
             .is_some_and(|f| std::ptr::eq(self.font, f));
-        let mut room = self.width - self.advance('…');
-        if room < 0 {
-            return String::new();
-        }
         let mut end = text.len();
         if file {
             let budget = room / 2;
@@ -111,6 +107,14 @@ impl Line<'_> {
                 room -= w;
             }
         }
+        (end, room)
+    }
+    fn elide(&self, text: &str) -> String {
+        let room = self.width - self.advance('…');
+        if room < 0 {
+            return String::new();
+        }
+        let (end, mut room) = self.suffix(text, room);
         let mut start = 0;
         for (i, ch) in text[..end].char_indices().take(298) {
             room -= self.advance(ch);
@@ -123,14 +127,71 @@ impl Line<'_> {
     }
 }
 
+struct TextMask {
+    rgba: Vec<u8>,
+    width: i32,
+    height: usize,
+    baseline: i32,
+}
+impl TextMask {
+    fn new(line: &Line) -> Self {
+        let width = line.width;
+        let height = (line.size * 1.6) as usize;
+        Self {
+            width,
+            height,
+            baseline: (line.size * 1.15) as i32,
+            rgba: vec![0; width as usize * height * 4],
+        }
+    }
+    fn glyph(&mut self, pen: i32, m: &bear_player::font::Metrics, mask: &[u8], col: Color) {
+        let (width, height, baseline) = (self.width, self.height, self.baseline);
+        for (i, &a) in mask.iter().enumerate() {
+            if a == 0 {
+                continue;
+            }
+            let dx = pen + m.xmin + (i % m.width) as i32;
+            let dy = baseline - m.ymin - m.height as i32 + (i / m.width) as i32;
+            if (0..width).contains(&dx) && (0..height as i32).contains(&dy) {
+                let at = ((dy * width + dx) as usize) * 4;
+                self.rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
+            }
+        }
+    }
+    fn paint(&mut self, line: &Line, text: &str, col: Color) {
+        let mut pen = 0;
+        for ch in line.fit(text).chars() {
+            let letter = for_letter(line.font, ch).letter(ch, line.size);
+            let (m, mask) = &*letter;
+            if pen + m.width as i32 > self.width {
+                break;
+            }
+            self.glyph(pen, m, mask, col);
+            pen += zoom::advance(m);
+        }
+    }
+    fn copy(&self, c: &mut WindowCanvas, x: i32, y: i32) {
+        let (width, height, baseline) = (self.width, self.height, self.baseline);
+        let creator = c.texture_creator();
+        if let Ok(mut tex) =
+            creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
+        {
+            tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
+            if upload(&mut tex, &self.rgba, width as usize * 4).is_ok() {
+                let _ = c.copy(
+                    &tex,
+                    None,
+                    Rect::new(x, y - baseline, width as u32, height as u32),
+                );
+            }
+        }
+    }
+}
 pub(crate) fn label(
     c: &mut WindowCanvas,
-    font: &Font,
     s: &str,
-    (x, y): (i32, i32),
-    size: f32,
-    col: Color,
-    width: i32,
+    ((x, y), width): ((i32, i32), i32),
+    (font, size, col): (&Font, f32, Color),
 ) {
     // Draw a whole line in one SDL copy. Per-pixel SDL calls made even
     // a paused playlist expensive on software renderers.
@@ -145,43 +206,10 @@ pub(crate) fn label(
         zoom::at(width),
         size * zoom::get(),
     );
-    let height = (size * 1.6) as usize;
-    let baseline = (size * 1.15) as i32;
-    let mut rgba = vec![0u8; width as usize * height * 4];
-    let mut pen = 0;
     let line = Line { font, size, width };
-    for ch in line.fit(s).chars() {
-        let letter = for_letter(font, ch).letter(ch, size);
-        let (m, mask) = &*letter;
-        if pen + m.width as i32 > width {
-            break;
-        }
-        for (i, &a) in mask.iter().enumerate() {
-            if a == 0 {
-                continue;
-            }
-            let dx = pen + m.xmin + (i % m.width) as i32;
-            let dy = baseline - m.ymin - m.height as i32 + (i / m.width) as i32;
-            if (0..width).contains(&dx) && (0..height as i32).contains(&dy) {
-                let at = ((dy * width + dx) as usize) * 4;
-                rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
-            }
-        }
-        pen += zoom::advance(m);
-    }
-    let creator = c.texture_creator();
-    if let Ok(mut tex) =
-        creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
-    {
-        tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
-        if upload(&mut tex, &rgba, width as usize * 4).is_ok() {
-            let _ = c.copy(
-                &tex,
-                None,
-                Rect::new(x, y - baseline, width as u32, height as u32),
-            );
-        }
-    }
+    let mut mask = TextMask::new(&line);
+    mask.paint(&line, s, col);
+    mask.copy(c, x, y)
 }
 #[cfg(test)]
 mod tests {
@@ -221,5 +249,24 @@ mod tests {
             assert!(size <= line.width);
             assert_eq!(line.fit("short"), "short");
         }
+    }
+
+    #[test]
+    fn overhanging_glyph_clips_coverage_to_the_line() {
+        let mut line = TextMask {
+            rgba: vec![0; 8],
+            width: 2,
+            height: 1,
+            baseline: 1,
+        };
+        let m = bear_player::font::Metrics {
+            xmin: -1,
+            ymin: 0,
+            width: 3,
+            height: 1,
+            advance_width: 2.,
+        };
+        line.glyph(0, &m, &[220, 0, 35], Color::RGB(4, 5, 6));
+        assert_eq!(line.rgba, [0, 0, 0, 0, 4, 5, 6, 35]);
     }
 }

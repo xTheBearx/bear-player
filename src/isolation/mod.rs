@@ -114,6 +114,33 @@ fn terminate(p: &mut Process) {
     let _ = p.kill();
     let _ = p.wait();
 }
+// A separate thread can stop a worker even if a pipe read is blocked.
+// No timer runs while the UI is paused or its output queue is full.
+struct Guard(Process);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        terminate(&mut self.0)
+    }
+}
+
+fn watch(
+    closed: mpsc::Receiver<()>,
+    active: Arc<Mutex<Option<ActiveRequest>>>,
+    timeout: Arc<AtomicBool>,
+) {
+    while let Err(mpsc::RecvTimeoutError::Timeout) = closed.recv_timeout(Duration::from_millis(40))
+    {
+        if let Some((end, cancel)) = &*active.lock().unwrap() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if Instant::now() >= *end {
+                timeout.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+}
 impl Session {
     pub fn start(file: &File) -> Result<Self, String> {
         let (process, send, recv) =
@@ -129,33 +156,13 @@ impl Session {
         };
         let active = session.active.clone();
         let timeout = session.timeout.clone();
-        // A separate thread can stop a worker even if a pipe read is blocked.
-        // No timer runs while the UI is paused or its output queue is full.
-        struct Guard(Process);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                terminate(&mut self.0)
-            }
-        }
         let guard = Guard(process);
         session.monitor = Some(
             std::thread::Builder::new()
                 .name("bear-watch".into())
                 .spawn(move || {
                     let _guard = guard;
-                    while let Err(mpsc::RecvTimeoutError::Timeout) =
-                        closed.recv_timeout(Duration::from_millis(40))
-                    {
-                        if let Some((end, cancel)) = &*active.lock().unwrap() {
-                            if cancel.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if Instant::now() >= *end {
-                                timeout.store(true, Ordering::Release);
-                                break;
-                            }
-                        }
-                    }
+                    watch(closed, active, timeout);
                 })
                 .map_err(|e| e.to_string())?,
         );

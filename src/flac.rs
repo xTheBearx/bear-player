@@ -88,108 +88,6 @@ impl<'a> Bits<'a> {
         })?;
         Some(count)
     }
-    fn subframe(&mut self, count: usize, width: usize) -> Option<Vec<i64>> {
-        if self.read(1)? != 0 {
-            return None;
-        }
-        let mode = self.read(6)?;
-        let waste = if self.read(1)? == 1 {
-            1 + self.unary()?
-        } else {
-            0
-        };
-        if waste >= width {
-            return None;
-        }
-        let w = width - waste;
-        let mut v = Vec::with_capacity(count);
-        match mode {
-            0 => v.resize(count, self.signed(w)?),
-            1 => {
-                for _ in 0..count {
-                    v.push(self.signed(w)?)
-                }
-            }
-            8..=12 | 32..=63 => {
-                let order = if mode < 32 { mode - 8 } else { mode - 31 };
-                if order > count {
-                    return None;
-                }
-                for _ in 0..order {
-                    v.push(self.signed(w)?)
-                }
-                let mut coeff = [0i64; 32];
-                let mut shift = 0;
-                if mode < 32 {
-                    const FIXED: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
-                    coeff[..order].copy_from_slice(FIXED[order]);
-                } else {
-                    let precision = self.read(4)? + 1;
-                    shift = self.signed(5)?;
-                    if precision > 15 || shift < 0 {
-                        return None;
-                    }
-                    for c in &mut coeff[..order] {
-                        *c = self.signed(precision)?
-                    }
-                }
-                self.residual(&mut v, count, order)?;
-                // Reversed so that both slices run forward in time.
-                coeff[..order].reverse();
-                let coeff = &coeff[..order];
-                for i in order..count {
-                    let sum: i64 = coeff
-                        .iter()
-                        .zip(&v[i - order..i])
-                        .fold(0, |s, (a, b)| s.wrapping_add(a.wrapping_mul(*b)));
-                    v[i] = v[i].wrapping_add(sum >> shift);
-                }
-            }
-            _ => return None,
-        }
-        if waste > 0 {
-            for x in &mut v {
-                *x <<= waste
-            }
-        }
-        Some(v)
-    }
-    fn residual(&mut self, v: &mut Vec<i64>, count: usize, order: usize) -> Option<()> {
-        let k = self.read(2)? + 4;
-        if k > 5 {
-            return None;
-        }
-        let parts = 1 << self.read(4)?;
-        let size = count / parts;
-        if !count.is_multiple_of(parts) || size < order {
-            return None;
-        }
-        for p in 1..=parts {
-            let rice = self.read(k)?;
-            let left = p * size - v.len();
-            if rice == (1 << k) - 1 {
-                let n = self.read(5)?;
-                for _ in 0..left {
-                    v.push(self.signed(n)?)
-                }
-                continue;
-            }
-            for _ in 0..left {
-                let word = self.peek();
-                let z = word.leading_zeros() as usize;
-                // Quotient and remainder usually fit one word.
-                let u = if z + 1 + rice <= 56 {
-                    self.skip(z + 1 + rice)?;
-                    let low = (word << (z + 1)) >> 1 >> (63 - rice);
-                    (z as u64) << rice | low
-                } else {
-                    (self.unary()? as u64) << rice | self.read(rice)? as u64
-                };
-                v.push((u >> 1) as i64 ^ -((u & 1) as i64));
-            }
-        }
-        Some(())
-    }
 }
 fn crc8(b: &[u8]) -> u8 {
     b.iter().fold(0u8, |c, &v| {
@@ -259,12 +157,7 @@ impl Info {
             }
         }
     }
-    fn header(&self, data: &[u8]) -> Option<Header> {
-        let b = data.get(..data.len().min(16))?;
-        if *b.first()? != 0xff || b.get(1)? & 0xfe != 0xf8 {
-            return None;
-        }
-        let mut r = Bits { data: b, pos: 16 };
+    fn parameters(&self, r: &mut Bits) -> Option<(usize, usize, usize, usize)> {
         let (code, rate, mode) = (r.read(4)?, r.read(4)?, r.read(4)?);
         let bits = [self.depth, 8, 12, 0, 16, 20, 24, 32][r.read(3)?];
         if code == 0
@@ -276,6 +169,15 @@ impl Info {
         {
             return None;
         }
+        Some((code, rate, mode, bits))
+    }
+    fn header(&self, data: &[u8]) -> Option<Header> {
+        let b = data.get(..data.len().min(16))?;
+        if *b.first()? != 0xff || b.get(1)? & 0xfe != 0xf8 {
+            return None;
+        }
+        let mut r = Bits { data: b, pos: 16 };
+        let (code, rate, mode, bits) = self.parameters(&mut r)?;
         let number = r.frame_number()?;
         let count = r.block_samples(code, rate)?;
         let len = r.pos / 8;
@@ -317,8 +219,12 @@ impl Info {
         if crc != 0 {
             return None;
         }
+        self.output(&h, &ch, out);
+        Some(end)
+    }
+    fn output(&self, h: &Header, ch: &[Vec<i64>], out: &mut Pcm) {
         let scale = 1. / (1u64 << (h.bits - 1)) as f32;
-        match &ch[..] {
+        match ch {
             [a] => out.extend(a.iter().map(|&x| [x as f32 * scale; 2])),
             [a, b] => out.extend(a.iter().zip(b).map(|(&x, &y)| {
                 let (l, r) = match h.mode {
@@ -333,19 +239,21 @@ impl Info {
                 [l as f32 * scale, r as f32 * scale]
             })),
             _ => {
-                let mut all = vec![mix::Gains::default(); h.count];
-                for (c, w) in ch.iter().zip(&self.weights) {
-                    for (o, &v) in all.iter_mut().zip(c) {
-                        let v = v as f32 * scale;
-                        for (o, w) in o.iter_mut().zip(w) {
-                            *o += v * w
-                        }
-                    }
-                }
-                out.add(mix::wide(&self.weights), all)
+                self.surround(ch, h.count, scale, out);
             }
         }
-        Some(end)
+    }
+    fn surround(&self, ch: &[Vec<i64>], count: usize, scale: f32, out: &mut Pcm) {
+        let mut all = vec![mix::Gains::default(); count];
+        for (c, w) in ch.iter().zip(&self.weights) {
+            for (o, &v) in all.iter_mut().zip(c) {
+                let v = v as f32 * scale;
+                for (o, w) in o.iter_mut().zip(w) {
+                    *o += v * w
+                }
+            }
+        }
+        out.add(mix::wide(&self.weights), all)
     }
     /// Offset of the next plausible frame at or after `from`.
     fn find(&self, data: &[u8], from: usize) -> Option<(usize, Header)> {
@@ -397,7 +305,7 @@ pub(super) fn describe(b: &[u8]) -> Option<Vec<u8>> {
     Some(info)
 }
 // Ogg FLAC mapping: unwrap one logical stream, retaining native metadata.
-pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
+fn links(mut b: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut serial = None;
     let mut links: Vec<Vec<u8>> = vec![];
     while let Some(count) = b.get(26) {
@@ -421,6 +329,11 @@ pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
         }
         b = &b[offset + size..]
     }
+    Some(links)
+}
+
+pub(super) fn ogg(m: &mut Media, b: &[u8]) -> Option<()> {
+    let links = links(b)?;
     // Chained streams continue the first one at the same rate.
     let mut samples = Pcm::default();
     for (i, link) in links.iter().enumerate() {
@@ -452,6 +365,7 @@ fn read<R: Read + Seek>(r: &mut R, pos: u64, end: u64, n: u64) -> Option<Vec<u8>
     Some(b)
 }
 mod stream;
+mod subframe;
 #[test]
 fn frame_headers() {
     let mut info = [0; 34];

@@ -66,7 +66,15 @@ impl Quick {
             None => None,
         };
         let film = cut(&self.film.video)??;
-        Video::new(&self.path, film, sound, Some(self.origin), self.inside)
+        Video::new(
+            &self.path,
+            film,
+            sound,
+            Start {
+                origin: Some(self.origin),
+                inside: self.inside,
+            },
+        )
     }
     fn stamp(film: &Film, input: &mut Input, pos: u64) -> Option<f64> {
         let mut film = film.enter(pos);
@@ -133,106 +141,10 @@ impl Parser {
         (bytes > 0).then_some(p)
     }
 }
-/// Open a file by its first seconds. None if that is not possible.
-pub(crate) fn quick(path: &Path, least: u64) -> Option<Media> {
-    if whole_name(&path.file_name()?.to_string_lossy()).1 {
-        return None;
-    }
-    let mut input = Input::new(Box::new(File::open(path).ok()?))?;
-    if input.peek(0, 16) != HEADER || input.len < least || Holes::scan(&mut input, false)?.any() {
-        return None;
-    }
-    let film = Film::open(&mut |pos, n| Some(input.get(pos, n)?.to_vec()))?;
-    film.video.as_ref()?;
-    let tag = match &film.audio {
-        Some(p) => short(&p.fmt, 0)?,
-        None => 1,
-    };
-    if tag == 10 {
-        return None;
-    }
-    input.read_ahead();
-    let mut q = Quick {
-        film,
-        input,
-        path: path.into(),
-        origin: 0,
-        end: 0.,
-        marks: None,
-        inside: false,
-        done: false,
-        whole: None,
-        stop: Arc::default(),
-    };
-    let mut first = None;
-    while first.is_none_or(|t| q.film.last() < Some(t + 3000)) {
-        if !q.film.advance(&mut q.input)? {
-            return None;
-        }
-        first = first.or(q.film.last())
-    }
-    // Sound that begins later would be taken for missing.
-    let parts = [&q.film.video, &q.film.audio];
-    if parts.into_iter().flatten().any(|p| p.complete.1 == 0) {
-        return None;
-    }
-    // The origin is that of the whole file, as both tracks have begun.
-    let heard = match cut_start(&q.film.audio) {
-        Some(t) => Some(t?),
-        None => None,
-    };
-    let seen = q.film.video.as_ref()?.first_ms?;
-    q.origin = heard.map_or(seen, |t| t.min(seen));
-    // These begin at any place without the sound before it.
-    let free = matches!(tag, 1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x161 | 0x2000);
-    q.survey(first?, free)?;
-    let mut video = q.part()?;
-    video.quick = Some(Box::new(q));
-    Media::wmv(path, video)
-}
-fn cut_start(p: &Option<Parser>) -> Option<Option<usize>> {
-    p.as_ref().map(Parser::audio_start)
-}
+mod startup;
+pub(crate) use startup::quick;
+
 impl Quick {
-    /// Find the length and whether the times rise all through the file.
-    fn survey(&mut self, first: usize, free: bool) -> Option<()> {
-        let film = &self.film;
-        let (place, last) = (film.place(), film.last()?);
-        let stop = film.base + film.count * film.size as u64;
-        let pace = (last - first) as f64 / (place - film.base) as f64;
-        self.end = self.time(first) + (stop - film.base) as f64 * pace / 1000.;
-        let size = ((3000. / pace) as u64).clamp(1 << 20, 32 << 20);
-        let tail = stop.saturating_sub(size).max(place);
-        let mut end = film.enter(tail);
-        while end.advance(&mut self.input)? {}
-        let last_ms = end.last()?;
-        if last_ms < last {
-            return Some(());
-        }
-        // The last picture stays for a while.
-        let step = end.video.as_ref().and_then(|p| {
-            let v = p.pictures.as_ref()?;
-            let n = v.len().checked_sub(1).filter(|&n| n > 0)?;
-            Some((v[n].1.checked_sub(v[0].1)?) as f64 / n as f64)
-        });
-        let seen = end.video.as_ref().map_or(0, |p| p.last_ms) as f64 + step.unwrap_or(40.);
-        let end = seen.max(last_ms as f64);
-        let mut marks = vec![(film.base, first as f64), (place, last as f64)];
-        self.input.stride(1 << 16);
-        let mut rising = true;
-        for i in 1..6 {
-            let pos = place + (tail - place) / 6 * i;
-            let time = Self::stamp(film, &mut self.input, pos)?;
-            rising &= time >= marks.last()?.1 && time <= end;
-            marks.push((pos, time))
-        }
-        self.input.read_ahead();
-        if rising {
-            self.end = (end - self.origin as f64) / 1000.;
-            self.marks = free.then_some(marks)
-        }
-        Some(())
-    }
     /// Read from a place shortly before a time on.
     fn enter(&mut self, time: f64) -> Option<()> {
         let at = time * 1000. + self.origin as f64;
@@ -267,17 +179,8 @@ impl Pictures {
     }
 }
 impl Video {
-    /// Go on with another part. Returns how many places the pictures have
-    /// moved, or nothing if they do not fit.
-    fn adopt(&mut self, m: &mut Media, mut new: Self, seek: bool) -> Option<isize> {
-        let open = new.quick.is_some() || self.quick.is_some();
-        let moved = new.pictures.shift(&self.pictures).filter(|_| !seek);
-        if moved.is_none() && !seek {
-            return None;
-        }
-        if let (Some((a, _)), Some((b, count))) = (&self.audio, &mut new.audio)
-            && !seek
-        {
+    fn resume_audio(&self, new: &mut Self) {
+        if let (Some((a, _)), Some((b, count))) = (&self.audio, &mut new.audio) {
             b.resume(a);
             // The sound goes on where it is.
             let by = b.offset(a).filter(|by| by.abs() < b.rate as i64 / 16);
@@ -288,17 +191,22 @@ impl Video {
                 *count = count.saturating_add_signed(by)
             }
         }
-        if open {
-            new.pictures.fps = self.pictures.fps
+    }
+    /// Go on with another part. Returns how many places the pictures have
+    /// moved, or nothing if they do not fit.
+    fn adopt(&mut self, m: &mut Media, mut new: Self, seek: bool) -> Option<isize> {
+        let moved = if seek {
+            None
+        } else {
+            let by = new.pictures.shift(&self.pictures)?;
+            self.resume_audio(&mut new);
+            Some(by)
+        };
+        if new.quick.is_some() || self.quick.is_some() {
+            new.pictures.fps = self.pictures.fps;
         }
         let shift = if let Some(by) = moved {
-            // The first picture is coded in front of those shown before it.
-            let to = |i: usize| match self.pictures.display.first() {
-                Some(&k) if k == i => new.pictures.display[by],
-                _ => i + by,
-            };
-            self.current = self.current.map(to);
-            self.decoded_from = to(self.decoded_from);
+            self.move_position(&new, by);
             by as isize
         } else {
             self.current = None;
@@ -310,6 +218,15 @@ impl Video {
         self.audio = new.audio;
         m.timeline = self.pictures.timeline.clone();
         Some(shift)
+    }
+    fn move_position(&mut self, new: &Self, by: usize) {
+        // The first picture is coded in front of those shown before it.
+        let to = |i: usize| match self.pictures.display.first() {
+            Some(&k) if k == i => new.pictures.display[by],
+            _ => i + by,
+        };
+        self.current = self.current.map(to);
+        self.decoded_from = to(self.decoded_from);
     }
     fn renew(&mut self, m: &mut Media, seek: bool) -> Option<isize> {
         let new = self.quick.as_ref()?.part()?;
@@ -423,6 +340,15 @@ impl Video {
             None => v.complete(m, true).map(|_| ()),
         })
     }
+    fn fill_window(&mut self, m: &mut Media, time: f64, sample: usize) -> Option<()> {
+        loop {
+            let frame = m.timeline.frame(time, m.fps);
+            if self.enough(m, frame, sample) {
+                return Some(());
+            }
+            self.grow(m, frame, sample)?;
+        }
+    }
     /// Read the packets around another time.
     fn jump(&mut self, m: &mut Media, time: f64, sample: usize) -> Option<()> {
         // The sound before it brings its decoder up to date. The key picture
@@ -437,13 +363,7 @@ impl Video {
                 || (self.audio.as_ref())
                     .is_some_and(|(a, _)| a.delay + a.rate as usize / 8 > sample);
             if found.is_some() && !(inside && late) {
-                loop {
-                    let frame = m.timeline.frame(time, m.fps);
-                    if self.enough(m, frame, sample) {
-                        return Some(());
-                    }
-                    self.grow(m, frame, sample)?;
-                }
+                return self.fill_window(m, time, sample);
             }
             if !inside {
                 break;

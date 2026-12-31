@@ -22,6 +22,19 @@ fn wave(channels: u16, mask: u32, frames: usize) -> Vec<u8> {
     b[4..8].copy_from_slice(&size.to_le_bytes());
     b
 }
+
+fn check_channels(m: &mut Media, mask: usize, places: [usize; 8]) {
+    for i in [0, 1, 39999, 5, 32768, 32767] {
+        m.sample(i).unwrap();
+        let all = m.full(i).unwrap();
+        for (v, c) in all.iter().zip(places) {
+            let level = ((c + 1) * 2048 + i % 1000) as f32 / 32768.;
+            let want = if c == 9 { 0. } else { level };
+            assert!((v - want).abs() < 1e-6, "{mask:x} {i} {c}: {all:?}")
+        }
+    }
+}
+
 #[test]
 fn every_channel_arrives() {
     let dir = tempfile::tempdir().unwrap();
@@ -37,15 +50,7 @@ fn every_channel_arrives() {
         let path = dir.path().join("sound.wav");
         std::fs::write(&path, wave(channels, mask as u32, 40000)).unwrap();
         let mut m = Media::playback(&path).unwrap();
-        for i in [0, 1, 39999, 5, 32768, 32767] {
-            m.sample(i).unwrap();
-            let all = m.full(i).unwrap();
-            for (v, c) in all.iter().zip(places) {
-                let level = ((c + 1) * 2048 + i % 1000) as f32 / 32768.;
-                let want = if c == 9 { 0. } else { level };
-                assert!((v - want).abs() < 1e-6, "{mask:x} {i} {c}: {all:?}")
-            }
-        }
+        check_channels(&mut m, mask, places);
     }
     // Stereo sound has no channels beside it.
     for mask in [3, 4] {

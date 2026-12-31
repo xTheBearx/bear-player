@@ -159,7 +159,7 @@ fn sound(first: u8, codec: Codec) -> Track {
             t.rate = 8000
         }
         t.bits = bits;
-        t.pcm = pcm::Format::new(t.rate, bits, kind, false, mix::wave_order(t.channels));
+        t.pcm = pcm::Encoding::new(bits, kind, false).format(t.rate, mix::wave_order(t.channels));
         if format == 1 {
             t.codec = Codec::Other("Flash ADPCM".into())
         }

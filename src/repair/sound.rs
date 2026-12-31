@@ -120,7 +120,7 @@ impl Sound {
             }
             &Self::Pcm(rate, n, bits, big, [longest, grid]) => {
                 let mut t = track(Codec::Pcm, rate, n);
-                t.pcm = pcm::Format::new(rate, bits, 1, big, mix::wave_order(n));
+                t.pcm = pcm::Encoding::new(bits, 1, big).format(rate, mix::wave_order(n));
                 t.bits = bits;
                 t.tag = if big { "twos" } else { "sowt" }.into();
                 let stride = n * bits / 8;

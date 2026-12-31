@@ -112,7 +112,7 @@ impl Bar<'_> {
         };
         let n = measure(self.f, &text, 14.);
         let x = r.right() - 16 - n;
-        label(self.c, self.f, &text, (x, y + 5), 14., theme.ink, n + 4)
+        label(self.c, &text, ((x, y + 5), n + 4), (self.f, 14., theme.ink))
     }
     pub(in crate::desktop::view) fn volume(&mut self, x: i32, y: i32, width: i32, p: &Player) {
         let theme = self.theme;
@@ -147,9 +147,14 @@ impl Bar<'_> {
         self.glass(r);
         let menu = Action::Menu(Menu::Main);
         self.flat(rect(18, 18, 38, 36), Icon::Menu, menu, false);
-        label(self.c, face, &title, (62, 41), 13., theme.name, n + 2);
+        label(self.c, &title, ((62, 41), n + 2), (face, 13., theme.name));
         let x = 62 + n + gap;
-        label(self.c, self.f, count, (x, 41), TEXT, theme.muted, more + 4);
+        label(
+            self.c,
+            count,
+            ((x, 41), more + 4),
+            (self.f, TEXT, theme.muted),
+        );
     }
     fn floating_buttons(&mut self, bar: Rect, p: &Player) {
         let ui = &p.ui;
@@ -185,7 +190,7 @@ impl Bar<'_> {
             look::glass(self.c, r);
             let color = if notable(p) { theme.warn } else { theme.ink };
             let (x, y) = (r.x() + 14, r.y() + 19);
-            label(self.c, self.f, &status, (x, y), TEXT, color, n + 4)
+            label(self.c, &status, ((x, y), n + 4), (self.f, TEXT, color))
         }
     }
     /// Title, panel and controls over a picture that fills the screen.

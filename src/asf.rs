@@ -127,6 +127,62 @@ pub(crate) struct Reader {
     rate: u32,
     delay: usize,
 }
+struct AudioSource<'a> {
+    fmt: Vec<u8>,
+    heads: &'a [[u8; HEAD]],
+    end: u64,
+    open: bool,
+}
+
+impl AudioSource<'_> {
+    fn pcm(self) -> Option<(Audio, u64)> {
+        let end = self.end;
+        let stride = short(&self.fmt, 12)?;
+        if stride == 0
+            || stride != short(&self.fmt, 2)? * short(&self.fmt, 14)?.div_ceil(8)
+            || !end.is_multiple_of(stride as u64)
+            || stride > 16
+        {
+            return None;
+        }
+        Some((Audio::Pcm(self.fmt, stride), end / stride as u64))
+    }
+
+    fn wma(self, input: &mut BufReader<Elementary>) -> Option<(Audio, u64)> {
+        let mut peeks = Peeks {
+            heads: self.heads,
+            stride: short(&self.fmt, 12)? as u64,
+            input,
+            pos: 0,
+        };
+        let t = wma::Track::new(&self.fmt, self.end, &mut peeks, 0)?;
+        let count = t.count();
+        Some((Audio::Wma(t), count as u64))
+    }
+    fn read(self, input: &mut BufReader<Elementary>) -> Option<(Audio, u64)> {
+        let Self { end, open, .. } = self;
+        Some(match short(&self.fmt, 0)? {
+            10 => {
+                let t = wmavoice::Track::new(&self.fmt, end, input, 0)?;
+                let n = t.count();
+                (Audio::Voice(Box::new(t)), n as u64)
+            }
+            0x162 | 0x163 => {
+                let t = wmapro::Track::known(&self.fmt, end, input, open)?;
+                let n = t.count();
+                (Audio::Pro(t), n as u64)
+            }
+            0x160 | 0x161 => return self.wma(input),
+            1 | 3 | 6 | 7 => return self.pcm(),
+            _ => {
+                let d = stream::Compressed::index(input, 0, end, None)?;
+                let count = d.specs().1;
+                (Audio::Coded(Box::new(d)), count as u64)
+            }
+        })
+    }
+}
+
 impl Reader {
     /// The sound goes on after what is known of it if it is `open`.
     fn new(path: &Path, p: Parser, open: bool) -> Option<(Self, u64)> {
@@ -137,45 +193,13 @@ impl Reader {
         }
         let end = p.track.length;
         let mut input = BufReader::new(Elementary::open(path, p.track)?);
-        let (audio, count) = match short(&p.fmt, 0)? {
-            10 => {
-                let t = wmavoice::Track::new(&p.fmt, end, &mut input, 0)?;
-                let n = t.count();
-                (Audio::Voice(Box::new(t)), n as u64)
-            }
-            0x162 | 0x163 => {
-                let t = wmapro::Track::known(&p.fmt, end, &mut input, open)?;
-                let n = t.count();
-                (Audio::Pro(t), n as u64)
-            }
-            0x160 | 0x161 => {
-                let mut peeks = Peeks {
-                    heads: &p.heads,
-                    stride: short(&p.fmt, 12)? as u64,
-                    input: &mut input,
-                    pos: 0,
-                };
-                let t = wma::Track::new(&p.fmt, end, &mut peeks, 0)?;
-                let count = t.count();
-                (Audio::Wma(t), count as u64)
-            }
-            1 | 3 | 6 | 7 => {
-                let stride = short(&p.fmt, 12)?;
-                if stride == 0
-                    || stride != short(&p.fmt, 2)? * short(&p.fmt, 14)?.div_ceil(8)
-                    || !end.is_multiple_of(stride as u64)
-                    || stride > 16
-                {
-                    return None;
-                }
-                (Audio::Pcm(p.fmt, stride), end / stride as u64)
-            }
-            _ => {
-                let d = stream::Compressed::index(&mut input, 0, end, None)?;
-                let count = d.specs().1;
-                (Audio::Coded(Box::new(d)), count as u64)
-            }
+        let source = AudioSource {
+            fmt: p.fmt,
+            heads: &p.heads,
+            end,
+            open,
         };
+        let (audio, count) = source.read(&mut input)?;
         Some((
             Self {
                 input,
@@ -210,12 +234,23 @@ impl Reader {
         }
     }
 }
-fn sound(m: &mut Media, p: Parser, b: &[u8]) -> Option<()> {
-    let mut audio = Vec::new();
-    for (i, &(start, physical, _)) in p.track.entries.iter().enumerate() {
-        let end = p.track.entries.get(i + 1).map_or(p.track.length, |e| e.0);
-        audio.extend_from_slice(b.get(physical as usize..(physical + (end - start)) as usize)?);
+impl Parser {
+    fn payload(&self, b: &[u8]) -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        for (i, &(start, physical, _)) in self.track.entries.iter().enumerate() {
+            let end = self
+                .track
+                .entries
+                .get(i + 1)
+                .map_or(self.track.length, |e| e.0);
+            data.extend_from_slice(b.get(physical as usize..(physical + (end - start)) as usize)?);
+        }
+        Some(data)
     }
+}
+
+fn sound(m: &mut Media, p: Parser, b: &[u8]) -> Option<()> {
+    let audio = p.payload(b)?;
     match short(&p.fmt, 0)? {
         0x50 => mp3::decode(m, &audio),
         0x55 => mp3::decode(m, &audio),
@@ -264,112 +299,14 @@ struct Pictures {
     /// Presentation times in milliseconds, in coding order.
     times: Vec<usize>,
 }
-impl Pictures {
-    /// `black` is the time from which there is none before the first picture.
-    /// Everything counts from `origin`.
-    fn new(p: &mut Parser, black: Option<usize>, origin: usize) -> Option<Self> {
-        let mut frames = p.pictures.take()?;
-        if frames.is_empty() || frames.windows(2).any(|v| v[0].1 >= v[1].1) {
-            return None;
-        }
-        let fps = if frames.len() > 1 {
-            1000. * (frames.len() - 1) as f64 / (frames.last()?.1 - frames.first()?.1) as f64
-        } else {
-            25.
-        };
-        // An empty byte range represents black before the first picture.
-        if let Some(t) = black.filter(|&t| t < frames[0].1) {
-            frames.insert(0, (0, t, 0, true, false));
-        }
-        let times: Vec<usize> = frames.iter().map(|f| f.1).collect();
-        let starts: Option<Vec<f64>> = (times.iter())
-            .map(|t| Some(t.checked_sub(origin)? as f64 / 1000.))
-            .collect();
-        let starts = starts?;
-        let end = starts.last()? + 1. / fps;
-        let timeline = Timeline::new(starts, end);
-        let mut offsets = Vec::<Picture>::with_capacity(frames.len());
-        // Decode the future anchor before its dependent B pictures. Keep
-        // each B run ahead of that anchor on the presentation timeline.
-        let mut display = Vec::with_capacity(frames.len());
-        let mut anchor = 0;
-        let mut prior = 0;
-        let mut held = None;
-        for (i, (start, _, end, key, bidir)) in frames.into_iter().enumerate() {
-            if bidir {
-                held?;
-                display.push(i);
-            } else {
-                if let Some(old) = held.take() {
-                    display.push(old);
-                }
-                if start == end {
-                    display.push(i)
-                } else {
-                    held = Some(i);
-                }
-                prior = anchor;
-                if key {
-                    anchor = i;
-                }
-            }
-            let source = offsets
-                .last()
-                .filter(|p| p.start == start && p.end == end)
-                .map_or(i, |p| p.source);
-            offsets.push(Picture {
-                start,
-                end,
-                anchor: if bidir { prior } else { anchor },
-                source,
-                future: held.filter(|_| bidir),
-            });
-        }
-        if let Some(old) = held {
-            display.push(old);
-        }
-        Some(Self {
-            offsets,
-            display,
-            times,
-            timeline,
-            fps,
-            w: le(&p.fmt, 0)?,
-            h: le(&p.fmt, 4)?,
-            codec: match p.fmt.get(27..31)? {
-                b"WMV3" | b"WVC1" => Codec::Vc1(Box::new(vc1(&p.fmt)?)),
-                tag => {
-                    let version = if tag == b"WMV2" { 5 } else { 4 };
-                    let d = mpeg4::Decoder::new(mpeg4::Flavour::Microsoft(version));
-                    let mut d = d.sized([le(&p.fmt, 0)?, le(&p.fmt, 4)?]);
-                    d.configure(p.fmt.get(51..).unwrap_or_default());
-                    Codec::Wmv(Box::new(d))
-                }
-            },
-        })
-    }
-    fn show(&self, m: &mut Media, data: &[u8], codec: &mut Codec) -> Option<()> {
-        m.dimensions(self.w, self.h, self.fps)?;
-        m.room()?;
-        m.timeline = self.timeline.clone();
-        if data.is_empty() {
-            m.frames.push(vec![0; self.w * self.h * 3]);
-            return Some(());
-        }
-        match codec {
-            Codec::Vc1(d) => d.packet(m, data),
-            Codec::Wmv(d) => {
-                // A damaged picture gives way to the last one.
-                if d.packet(m, data) != Some(true) {
-                    d.show_last(m)?
-                }
-                Some(())
-            }
-        }
-    }
-}
+mod pictures;
 fn silent_samples(audio: usize, video: usize, rate: u32) -> Option<usize> {
     usize::try_from((audio.saturating_sub(video) as u64 * rate as u64 + 500) / 1000).ok()
+}
+#[derive(Default)]
+struct Start {
+    origin: Option<usize>,
+    inside: bool,
 }
 pub(crate) struct Video {
     pictures: Pictures,
@@ -392,7 +329,7 @@ pub(crate) fn open(path: &Path, input: &mut Input) -> Option<Known> {
     let Some(p) = video else {
         return audio.map(|(a, n)| Known::Audio(Box::new(a), n));
     };
-    Video::new(path, p, audio, None, false).map(|v| Known::Video(Box::new(v)))
+    Video::new(path, p, audio, Start::default()).map(|v| Known::Video(Box::new(v)))
 }
 mod playback;
 pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
@@ -418,33 +355,9 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             audio_start,
             audio_start.map_or(seen, |t| t.min(seen)),
         )?;
-        let mut data = Vec::new();
-        for (i, &(start, pos, _)) in p.track.entries.iter().enumerate() {
-            let end = p.track.entries.get(i + 1).map_or(p.track.length, |e| e.0);
-            data.extend_from_slice(b.get(pos as usize..(pos + end - start) as usize)?);
-        }
-        let base = m.frames.len();
-        let mut codec = pictures.codec.clone();
-        for (i, pic) in pictures.offsets.iter().enumerate() {
-            index::active()?;
-            if pic.source != i {
-                m.room()?;
-                m.frames.push(m.frames.last()?.clone());
-            } else {
-                pictures.show(
-                    m,
-                    data.get(pic.start as usize..pic.end as usize)?,
-                    &mut codec,
-                )?;
-            }
-            ok = true;
-        }
-        if pictures.display.iter().enumerate().any(|(n, &i)| n != i) {
-            let mut decoded = m.frames.split_off(base);
-            for index in pictures.display {
-                m.frames.push(std::mem::take(decoded.get_mut(index)?));
-            }
-        }
+        let data = p.payload(b)?;
+        pictures.decode(m, &data)?;
+        ok = true;
     }
     ok.then_some(())
 }

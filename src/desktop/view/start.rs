@@ -21,7 +21,7 @@ pub(super) fn draw(b: &mut Bar, p: &Player, film: Rect) {
     if n > 0 {
         let heading = "Recently played";
         let at = (x, top + 16);
-        label(b.c, b.f, heading, at, 15., b.theme.ink, width);
+        label(b.c, heading, (at, width), (b.f, 15., b.theme.ink));
         y += 27;
         for (i, (file, time)) in h.recent.iter().take(n).enumerate() {
             let area = rect(x, y, width, 26);
@@ -39,7 +39,7 @@ fn commands(b: &mut Bar, (x, y): (i32, i32), width: i32) {
     let open = rect(x + 108, y, 107, 28);
     b.primary(open, "Open files…", Action::Dialog(Dialog::Open));
     let text = "Or drop files and folders here";
-    label(b.c, b.f, text, (x, y + 49), TEXT, b.theme.muted, width);
+    label(b.c, text, ((x, y + 49), width), (b.f, TEXT, b.theme.muted));
 }
 
 fn recent(b: &mut Bar, area: Rect, (path, time): Recent<'_>, index: usize) {
@@ -52,16 +52,13 @@ fn recent(b: &mut Bar, area: Rect, (path, time): Recent<'_>, index: usize) {
     let face = crate::ui_type::mono(b.f);
     label(
         b.c,
-        face,
         &name,
-        (area.x() + 10, y),
-        TEXT,
-        theme.name,
-        width,
+        ((area.x() + 10, y), width),
+        (face, TEXT, theme.name),
     );
     let ink = if over { theme.ink } else { theme.muted };
     let pos = (area.right() - 80, y);
-    label(b.c, b.f, &clock(time), pos, TEXT, ink, 72);
+    label(b.c, &clock(time), (pos, 72), (b.f, TEXT, ink));
     b.buttons.push((area, Action::Recent(index)));
 }
 

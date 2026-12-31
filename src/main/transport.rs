@@ -139,8 +139,10 @@ impl Player {
         let x = self.next.mix(
             x,
             wide,
-            m.duration() - self.head,
-            (self.fade as f64).min(m.duration() * 0.5),
+            (
+                m.duration() - self.head,
+                (self.fade as f64).min(m.duration() * 0.5),
+            ),
             step,
         );
         let x = self.sound.process(

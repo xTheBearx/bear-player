@@ -201,7 +201,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player, t: Theme) {
         if y + 3 >= r.bottom() {
             break;
         }
-        label(c, f, line, (r.x() + 4, y), TEXT, theme.ink, width + 1);
+        label(c, line, ((r.x() + 4, y), width + 1), (f, TEXT, theme.ink));
     }
 }
 

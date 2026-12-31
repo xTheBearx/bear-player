@@ -24,7 +24,7 @@ impl Frame {
             fill(b.c, r, if on { theme.selection } else { theme.chrome });
             let width = r.width() as i32;
             let ink = if on { theme.on_selection } else { theme.ink };
-            label(b.c, b.f, name, (x + 9, 41), TEXT, ink, width);
+            label(b.c, name, ((x + 9, 41), width), (b.f, TEXT, ink));
             x = r.right();
             b.buttons.push((r, Action::Menu(menu)));
         }
@@ -41,7 +41,7 @@ impl Frame {
             let f = crate::ui_type::mono(f);
             let name = filename(path);
             let n = measure(f, &name, TEXT).min(w - x - 40);
-            label(b.c, f, &name, (w - n - 12, 18), TEXT, theme.name, n + 4)
+            label(b.c, &name, ((w - n - 12, 18), n + 4), (f, TEXT, theme.name))
         }
         toolbar::views(b, ui, w, show);
         guide::inactive(b, ui, w);
@@ -67,7 +67,7 @@ fn header_titles(b: &mut Bar, p: &Player, targets: &mut Targets) -> i32 {
         } else {
             theme.ink
         };
-        label(b.c, f, name, (x + 9, 18), TEXT, ink, r.width() as i32);
+        label(b.c, name, ((x + 9, 18), r.width() as i32), (f, TEXT, ink));
         x += r.width() as i32;
         b.buttons.push((r, Action::Menu(menu)))
     }

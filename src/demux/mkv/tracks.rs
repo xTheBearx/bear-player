@@ -223,7 +223,7 @@ fn sound(t: &mut Track, audio: &[u8], pcm: Option<pcm::Format>) {
             let float = t.tag == "A_PCM/FLOAT/IEEE";
             let big = t.tag == "A_PCM/INT/BIG";
             let order = mix::wave_order(t.channels);
-            pcm::Format::new(t.rate, t.bits, if float { 3 } else { 1 }, big, order)
+            pcm::Encoding::new(t.bits, if float { 3 } else { 1 }, big).format(t.rate, order)
         });
         if t.pcm.is_none() {
             t.codec = Codec::Other("Unusual PCM".into())

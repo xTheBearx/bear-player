@@ -118,8 +118,10 @@ changing an opening description. Edit the source for changes below.
 | [`src/antivirus.rs`](../src/antivirus.rs) | Session-only, optional local scanning. |
 | [`src/asf/headers.rs`](../src/asf/headers.rs) | Read ASF stream headers from memory or a seekable file. |
 | [`src/asf/packet.rs`](../src/asf/packet.rs) | Reassemble selected ASF objects from full, partial and compressed payloads. |
+| [`src/asf/pictures.rs`](../src/asf/pictures.rs) | Build ASF picture order and timelines, then decode in dependency order. |
 | [`src/asf/playback.rs`](../src/asf/playback.rs) | Open an indexed ASF video, schedule frames and align its audio. |
 | [`src/asf/quick/alignment.rs`](../src/asf/quick/alignment.rs) | Align the indexed audio stream with its partial view. |
+| [`src/asf/quick/startup.rs`](../src/asf/quick/startup.rs) | Establish the shared ASF timeline and sample it for seek support. |
 | [`src/asf/quick.rs`](../src/asf/quick.rs) | Start of an ASF film without reading all of the file first, like the start of other films in movie/quick.rs. |
 | [`src/asf/tests.rs`](../src/asf/tests.rs) | Check compressed payloads and fragmented object boundaries. |
 | [`src/asf.rs`](../src/asf.rs) | Map ASF payloads to a seekable elementary stream. |
@@ -540,8 +542,11 @@ changing an opening description. Edit the source for changes below.
 | [`src/ffv1/tests.rs`](../src/ffv1/tests.rs) | FFV1 Golomb runs, context resets and checked slice recovery. |
 | [`src/ffv1.rs`](../src/ffv1.rs) | FFV1 versions 0, 1 and 3, RFC 9043. |
 | [`src/flac/stream.rs`](../src/flac/stream.rs) | Read indexed FLAC files, including length discovery and seeking. |
+| [`src/flac/subframe.rs`](../src/flac/subframe.rs) | Decode one constant, verbatim, fixed or LPC subframe. |
 | [`src/flac.rs`](../src/flac.rs) | RFC 9639. |
 | [`src/font/charstrings.rs`](../src/font/charstrings.rs) | CFF Type 2 charstring interpreter for the caption rasterizer. |
+| [`src/font/cmap.rs`](../src/font/cmap.rs) | Select Unicode mappings and resolve glyph indices without rasterizing. |
+| [`src/font/composite.rs`](../src/font/composite.rs) | Interpret TrueType component transforms with shared depth and work bounds. |
 | [`src/font/coverage.rs`](../src/font/coverage.rs) | Accumulate glyph edge coverage for one row of pixels. |
 | [`src/font/outlines.rs`](../src/font/outlines.rs) | Trace and rasterize the line segments of a glyph. |
 | [`src/font/tests.rs`](../src/font/tests.rs) | Check font parsing, layout and glyph rendering. |
@@ -712,6 +717,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/packets/tests.rs`](../src/packets/tests.rs) | Packet resynchronization, metadata and tag boundaries. |
 | [`src/packets/window.rs`](../src/packets/window.rs) | Check a run of compatible audio frames across read boundaries. |
 | [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
+| [`src/pcm/adpcm.rs`](../src/pcm/adpcm.rs) | Block decoders for Microsoft ADPCM and the two IMA layouts. |
 | [`src/pcm/container.rs`](../src/pcm/container.rs) | Parse RIFF, Wave64, AIFF and Sun audio containers. |
 | [`src/pcm.rs`](../src/pcm.rs) | Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun audio. |
 | [`src/photos/animation.rs`](../src/photos/animation.rs) | Play large animations from a single frame window and a timing index. |

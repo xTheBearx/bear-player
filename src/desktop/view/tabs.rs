@@ -46,7 +46,7 @@ fn tab(b: &mut Bar, x: i32, (index, name): (usize, &str), active: bool) {
     } else if area.contains_point(b.mouse) {
         fill(b.c, area, t.hover);
     }
-    label(b.c, b.f, name, (x + 9, TOP + 18), TEXT, ink, WIDTH - 40);
+    label(b.c, name, ((x + 9, TOP + 18), WIDTH - 40), (b.f, TEXT, ink));
     b.buttons.push((area, Action::Tab(Some(index))));
     let close = rect(area.right() - 26, TOP + 2, 24, TAB_ROW - 4);
     b.cross(close, Action::CloseTab(index));

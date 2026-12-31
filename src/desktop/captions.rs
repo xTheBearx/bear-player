@@ -287,7 +287,7 @@ impl Text<'_> {
             fill(c, r, Color::RGBA(0, 0, 0, self.alpha));
         }
         let mut draw = |at, color| {
-            label(c, self.font, s, at, self.size, color, width + 6);
+            label(c, s, (at, width + 6), (self.font, self.size, color));
         };
         let r = self.outline;
         if r > 0 {

@@ -78,7 +78,12 @@ impl Bar<'_> {
         if let (Some(icon), Some(at)) = (icon, positions.icon) {
             theme.icon(self.c, icon, at, color);
         }
-        label(self.c, self.f, s, positions.baseline, TEXT, color, n + 4);
+        label(
+            self.c,
+            s,
+            (positions.baseline, n + 4),
+            (self.f, TEXT, color),
+        );
         self.labels.mark(self.buttons.len(), s, chosen);
         self.buttons.push((r, a))
     }

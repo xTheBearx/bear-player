@@ -10,7 +10,12 @@ impl Bar<'_> {
         let width = r.right() - left - 12;
         let y = r.center().y + 4;
         let area = rect(left, r.y() + 1, width, r.height() as i32 - 2);
-        label(self.c, self.f, name, (start, y), TEXT, t.ink, left - start);
+        label(
+            self.c,
+            name,
+            ((start, y), left - start),
+            (self.f, TEXT, t.ink),
+        );
         fill(self.c, area, t.panel);
         look::frame(self.c, area, t.accent);
         self.draw_edit(p, left + 4, width - 8, y);
@@ -37,7 +42,7 @@ impl Bar<'_> {
         if end > begin {
             fill(self.c, rect(begin, y - 12, end - begin, 16), t.selection);
         }
-        label(self.c, self.f, shown, (first, y), TEXT, t.ink, room);
+        label(self.c, shown, ((first, y), room), (self.f, TEXT, t.ink));
         fill(self.c, rect(pixel(caret), y - 12, 1, 16), t.ink);
     }
 

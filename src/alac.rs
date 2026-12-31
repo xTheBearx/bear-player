@@ -43,6 +43,62 @@ pub(crate) fn cookie(b: &[u8]) -> Option<&[u8]> {
     };
     b.get(..24)
 }
+fn skip_fill(b: &mut Bits) -> Option<()> {
+    let mut n = b.read(4)?;
+    if n == 15 {
+        n = (n + b.read(8)?).checked_sub(1)?
+    }
+    b.skip(8 * n)
+}
+
+fn skip_application(b: &mut Bits) -> Option<()> {
+    // Data of an application.
+    b.read(4)?;
+    let align = b.read(1)? == 1;
+    let mut n = b.read(8)?;
+    if n == 255 {
+        n += b.read(8)?
+    }
+    if align {
+        b.skip(b.pos.next_multiple_of(8) - b.pos)?
+    }
+    b.skip(8 * n)?;
+    Some(())
+}
+
+struct Filter {
+    mode: usize,
+    down: usize,
+    factor: u32,
+    count: usize,
+    taps: [i32; 32],
+}
+impl Filter {
+    fn read(b: &mut Bits) -> Option<Self> {
+        let mode = b.read(4)?;
+        let down = b.read(4)?;
+        let factor = b.read(3)? as u32;
+        let count = b.read(5)?;
+        let mut taps = [0i32; 32];
+        for t in &mut taps[..count] {
+            *t = b.signed(16)? as i32
+        }
+        Some(Self {
+            mode,
+            down,
+            factor,
+            count,
+            taps,
+        })
+    }
+    fn restore(&mut self, v: &mut [i32], width: usize) {
+        if self.mode != 0 {
+            sum(v, width)
+        }
+        predict(v, &mut self.taps[..self.count], self.down, width);
+    }
+}
+
 impl Info {
     pub fn new(private: &[u8]) -> Option<Self> {
         let b = cookie(private)?;
@@ -84,25 +140,11 @@ impl Info {
                 0 | 3 => 1,
                 1 => 2,
                 4 => {
-                    // Data of an application.
-                    b.read(4)?;
-                    let align = b.read(1)? == 1;
-                    let mut n = b.read(8)?;
-                    if n == 255 {
-                        n += b.read(8)?
-                    }
-                    if align {
-                        b.skip(b.pos.next_multiple_of(8) - b.pos)?
-                    }
-                    b.skip(8 * n)?;
+                    skip_application(&mut b)?;
                     continue;
                 }
                 6 => {
-                    let mut n = b.read(4)?;
-                    if n == 15 {
-                        n = (n + b.read(8)?).checked_sub(1)?
-                    }
-                    b.skip(8 * n)?;
+                    skip_fill(&mut b)?;
                     continue;
                 }
                 7 => break,
@@ -141,6 +183,15 @@ impl Info {
         );
         Some(())
     }
+    fn verbatim(&self, b: &mut Bits, wide: usize, n: usize) -> Option<Vec<Vec<i32>>> {
+        let mut planes = vec![Vec::with_capacity(n); wide];
+        for _ in 0..n {
+            for p in &mut planes {
+                p.push(b.signed(self.depth)? as i32)
+            }
+        }
+        Some(planes)
+    }
     /// One channel, or two that may be stored as sum and difference.
     fn element(&self, b: &mut Bits, wide: usize) -> Option<Vec<Vec<i32>>> {
         b.read(4)?;
@@ -155,53 +206,30 @@ impl Info {
             return None;
         }
         if plain {
-            let mut planes = vec![Vec::with_capacity(n); wide];
-            for _ in 0..n {
-                for p in &mut planes {
-                    p.push(b.signed(self.depth)? as i32)
-                }
-            }
-            return Some(planes);
+            return self.verbatim(b, wide, n);
         }
+        self.compressed(b, wide, n, low)
+    }
+    fn compressed(&self, b: &mut Bits, wide: usize, n: usize, low: usize) -> Option<Vec<Vec<i32>>> {
         let shift = b.read(8)?;
         let part = b.signed(8)?;
         let width = self.depth - low + wide - 1;
         if shift > 31 || width > 32 {
             return None;
         }
-        let mut filters = vec![];
-        for _ in 0..wide {
-            let mode = b.read(4)?;
-            let down = b.read(4)?;
-            let factor = b.read(3)? as u32;
-            let count = b.read(5)?;
-            let mut taps = [0i32; 32];
-            for t in &mut taps[..count] {
-                *t = b.signed(16)? as i32
-            }
-            filters.push((mode, down, factor, count, taps))
-        }
+        let filters = (0..wide)
+            .map(|_| Filter::read(b))
+            .collect::<Option<Vec<_>>>()?;
         // Low bits of loud 24-bit sound are not worth predicting.
         let mut rest = b.clone();
         b.skip(low * wide * n)?;
         let mut planes = vec![];
-        for (mode, down, factor, count, mut taps) in filters {
-            let mut v = self.residual(b, n, width, factor)?;
-            if mode != 0 {
-                sum(&mut v, width)
-            }
-            predict(&mut v, &mut taps[..count], down, width);
+        for mut filter in filters {
+            let mut v = self.residual(b, n, width, filter.factor)?;
+            filter.restore(&mut v, width);
             planes.push(v)
         }
-        if let [left, right] = &mut planes[..]
-            && part != 0
-        {
-            for (l, r) in left.iter_mut().zip(right) {
-                let (u, v) = (*l as i64, *r as i64);
-                let a = u + v - ((part * v) >> shift);
-                (*l, *r) = (a as i32, (a - v) as i32)
-            }
-        }
+        decorrelate(&mut planes, part, shift);
         if low > 0 {
             for i in 0..n {
                 for p in &mut planes {
@@ -211,23 +239,17 @@ impl Info {
         }
         Some(planes)
     }
-    fn residual(&self, b: &mut Bits, count: usize, width: usize, factor: u32) -> Option<Vec<i32>> {
-        // A prefix of nine ones announces a plain number.
-        fn code(b: &mut Bits, k: u32, unit: u32, width: usize) -> Option<u32> {
-            let word = b.peek();
-            let ones = word.leading_ones();
-            if ones >= 9 {
-                b.skip(9)?;
-                return Some(b.read(width)? as u32);
-            }
-            let v = (word << (ones + 1) >> (64 - k)) as u32;
-            if k == 1 || v < 2 {
-                b.skip((ones + k) as usize)?;
-                return Some(ones * unit);
-            }
-            b.skip((ones + 1 + k) as usize)?;
-            Some(ones * unit + v - 1)
+    fn zero_run(&self, b: &mut Bits, mean: u32, remaining: usize) -> Option<usize> {
+        // A run of zeros.
+        let k = mean.leading_zeros() - 24 + ((mean + 16) >> 6);
+        let unit = ((1 << k) - 1) & ((1 << self.limit) - 1);
+        let run = code(b, k, unit, 16)? as usize;
+        if run > remaining {
+            return None;
         }
+        Some(run)
+    }
+    fn residual(&self, b: &mut Bits, count: usize, width: usize, factor: u32) -> Option<Vec<i32>> {
         let gain = self.history * factor / 4;
         let mut mean = self.start;
         let mut out = Vec::with_capacity(count);
@@ -240,17 +262,13 @@ impl Info {
             mean = if n > 0xffff {
                 0xffff
             } else {
-                (gain * v + mean).wrapping_sub((gain * mean) >> 9)
+                gain.wrapping_mul(v)
+                    .wrapping_add(mean)
+                    .wrapping_sub(gain.wrapping_mul(mean) >> 9)
             };
             offset = 0;
             if mean < 128 && out.len() < count {
-                // A run of zeros.
-                let k = mean.leading_zeros() - 24 + ((mean + 16) >> 6);
-                let unit = ((1 << k) - 1) & ((1 << self.limit) - 1);
-                let run = code(b, k, unit, 16)? as usize;
-                if run > count - out.len() {
-                    return None;
-                }
+                let run = self.zero_run(b, mean, count - out.len())?;
                 out.resize(out.len() + run, 0);
                 offset = (run < 65535) as u32;
                 mean = 0
@@ -259,6 +277,34 @@ impl Info {
         Some(out)
     }
 }
+fn decorrelate(planes: &mut [Vec<i32>], part: i64, shift: usize) {
+    if let [left, right] = planes
+        && part != 0
+    {
+        for (l, r) in left.iter_mut().zip(right) {
+            let (u, v) = (*l as i64, *r as i64);
+            let a = u + v - ((part * v) >> shift);
+            (*l, *r) = (a as i32, (a - v) as i32)
+        }
+    }
+}
+// A prefix of nine ones announces a plain number.
+fn code(b: &mut Bits, k: u32, unit: u32, width: usize) -> Option<u32> {
+    let word = b.peek();
+    let ones = word.leading_ones();
+    if ones >= 9 {
+        b.skip(9)?;
+        return Some(b.read(width)? as u32);
+    }
+    let v = (word << (ones + 1) >> (64 - k)) as u32;
+    if k == 1 || v < 2 {
+        b.skip((ones + k) as usize)?;
+        return Some(ones * unit);
+    }
+    b.skip((ones + 1 + k) as usize)?;
+    Some(ones * unit + v - 1)
+}
+
 fn wrap(v: i32, width: usize) -> i32 {
     v << (32 - width) >> (32 - width)
 }
@@ -283,33 +329,38 @@ fn predict(v: &mut [i32], taps: &mut [i32], down: usize, width: usize) {
     let half = if down > 0 { 1 << (down - 1) } else { 0 };
     for i in head..v.len() {
         let (past, rest) = v.split_at_mut(i);
-        let base = past[i - n - 1];
-        let past = &past[i - n..];
+        let history = &past[i - n - 1..];
+        let (&base, past) = history.split_first().unwrap();
         let guess = taps.iter().zip(past).fold(0i32, |s, (t, x)| {
             s.wrapping_add(t.wrapping_mul(x.wrapping_sub(base)))
         });
-        let mut error = rest[0];
-        let side = error.signum();
+        let error = rest[0];
         rest[0] = wrap(
             error
                 .wrapping_add(base)
                 .wrapping_add(guess.wrapping_add(half) >> down),
             width,
         );
-        if side == 0 {
-            continue;
-        }
-        for (k, (t, x)) in taps.iter_mut().zip(past).enumerate() {
-            let d = base.wrapping_sub(*x);
-            let sign = d.signum() * side;
-            *t = (*t - sign) as i16 as i32;
-            error = error.wrapping_sub((sign.wrapping_mul(d) >> down).wrapping_mul(k as i32 + 1));
-            if error.signum() != side {
-                break;
-            }
+        adapt(taps, history, error, down);
+    }
+}
+fn adapt(taps: &mut [i32], history: &[i32], mut error: i32, down: usize) {
+    let (&base, past) = history.split_first().unwrap();
+    let side = error.signum();
+    if side == 0 {
+        return;
+    }
+    for (k, (t, x)) in taps.iter_mut().zip(past).enumerate() {
+        let d = base.wrapping_sub(*x);
+        let sign = d.signum() * side;
+        *t = (*t - sign) as i16 as i32;
+        error = error.wrapping_sub((sign.wrapping_mul(d) >> down).wrapping_mul(k as i32 + 1));
+        if error.signum() != side {
+            break;
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +376,19 @@ mod tests {
             t.private.clone(),
             t.data(&mut input, &t.packets[0]).unwrap(),
         )
+    }
+    #[test]
+    fn full_scale_residuals_use_the_same_history_arithmetic_in_debug_and_release() {
+        let (private, _) = track();
+        let mut info = Info::new(&private).unwrap();
+        info.history = 255;
+        let mut writer = crate::bits::Writer::default();
+        for n in [65535, 1, 2] {
+            writer.put(9, 511).put(16, n);
+        }
+        let mut b = Bits::new(&writer.data);
+        assert_eq!(info.residual(&mut b, 3, 16, 7), Some(vec![-32768, -1, 1]));
+        assert_eq!(b.pos, 75);
     }
     #[test]
     fn samples_are_exact() {

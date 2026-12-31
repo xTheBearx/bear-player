@@ -47,28 +47,34 @@ impl Run<'_> {
                 }
                 continue;
             }
-            let s = std::mem::take(&mut self.stack);
-            let n = s.len();
-            match op {
-                11 => {
-                    self.stack = s;
-                    return Some(false);
-                }
-                14 => return Some(true),
-                1 | 3 | 18 | 23 => self.stems += n / 2,
-                19 | 20 => {
-                    self.stems += n / 2;
-                    i += self.stems.div_ceil(8)
-                }
-
-                12 => {
-                    self.flex(*code.get(i)?, &s, pen)?;
-                    i += 1;
-                }
-                _ => self.draw(op, &s, pen)?,
+            if op == 11 {
+                return Some(false);
             }
+            if op == 14 {
+                self.stack.clear();
+                return Some(true);
+            }
+            self.command(op, code, &mut i, pen)?;
         }
         Some(false)
+    }
+    fn command(&mut self, op: u8, code: &[u8], i: &mut usize, pen: &mut Pen) -> Option<()> {
+        let s = std::mem::take(&mut self.stack);
+        let n = s.len();
+        match op {
+            1 | 3 | 18 | 23 => self.stems += n / 2,
+            19 | 20 => {
+                self.stems += n / 2;
+                *i += self.stems.div_ceil(8)
+            }
+
+            12 => {
+                self.flex(*code.get(*i)?, &s, pen)?;
+                *i += 1;
+            }
+            _ => self.draw(op, &s, pen)?,
+        }
+        Some(())
     }
     fn push_number(&mut self, op: u8, code: &[u8], offset: &mut usize) -> Option<()> {
         let mut i = *offset;
@@ -121,80 +127,86 @@ impl Run<'_> {
             21 => self.start(*s.get(n.checked_sub(2)?)?, s[n - 1], pen)?,
             22 => self.start(*s.last()?, 0., pen)?,
             4 => self.start(0., *s.last()?, pen)?,
-            5 => {
-                for v in s.as_chunks::<2>().0.iter() {
-                    self.line(v[0], v[1], pen)?
-                }
-            }
-            6 | 7 => {
-                for (k, &v) in s.iter().enumerate() {
-                    if (k % 2 == 0) == (op == 6) {
-                        self.line(v, 0., pen)?
-                    } else {
-                        self.line(0., v, pen)?
-                    }
-                }
-            }
-            8 | 24 => {
-                for v in s.as_chunks::<6>().0.iter() {
-                    self.curve(*v, pen)?
-                }
-                if op == 24 && n % 6 == 2 {
-                    self.line(s[n - 2], s[n - 1], pen)?
-                }
-            }
+            5 => self.lines(s, pen)?,
+            6 | 7 => self.axis_lines(op, s, pen)?,
+            8 | 24 => self.curves(op, s, pen)?,
             25 => {
                 let (lines, last) = s.split_at(n.checked_sub(6)?);
-                for v in lines.as_chunks::<2>().0.iter() {
-                    self.line(v[0], v[1], pen)?
-                }
+                self.lines(lines, pen)?;
                 self.curve(last.try_into().ok()?, pen)?
             }
 
-            26 | 27 | 30 | 31 => self.axis_curves(op, s, pen)?,
+            26 | 27 => self.axis_curves(op, s, pen)?,
+            30 | 31 => self.alternating_curves(op, s, pen)?,
             _ => (),
+        }
+        Some(())
+    }
+    fn lines(&mut self, s: &[f32], pen: &mut Pen) -> Option<()> {
+        for v in s.as_chunks::<2>().0.iter() {
+            self.line(v[0], v[1], pen)?
+        }
+        Some(())
+    }
+    fn axis_lines(&mut self, op: u8, s: &[f32], pen: &mut Pen) -> Option<()> {
+        for (k, &v) in s.iter().enumerate() {
+            if (k % 2 == 0) == (op == 6) {
+                self.line(v, 0., pen)?
+            } else {
+                self.line(0., v, pen)?
+            }
+        }
+        Some(())
+    }
+    fn curves(&mut self, op: u8, s: &[f32], pen: &mut Pen) -> Option<()> {
+        let n = s.len();
+        for v in s.as_chunks::<6>().0.iter() {
+            self.curve(*v, pen)?
+        }
+        if op == 24 && n % 6 == 2 {
+            self.line(s[n - 2], s[n - 1], pen)?
         }
         Some(())
     }
     fn axis_curves(&mut self, op: u8, s: &[f32], pen: &mut Pen) -> Option<()> {
         let n = s.len();
-        if matches!(op, 26 | 27) {
-            let (mut side, rest) = match n % 4 {
-                1 => (s[0], &s[1..]),
-                _ => (0., s),
-            };
-            for v in rest.as_chunks::<4>().0.iter() {
-                let side = std::mem::take(&mut side);
-                self.curve(
-                    if op == 26 {
-                        [side, v[0], v[1], v[2], 0., v[3]]
-                    } else {
-                        [v[0], side, v[1], v[2], v[3], 0.]
-                    },
-                    pen,
-                )?
-            }
-        } else {
-            let mut across = op == 31;
-            let count = n / 4;
-            for (k, v) in s.as_chunks::<4>().0.iter().enumerate() {
-                let last = if k + 1 == count && n % 4 == 1 {
-                    s[n - 1]
+        let (mut side, rest) = match n % 4 {
+            1 => (s[0], &s[1..]),
+            _ => (0., s),
+        };
+        for v in rest.as_chunks::<4>().0.iter() {
+            let side = std::mem::take(&mut side);
+            self.curve(
+                if op == 26 {
+                    [side, v[0], v[1], v[2], 0., v[3]]
                 } else {
-                    0.
-                };
-                self.curve(
-                    if across {
-                        [v[0], 0., v[1], v[2], last, v[3]]
-                    } else {
-                        [0., v[0], v[1], v[2], v[3], last]
-                    },
-                    pen,
-                )?;
-                across = !across
-            }
+                    [v[0], side, v[1], v[2], v[3], 0.]
+                },
+                pen,
+            )?
         }
-
+        Some(())
+    }
+    fn alternating_curves(&mut self, op: u8, s: &[f32], pen: &mut Pen) -> Option<()> {
+        let n = s.len();
+        let mut across = op == 31;
+        let count = n / 4;
+        for (k, v) in s.as_chunks::<4>().0.iter().enumerate() {
+            let last = if k + 1 == count && n % 4 == 1 {
+                s[n - 1]
+            } else {
+                0.
+            };
+            self.curve(
+                if across {
+                    [v[0], 0., v[1], v[2], last, v[3]]
+                } else {
+                    [0., v[0], v[1], v[2], v[3], last]
+                },
+                pen,
+            )?;
+            across = !across
+        }
         Some(())
     }
     fn flex(&mut self, op: u8, s: &[f32], pen: &mut Pen) -> Option<()> {
@@ -212,37 +224,42 @@ impl Run<'_> {
                 [v(0), v(1), v(2), v(3), v(4), 0.],
                 [v(5), 0., v(6), v(7), v(8), -(v(1) + v(3) + v(7))],
             ),
-            37 => {
-                let x = v(0) + v(2) + v(4) + v(6) + v(8);
-                let y = v(1) + v(3) + v(5) + v(7) + v(9);
-                let [ex, ey] = if x.abs() > y.abs() {
-                    [v(10), -y]
-                } else {
-                    [-x, v(10)]
-                };
-                (
-                    [v(0), v(1), v(2), v(3), v(4), v(5)],
-                    [v(6), v(7), v(8), v(9), ex, ey],
-                )
-            }
+            37 => Self::flex_one(v),
             // Arithmetic, which fonts do not use.
             _ => return None,
         };
         self.curve(a, pen)?;
         self.curve(b, pen)
     }
+    fn flex_one(v: impl Fn(usize) -> f32) -> ([f32; 6], [f32; 6]) {
+        let x = v(0) + v(2) + v(4) + v(6) + v(8);
+        let y = v(1) + v(3) + v(5) + v(7) + v(9);
+        let [ex, ey] = if x.abs() > y.abs() {
+            [v(10), -y]
+        } else {
+            [-x, v(10)]
+        };
+        (
+            [v(0), v(1), v(2), v(3), v(4), v(5)],
+            [v(6), v(7), v(8), v(9), ex, ey],
+        )
+    }
 }
 
-#[test]
-fn glyph_numbers_preserve_sign_and_limit_operands() {
-    let mut run = Run {
+#[cfg(test)]
+fn interpreter() -> Run<'static> {
+    Run {
         b: &[],
         lists: [None, None],
         stack: vec![],
         stems: 0,
         at: [0., 0.],
         commands: 0,
-    };
+    }
+}
+#[test]
+fn glyph_numbers_preserve_sign_and_limit_operands() {
+    let mut run = interpreter();
     let mut pen = Pen::new(1.);
     assert_eq!(
         run.run(
@@ -258,4 +275,19 @@ fn glyph_numbers_preserve_sign_and_limit_operands() {
     for code in [&[28, 0][..], &[247], &[255, 1, 0], &[12], &[139; 514]] {
         assert_eq!(run.run(code, 0, &mut pen), None);
     }
+}
+
+#[test]
+fn mask_skips_and_alternating_axes_leave_the_pen_at_the_endpoint() {
+    let mut run = interpreter();
+    let mut pen = Pen::new(1.);
+    // The first 14 is the mask byte, the second is endchar.
+    let code = [
+        139, 140, 19, 14, 139, 139, 21, 141, 142, 143, 6, 140, 141, 142, 143, 144, 31, 14,
+    ];
+    assert_eq!(run.run(&code, 0, &mut pen), Some(true));
+    assert_eq!(run.stems, 1);
+    assert_eq!(run.at, [14., 10.]);
+    assert_eq!(run.commands, code.len() - 1);
+    assert!(run.stack.is_empty());
 }

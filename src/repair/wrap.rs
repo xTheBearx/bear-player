@@ -195,7 +195,7 @@ fn packet_form(
 ) -> Option<Form> {
     let (source, input) = source;
     let codec = t.codec.clone();
-    if matches!(codec, Codec::Avc | Codec::Hevc) && frames::nal_size(&t) == 0 {
+    if matches!(codec, Codec::Avc | Codec::Hevc) && frames::nal_size(t) == 0 {
         let sets = key_sets(input, source, keys)?;
         t.private = record(&codec, &sets)?;
         return Some(Form::Lengths);

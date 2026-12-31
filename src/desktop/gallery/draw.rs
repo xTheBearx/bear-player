@@ -43,7 +43,7 @@ impl Grid<'_> {
 
     fn text(&mut self, text: &str, at: (i32, i32), width: i32) {
         let ink = self.theme.ink;
-        label(self.canvas, self.font, text, at, 13., ink, width);
+        label(self.canvas, text, (at, width), (self.font, 13., ink));
     }
 
     fn header(&mut self, browser: &Browser, w: i32) {

@@ -70,7 +70,7 @@ impl Bar<'_> {
         }
         let pos = (x + 26, r.bottom() - 7);
         let ink = self.theme.muted;
-        label(self.c, self.f, name, pos, 11., ink, width - 38)
+        label(self.c, name, (pos, width - 38), (self.f, 11., ink))
     }
 
     fn sheet_row(&mut self, r: Rect, row: &menus::Row, p: &Player) {
@@ -123,12 +123,9 @@ impl Bar<'_> {
         let y = r.center().y + 4;
         label(
             self.c,
-            self.f,
             s,
-            (r.x() + inset, y),
-            TEXT,
-            fg,
-            width - inset - 4,
+            ((r.x() + inset, y), width - inset - 4),
+            (self.f, TEXT, fg),
         );
         self.labels.mark(self.buttons.len(), s, active);
         self.buttons.push((r, a))
@@ -153,7 +150,7 @@ impl Bar<'_> {
         let color = if active { theme.ink } else { theme.muted };
         theme.icon(self.c, icon, (x + 17, y + 13), color);
         let room = r.width() as i32 - 31;
-        label(self.c, self.f, s, (x + 31, y + 18), TEXT, color, room);
+        label(self.c, s, ((x + 31, y + 18), room), (self.f, TEXT, color));
         self.labels.mark(self.buttons.len(), s, active);
         self.buttons.push((r, a));
         r.width() as i32
@@ -185,7 +182,7 @@ impl Bar<'_> {
         let n = measure(self.f, "CC", TEXT);
         let x = r.center().x - n / 2;
         let at = (x, r.center().y + 4);
-        label(self.c, self.f, "CC", at, TEXT, color, n + 2);
+        label(self.c, "CC", (at, n + 2), (self.f, TEXT, color));
         self.buttons.push((r, Action::Key(K::C)))
     }
     pub(super) fn glass(&mut self, r: Rect) {
@@ -218,21 +215,15 @@ impl Bar<'_> {
         let n = measure(self.f, more, TEXT).min(width / 2);
         label(
             self.c,
-            self.f,
             name.trim(),
-            (r.x() + MENU_ROW, y),
-            TEXT,
-            theme.ink,
-            width - 40 - n,
+            ((r.x() + MENU_ROW, y), width - 40 - n),
+            (self.f, TEXT, theme.ink),
         );
         label(
             self.c,
-            self.f,
             more,
-            (r.right() - n - 12, y),
-            TEXT,
-            theme.muted,
-            n + 4,
+            ((r.right() - n - 12, y), n + 4),
+            (self.f, TEXT, theme.muted),
         );
     }
     pub(super) fn scrollbar(&mut self, r: Rect, first: usize, shown: usize, all: usize) {

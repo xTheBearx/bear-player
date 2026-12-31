@@ -198,30 +198,26 @@ struct Payload<'a> {
     pos: u64,
 }
 impl<'a> Packet<'a> {
-    fn read(packet: &'a [u8]) -> Option<Self> {
-        let mut b = packet;
+    fn error_correction(b: &mut &[u8]) -> Option<()> {
         if *b.first()? & 128 != 0 {
-            let flags = number(&mut b, 1)?;
+            let flags = number(b, 1)?;
             if flags & 0x70 != 0 {
                 return None;
             }
-            take(&mut b, flags & 15)?;
+            take(b, flags & 15)?;
         }
+        Some(())
+    }
+
+    fn read(packet: &'a [u8]) -> Option<Self> {
+        let mut b = packet;
+        Self::error_correction(&mut b)?;
         let flags = number(&mut b, 1)? as u8;
         let props = number(&mut b, 1)? as u8;
         if props >> 6 != 1 {
             return None;
         }
-        let len = number(&mut b, flags >> 5)?;
-        number(&mut b, flags >> 1)?;
-        let padding = number(&mut b, flags >> 3)?;
-        take(&mut b, 6)?;
-        let end = if len == 0 { packet.len() } else { len };
-        if end > packet.len() {
-            return None;
-        }
-        let end = end.checked_sub(padding)?;
-        b = packet.get(packet.len() - b.len()..end)?;
+        let (mut b, end) = Self::bounded(packet, b, flags)?;
         let multiple = flags & 1 != 0;
         let info = if multiple {
             number(&mut b, 1)? as u8
@@ -235,6 +231,20 @@ impl<'a> Packet<'a> {
             multiple,
             end,
         })
+    }
+
+    fn bounded(packet: &'a [u8], mut b: &'a [u8], flags: u8) -> Option<(&'a [u8], usize)> {
+        let len = number(&mut b, flags >> 5)?;
+        number(&mut b, flags >> 1)?;
+        let padding = number(&mut b, flags >> 3)?;
+        take(&mut b, 6)?;
+        let end = if len == 0 { packet.len() } else { len };
+        if end > packet.len() {
+            return None;
+        }
+        let end = end.checked_sub(padding)?;
+        b = packet.get(packet.len() - b.len()..end)?;
+        Some((b, end))
     }
     fn payload(&mut self, base: u64) -> Option<Payload<'a>> {
         let b = &mut self.bytes;

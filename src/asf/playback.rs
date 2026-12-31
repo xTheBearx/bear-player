@@ -7,9 +7,9 @@ impl Video {
         path: &Path,
         mut p: Parser,
         mut audio: Option<(Reader, u64)>,
-        origin: Option<usize>,
-        inside: bool,
+        start: Start,
     ) -> Option<Self> {
+        let Start { origin, inside } = start;
         let heard = audio.as_ref().map(|a| a.0.first_ms);
         let seen = p.first_ms?;
         let origin = origin.unwrap_or(heard.map_or(seen, |t| t.min(seen)));
@@ -78,8 +78,11 @@ impl Video {
         if self.current.is_none() {
             self.sample(m, 0)?
         }
-        let first = self
-            .current
+        let first = self.resume_from(target);
+        self.decode_until(m, first, target)
+    }
+    fn resume_from(&mut self, target: Picture) -> usize {
+        self.current
             .take()
             .filter(|&i| {
                 self.decoded_from <= target.anchor && i >= target.anchor && i < target.source
@@ -91,7 +94,9 @@ impl Video {
                     target.anchor
                 },
                 |i| i + 1,
-            );
+            )
+    }
+    fn decode_until(&mut self, m: &mut Media, first: usize, target: Picture) -> Option<()> {
         let mut data = Vec::new();
         for i in first..=target.source {
             index::active()?;

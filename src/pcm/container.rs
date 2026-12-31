@@ -144,7 +144,7 @@ impl Source {
             Format::adpcm(rate, QT, 34 * channels, &speakers)
         } else {
             // Signed bytes, unlike WAVE.
-            Format::new(rate, bits, tag, big || bits == 8 && tag == 1, &speakers)
+            Encoding::new(bits, tag, big || bits == 8 && tag == 1).format(rate, &speakers)
         }
     }
     fn aiff_codec(code: &[u8], bits: usize) -> Option<(usize, usize, bool)> {
@@ -156,6 +156,11 @@ impl Source {
             b"in32" => (1, 32, true),
             b"42ni" => (1, 24, false),
             b"23ni" => (1, 32, false),
+            _ => return Self::aiff_encoded(code),
+        })
+    }
+    fn aiff_encoded(code: &[u8]) -> Option<(usize, usize, bool)> {
+        Some(match code {
             b"fl32" | b"FL32" => (3, 32, true),
             b"fl64" | b"FL64" => (3, 64, true),
             b"ulaw" | b"ULAW" => (7, 8, true),
@@ -179,13 +184,10 @@ impl Source {
             return None;
         }
         Some(Self {
-            codec: Codec::Samples(Format::new(
-                be(&h, 16)?,
-                bits,
-                tag,
-                true,
-                &mix::mask_order(0, channels),
-            )?),
+            codec: Codec::Samples(
+                Encoding::new(bits, tag, true)
+                    .format(be(&h, 16)?, &mix::mask_order(0, channels))?,
+            ),
             pos: be(&h, 4)?.max(24) as u64,
             len: match be(&h, 8)? {
                 0 | 0xffffffff => u64::MAX,

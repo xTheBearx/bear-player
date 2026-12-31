@@ -94,7 +94,7 @@ impl Stream {
         if framed && demux::holes(path)? {
             return None;
         }
-        Some(match &h[..4] {
+        Some(match h.get(..4)? {
             _ if h.starts_with(b"ID3")
                 && read(file, mp3::offset(h)? as u64, 4).is_some_and(|b| b == b"fLaC") =>
             {
@@ -102,9 +102,14 @@ impl Stream {
             }
             _ if framed || mp3::free(h).is_some() => {
                 let c = Compressed::index(file, 0, end, index::Cache::for_file(path))?;
-                let count = c.count();
-                (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+                Self::audio_location(c)
             }
+            _ => Self::container(file, h, end)?,
+        })
+    }
+
+    fn container(file: &mut BufReader<File>, h: &[u8], end: u64) -> Option<Location> {
+        Some(match h.get(..4)? {
             b"OggS" => Self::ogg(file, end)?,
             _ if wmv::vc1::probe(h) => {
                 let c = wmv::vc1::Indexed::scan(file)?;
@@ -117,7 +122,6 @@ impl Stream {
             _ => return None,
         })
     }
-
     fn flac(file: &mut BufReader<File>) -> Option<Location> {
         let f = flac::Stream::open(file)?;
         let count = f.count;
@@ -156,6 +160,10 @@ impl Stream {
         })
     }
 
+    fn audio_location(c: Compressed) -> Location {
+        let count = c.count();
+        (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+    }
     fn wave_codec(
         file: &mut BufReader<File>,
         fmt: &[u8],
@@ -180,9 +188,7 @@ impl Stream {
                 (Layout::Wma(track), p, 1, count as u64)
             }
             0x50 | 0x55 | 0x2000 | 0xff | 0x1600 | 0x1610 => {
-                let c = Compressed::index(file, p, end, None)?;
-                let count = c.count();
-                (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+                Self::audio_location(Compressed::index(file, p, end, None)?)
             }
             _ => return None,
         })
@@ -247,10 +253,6 @@ impl Stream {
         let n = n.min(self.count.saturating_sub(1));
         let end = n.saturating_add(12288).min(self.count);
         match &mut self.layout {
-            Layout::Voice(t) => t.load(m, n),
-            Layout::Pro(t) => t.load(&mut self.file, self.base, m, n),
-            Layout::Wma(t) => t.load(&mut self.file, self.base, m, n),
-            Layout::Asf(a) => a.load(m, n),
             Layout::Opus(t) => {
                 m.rate = 48000;
                 t.load(&mut self.file, m, n, end)
@@ -268,7 +270,17 @@ impl Stream {
             Layout::Audio(c) => c.load(&mut self.file, m, n),
             Layout::Pcm(_) => self.fill_pcm(m, n),
             Layout::Y4(_) => self.fill_y4(m, n),
+            _ => self.microsoft_media(m, n, requested),
+        }
+    }
+    fn microsoft_media(&mut self, m: &mut Media, n: usize, requested: usize) -> Option<()> {
+        match &mut self.layout {
+            Layout::Voice(t) => t.load(m, n),
+            Layout::Pro(t) => t.load(&mut self.file, self.base, m, n),
+            Layout::Wma(t) => t.load(&mut self.file, self.base, m, n),
+            Layout::Asf(a) => a.load(m, n),
             Layout::Wmv(v) => v.load(m, requested),
+            _ => None,
         }
     }
     fn fill_pcm(&mut self, m: &mut Media, n: usize) -> Option<()> {

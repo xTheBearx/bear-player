@@ -63,7 +63,7 @@ fn empty(c: &mut WindowCanvas, f: &Font, p: &Player, area: Stage) {
     fill(c, rect(0, 0, w, h), theme.window);
     let mut center = |text: &str, y: i32, px: f32, color: Color| {
         let n = measure(f, text, px).min(w - 24);
-        label(c, f, text, ((w - n) / 2, y), px, color, n + 4)
+        label(c, text, (((w - n) / 2, y), n + 4), (f, px, color))
     };
     let name = p.list.get(p.idx).map(|v| filename(v));
     match name {
@@ -123,6 +123,13 @@ impl Viewport<'_> {
             self.inside
         }
     }
+    fn video_key(&self) -> (u64, usize, Option<bear_player::Planes>) {
+        (
+            self.p.ui.generation,
+            self.m.output.shown.unwrap_or_default(),
+            self.m.output.planes,
+        )
+    }
     fn video_image(&self) -> (&[u8], usize, usize, f64) {
         let (p, m) = (self.p, self.m);
         p.ui.picture.image(
@@ -143,18 +150,13 @@ impl Viewport<'_> {
             return Ok(());
         }
         let source = (width, height);
-        let key = (
-            p.ui.generation,
-            m.output.shown.unwrap_or_default(),
-            m.output.planes,
-        );
         let image = Image {
             data,
             source,
             target: texture_size(c, area, source),
             area,
             place,
-            key,
+            key: self.video_key(),
         };
         if image.present(surface, c, p)? {
             navigator::draw(surface, c, p, (area, (w, h)))?;
@@ -182,12 +184,9 @@ impl Viewport<'_> {
             fill(c, rect(x, 0, half, 25), PANEL);
             label(
                 c,
-                f,
                 &format!("#{}  {}", i.unwrap_or(0), title),
-                (x + 8, 4),
-                14.,
-                WHITE,
-                half - 16,
+                ((x + 8, 4), half - 16),
+                (f, 14., WHITE),
             )
         }
         Ok(())

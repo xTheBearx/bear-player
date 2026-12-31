@@ -43,8 +43,8 @@ impl Viewport<'_> {
         }
         let baseline = y + (h - 46).max(0);
         fill(c, rect(x, baseline, w, 46), PANEL);
-        label(c, f, &desc, (x + 6, baseline + 3), 14., WHITE, w - 12);
-        label(c, f, &detail, (x + 6, baseline + 24), 13., GOLD, w - 12)
+        label(c, &desc, ((x + 6, baseline + 3), w - 12), (f, 14., WHITE));
+        label(c, &detail, ((x + 6, baseline + 24), w - 12), (f, 13., GOLD))
     }
 
     fn blocks(&self, c: &mut WindowCanvas, area: Rect, info: &FrameInfo) -> String {

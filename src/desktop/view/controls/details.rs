@@ -38,12 +38,9 @@ impl Bar<'_> {
         };
         label(
             self.c,
-            self.f,
             text,
-            (x + 14, y + 22),
-            TEXT,
-            theme.muted,
-            w - 28,
+            ((x + 14, y + 22), w - 28),
+            (self.f, TEXT, theme.muted),
         );
     }
 
@@ -51,12 +48,9 @@ impl Bar<'_> {
         let theme = self.theme;
         label(
             self.c,
-            self.f,
             title,
-            (x + 14, y + 21),
-            TEXT,
-            theme.name,
-            w - 104,
+            ((x + 14, y + 21), w - 104),
+            (self.f, TEXT, theme.name),
         );
         look::line(self.c, (x, y + 34), (x + w, y + 34), theme.edge);
     }
@@ -64,27 +58,26 @@ impl Bar<'_> {
     fn detail_row(&mut self, (x, y): Point, w: i32, (head, name, value): &Row<'_>) {
         let theme = self.theme;
         if *head {
-            label(self.c, self.f, value, (x + 14, y), 11., theme.muted, w - 28);
+            label(
+                self.c,
+                value,
+                ((x + 14, y), w - 28),
+                (self.f, 11., theme.muted),
+            );
             look::line(self.c, (x + 14, y + 5), (x + w - 15, y + 5), theme.edge);
             return;
         }
         label(
             self.c,
-            self.f,
             name,
-            (x + 14, y),
-            TEXT,
-            theme.muted,
-            NAME - 6,
+            ((x + 14, y), NAME - 6),
+            (self.f, TEXT, theme.muted),
         );
         label(
             self.c,
-            self.f,
             value,
-            (x + NAME + 14, y),
-            TEXT,
-            theme.ink,
-            w - NAME - 20,
+            ((x + NAME + 14, y), w - NAME - 20),
+            (self.f, TEXT, theme.ink),
         )
     }
 

@@ -66,6 +66,48 @@ fn play(d: &mut Any, m: &mut Media, packets: &[&[u8]]) -> Vec<Vec<u8>> {
     }
     out
 }
+fn generator() -> impl FnMut(usize) -> usize {
+    let mut seed = 1u32;
+    move |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n.max(1)
+    }
+}
+fn damage_headers(bad: &mut [Vec<u8>], random: &mut impl FnMut(usize) -> usize) {
+    // Mostly headers.
+    let i = random(bad.len());
+    let n = bad[i].len().min(24);
+    for _ in 0..=random(3) {
+        bad[i][random(n)] ^= 1 << random(8);
+    }
+}
+fn damage_batch(
+    round: u32,
+    bad: &mut Vec<Vec<u8>>,
+    random: &mut impl FnMut(usize) -> usize,
+    d: &mut Any,
+) {
+    match round % 4 {
+        0 => {
+            let i = random(bad.len());
+            let n = random(bad[i].len());
+            bad[i].truncate(n);
+        }
+        1 => {
+            bad.remove(0);
+            if random(2) == 0 {
+                d.reset();
+            }
+        }
+        2 => damage_headers(bad, random),
+        _ => {
+            for p in bad {
+                let n = p.len();
+                p[random(n)] = random(256) as u8;
+            }
+        }
+    }
+}
 /// Damage packets in many ways. Nothing may panic, and decoding from the
 /// first packet again has to give the right pictures.
 fn damage(file: &[u8], rounds: u32) {
@@ -73,40 +115,10 @@ fn damage(file: &[u8], rounds: u32) {
     let (mut d, mut m) = (Any::new(codec), Media::default());
     assert_eq!(d.key(good[0]), Some(true));
     let expected = play(&mut d, &mut m, &good);
-    let mut seed = 1u32;
-    let mut random = move |n: usize| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) as usize % n.max(1)
-    };
+    let mut random = generator();
     for round in 0..rounds {
         let mut bad: Vec<Vec<u8>> = good.iter().map(|p| p.to_vec()).collect();
-        match round % 4 {
-            0 => {
-                let i = random(bad.len());
-                let n = random(bad[i].len());
-                bad[i].truncate(n);
-            }
-            1 => {
-                bad.remove(0);
-                if random(2) == 0 {
-                    d.reset();
-                }
-            }
-            2 => {
-                // Mostly headers.
-                let i = random(bad.len());
-                let n = bad[i].len().min(24);
-                for _ in 0..=random(3) {
-                    bad[i][random(n)] ^= 1 << random(8);
-                }
-            }
-            _ => {
-                for p in &mut bad {
-                    let n = p.len();
-                    p[random(n)] = random(256) as u8;
-                }
-            }
-        }
+        damage_batch(round, &mut bad, &mut random, &mut d);
         for p in &bad {
             let _ = d.packet(&mut m, p);
             let _ = d.key(p);
@@ -156,21 +168,7 @@ fn taps_keep_sums_small() {
         assert!(f.iter().map(|v| v.abs()).sum::<i16>() < 255, "{f:?}");
     }
 }
-#[test]
-fn refuses_enormous_pictures() {
-    // VP8 with 16383x16383 and VP9 with 65536x65536 samples.
-    let mut m = Media::default();
-    let eight = [0x10, 2, 0, 157, 1, 42, 255, 63, 255, 63, 0, 0, 0, 0, 0, 0];
-    let mut d = Any::new(b"VP80");
-    assert_eq!(d.key(&eight), Some(true));
-    assert!(d.packet(&mut m, &eight).is_none());
-    // Marker, sync code, colour space 1, then both sizes.
-    let nine = [
-        0x82, 0x49, 0x83, 0x42, 0x2f, 0xff, 0xff, 0xff, 0xf0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    let mut d = Any::new(b"VP90");
-    assert_eq!(d.key(&nine), Some(true));
-    assert!(d.packet(&mut m, &nine).is_none());
+fn oversized_av1() -> Vec<u8> {
     // A reduced still picture header with sizes of 65536, then a frame.
     let bits = format!("000 1 1 00000 1111 1111 {:1<32} {:0<30}", "", "");
     let bits: Vec<bool> = bits
@@ -186,6 +184,24 @@ fn refuses_enormous_pictures() {
     // Uniform tiles of zeroes, enough to get to the planes.
     one.extend([0x32, 0xb0, 9, 0x10]);
     one.resize(one.len() + 1199, 0);
+    one
+}
+#[test]
+fn refuses_enormous_pictures() {
+    // VP8 with 16383x16383 and VP9 with 65536x65536 samples.
+    let mut m = Media::default();
+    let eight = [0x10, 2, 0, 157, 1, 42, 255, 63, 255, 63, 0, 0, 0, 0, 0, 0];
+    let mut d = Any::new(b"VP80");
+    assert_eq!(d.key(&eight), Some(true));
+    assert!(d.packet(&mut m, &eight).is_none());
+    // Marker, sync code, colour space 1, then both sizes.
+    let nine = [
+        0x82, 0x49, 0x83, 0x42, 0x2f, 0xff, 0xff, 0xff, 0xf0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut d = Any::new(b"VP90");
+    assert_eq!(d.key(&nine), Some(true));
+    assert!(d.packet(&mut m, &nine).is_none());
+    let one = oversized_av1();
     let mut d = Any::new(b"AV01");
     assert_eq!(d.key(&one), Some(true));
     assert!(d.packet(&mut m, &one).is_none());
@@ -220,47 +236,62 @@ pub(crate) fn movie(text: &str) -> (demux::Track, Vec<Vec<u8>>) {
     let packets = list.map(|p| t.data(&mut input, p).unwrap()).collect();
     (t, packets)
 }
-/// Pictures of a small file. Damaged copies of it must not cause a panic.
-pub(crate) fn hurt(text: &str, rounds: usize) -> Vec<Vec<u8>> {
-    let (t, packets) = movie(text);
-    let start = |recovery| {
+fn start(t: &demux::Track, recovery: bool) -> (Media, codec::Picture) {
+    let mut m = Media {
+        w: t.size[0],
+        h: t.size[1],
+        recovery,
+        ..Default::default()
+    };
+    let d = codec::Picture::new(&mut m, t).unwrap();
+    (m, d)
+}
+fn hurt_packet(mut p: Vec<u8>, round: usize, random: &mut impl FnMut(usize) -> usize) -> Vec<u8> {
+    match round % 3 {
+        0 => p.truncate(random(p.len())),
+        1 => {
+            // Headers above all.
+            let n = random(p.len().min(40));
+            p[n] ^= 1 << random(8)
+        }
+        _ => {
+            for _ in 0..4 {
+                let n = random(p.len());
+                p[n] = random(256) as u8
+            }
+        }
+    }
+    p
+}
+fn hurt_setup(t: &demux::Track, first: &[u8], random: &mut impl FnMut(usize) -> usize) {
+    // The setup of the stream itself.
+    let mut bad = t.clone();
+    if !bad.private.is_empty() {
+        let n = random(bad.private.len());
+        bad.private[n] ^= 1 << random(8);
         let mut m = Media {
             w: t.size[0],
             h: t.size[1],
-            recovery,
             ..Default::default()
         };
-        let d = codec::Picture::new(&mut m, &t).unwrap();
-        (m, d)
-    };
-    let (mut m, mut d) = start(false);
+        if let Some(mut d) = codec::Picture::new(&mut m, &bad) {
+            d.packet(&mut m, first);
+        }
+    }
+}
+/// Pictures of a small file. Damaged copies of it must not cause a panic.
+pub(crate) fn hurt(text: &str, rounds: usize) -> Vec<Vec<u8>> {
+    let (t, packets) = movie(text);
+    let (mut m, mut d) = start(&t, false);
     for p in &packets {
         assert_eq!(d.packet(&mut m, p), Some(true))
     }
     let good = m.frames;
-    let mut seed = 1u32;
-    let mut random = move |n: usize| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) as usize % n.max(1)
-    };
+    let mut random = generator();
     for round in 0..rounds {
-        let (mut m, mut d) = start(round % 2 == 0);
+        let (mut m, mut d) = start(&t, round % 2 == 0);
         for p in &packets {
-            let mut p = p.clone();
-            match round % 3 {
-                0 => p.truncate(random(p.len())),
-                1 => {
-                    // Headers above all.
-                    let n = random(p.len().min(40));
-                    p[n] ^= 1 << random(8)
-                }
-                _ => {
-                    for _ in 0..4 {
-                        let n = random(p.len());
-                        p[n] = random(256) as u8
-                    }
-                }
-            }
+            let p = hurt_packet(p.clone(), round, &mut random);
             m.frames.clear();
             d.packet(&mut m, &p);
         }
@@ -273,20 +304,7 @@ pub(crate) fn hurt(text: &str, rounds: usize) -> Vec<Vec<u8>> {
                 assert_eq!(m.frames.last(), Some(good))
             }
         }
-        // The setup of the stream itself.
-        let mut bad = t.clone();
-        if !bad.private.is_empty() {
-            let n = random(bad.private.len());
-            bad.private[n] ^= 1 << random(8);
-            let mut m = Media {
-                w: t.size[0],
-                h: t.size[1],
-                ..Default::default()
-            };
-            if let Some(mut d) = codec::Picture::new(&mut m, &bad) {
-                d.packet(&mut m, &packets[0]);
-            }
-        }
+        hurt_setup(&t, &packets[0], &mut random);
     }
     good
 }

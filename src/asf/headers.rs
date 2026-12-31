@@ -65,26 +65,7 @@ impl Film {
             return None;
         }
         let header = get(30, pos as usize - 30)?;
-        let mut b = &header[..];
-        let mut size = 0;
-        let (mut video, mut audio) = (None, None);
-        for _ in 0..le(&h, 24)? {
-            let n = usize::try_from(q(b, 16)?).ok()?;
-            if n < 24 {
-                return None;
-            }
-            let obj = take(&mut b, n)?;
-            if obj[..16] == FILE {
-                size = le(obj, 92)?;
-                if size != le(obj, 96)? || !(16..=2 * 1024 * 1024).contains(&size) {
-                    return None;
-                }
-            } else if obj[..16] == STREAM && obj.get(24..40)? == VIDEO && video.is_none() {
-                video = Self::stream(obj, true)?
-            } else if obj[..16] == STREAM && obj.get(24..40)? == AUDIO && audio.is_none() {
-                audio = Self::stream(obj, false)?
-            }
-        }
+        let (size, video, audio) = Self::objects(&header, le(&h, 24)?)?;
         let data = get(pos, 50)?;
         if size == 0 || data[0] != 0x36 || data[1..16] != HEADER[1..] {
             return None;
@@ -101,6 +82,29 @@ impl Film {
             count,
             next: 0,
         })
+    }
+    fn packet_size(obj: &[u8]) -> Option<usize> {
+        let size = le(obj, 92)?;
+        (size == le(obj, 96)? && (16..=2 * 1024 * 1024).contains(&size)).then_some(size)
+    }
+    fn objects(mut b: &[u8], count: usize) -> Option<(usize, Option<Parser>, Option<Parser>)> {
+        let mut size = 0;
+        let (mut video, mut audio) = (None, None);
+        for _ in 0..count {
+            let n = usize::try_from(q(b, 16)?).ok()?;
+            if n < 24 {
+                return None;
+            }
+            let obj = take(&mut b, n)?;
+            if obj[..16] == FILE {
+                size = Self::packet_size(obj)?;
+            } else if obj[..16] == STREAM && obj.get(24..40)? == VIDEO && video.is_none() {
+                video = Self::stream(obj, true)?
+            } else if obj[..16] == STREAM && obj.get(24..40)? == AUDIO && audio.is_none() {
+                audio = Self::stream(obj, false)?
+            }
+        }
+        Some((size, video, audio))
     }
     /// The parser for a stream if its codec is known.
     fn stream(obj: &[u8], video: bool) -> Option<Option<Parser>> {

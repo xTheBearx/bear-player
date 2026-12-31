@@ -54,7 +54,7 @@ impl<'a> Surface<'a> {
 }
 
 fn title(b: &mut Bar, text: &str, pos: (i32, i32), room: i32) {
-    label(b.c, b.f, text, pos, 14., b.theme.ink, room);
+    label(b.c, text, (pos, room), (b.f, 14., b.theme.ink));
 }
 
 fn fit(size: (i32, i32), frame: (usize, usize)) -> [Rect; 2] {

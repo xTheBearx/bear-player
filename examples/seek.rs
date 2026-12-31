@@ -1,6 +1,20 @@
 // Compare the bounded desktop playback path with a complete decode of short fixtures.
-use bear_player::Media;
+use bear_player::{Media, dvd::Destination};
 use std::path::Path;
+
+fn reference(name: &str) -> std::path::PathBuf {
+    let path = Path::new(name);
+    if name.ends_with("VIDEO_TS.IFO") {
+        path.with_file_name("audio.vob")
+    } else if name.ends_with("Title 01 Angle 2.dvd") {
+        path.parent().unwrap().with_file_name("second.vob")
+    } else if name.ends_with("sparse.mp4") {
+        path.with_file_name("movie.mp4")
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn main() {
     if let Some(dir) = std::env::var_os("BEAR_TEST_CACHE") {
         bear_player::set_index_directory(dir.into()).unwrap();
@@ -10,15 +24,7 @@ fn main() {
     assert!(paths.peek().is_some(), "expected at least one fixture");
     for name in paths {
         let path = Path::new(&name);
-        let reference = if name.ends_with("VIDEO_TS.IFO") {
-            path.with_file_name("audio.vob")
-        } else if name.ends_with("Title 01 Angle 2.dvd") {
-            path.parent().unwrap().with_file_name("second.vob")
-        } else if name.ends_with("sparse.mp4") {
-            path.with_file_name("movie.mp4")
-        } else {
-            path.to_path_buf()
-        };
+        let reference = reference(&name);
         let all = Media::open(&reference).unwrap();
         let mut live = Media::playback(path).unwrap();
         if name.ends_with("VIDEO_TS.IFO") {
@@ -58,35 +64,18 @@ fn disc(path: &Path, live: &Media, all: &Media) {
     assert!(buttons.last().unwrap().0.starts_with("Root 4 "));
     assert!(later.last().unwrap().0.starts_with("Root 4 "));
     if path.parent().unwrap().ends_with("angles") {
-        angles(path, all, title.clone(), &buttons, &later);
+        angles(path, all, &title, (&buttons, &later));
     }
     assert_eq!(buttons.last().unwrap().2, 0.2);
     assert_eq!(Media::playback(&title).unwrap().duration(), live.duration());
 }
 
-fn angles(
+fn angle_picture(
     path: &Path,
     all: &Media,
-    title: std::path::PathBuf,
-    buttons: &[bear_player::dvd::Destination],
-    later: &[bear_player::dvd::Destination],
+    nav: &mut bear_player::dvd::Navigation,
+    picture: Option<bear_player::dvd::MenuPicture>,
 ) {
-    assert_eq!(buttons.len(), 5);
-    let mut nav = bear_player::dvd::Navigation::default();
-    assert!(nav.enter(&title).is_none());
-    let (choices, _) = nav.presentation(&title, 0.2);
-    assert_eq!(choices, later);
-    assert!(nav.finish(&title).is_none());
-    nav.activate(choices.len() - 1);
-    let (branch, time) = nav.finish(&title).unwrap();
-    assert_eq!(branch, title);
-    assert_eq!(time, 0.2);
-    let (reopened, _) = nav.presentation(&title, 0.);
-    assert!(reopened.iter().any(|v| v.0.starts_with("Root 3 ")));
-    nav.enter(Path::new("another.mp4"));
-    assert_eq!(nav.presentation(&title, 0.).0, buttons);
-    let (actions, picture) = bear_player::dvd::presentation(&title, 0.);
-    assert_eq!(actions, buttons);
     let menu = path.with_file_name("VTS_01_0.VOB");
     if menu.metadata().unwrap().len() > 2048 {
         let set = path.with_file_name("VTS_02_0.IFO");
@@ -104,6 +93,31 @@ fn angles(
     } else {
         assert!(picture.is_none());
     }
+}
+
+fn angles(
+    path: &Path,
+    all: &Media,
+    title: &Path,
+    (buttons, later): (&[Destination], &[Destination]),
+) {
+    assert_eq!(buttons.len(), 5);
+    let mut nav = bear_player::dvd::Navigation::default();
+    assert!(nav.enter(title).is_none());
+    let (choices, _) = nav.presentation(title, 0.2);
+    assert_eq!(choices, later);
+    assert!(nav.finish(title).is_none());
+    nav.activate(choices.len() - 1);
+    let (branch, time) = nav.finish(title).unwrap();
+    assert_eq!(branch, title);
+    assert_eq!(time, 0.2);
+    let (reopened, _) = nav.presentation(title, 0.);
+    assert!(reopened.iter().any(|v| v.0.starts_with("Root 3 ")));
+    nav.enter(Path::new("another.mp4"));
+    assert_eq!(nav.presentation(title, 0.).0, buttons);
+    let (actions, picture) = bear_player::dvd::presentation(title, 0.);
+    assert_eq!(actions, buttons);
+    angle_picture(path, all, &mut nav, picture);
     assert_eq!(buttons[1].1, title.with_file_name("Title 01 Angle 2.dvd"));
     let alternate = bear_player::dvd::menu(&buttons[1].1);
     assert_eq!(alternate[3].1, buttons[1].1);

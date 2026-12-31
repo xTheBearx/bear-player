@@ -15,14 +15,13 @@ struct Window {
 }
 
 impl Tape {
-    fn add(&mut self, part: &Part, list: &[Packet], window: Window) {
+    fn add(&mut self, part: &Part, list: &[Packet], window: Window) -> Option<()> {
         if let Kind::Pcm(stride, unit, _) = part.kind {
             if stride == 0 || unit == 0 || part.track.rate == 0 {
-                return;
+                return None;
             }
             let rate = part.track.rate as f64 / unit as f64;
-            self.pcm(list, window, (stride as u64, rate));
-            return;
+            return self.pcm(list, window, (stride as u64, rate, unit as u64));
         }
         let Window { from, to, at } = window;
         let mut first = true;
@@ -41,19 +40,36 @@ impl Tape {
             self.end += p.length as f64;
             self.list.push(p)
         }
+        Some(())
     }
 
-    fn pcm(&mut self, list: &[Packet], window: Window, (stride, rate): (u64, f64)) {
+    fn pcm(
+        &mut self,
+        list: &[Packet],
+        window: Window,
+        (stride, rate, unit): (u64, f64, u64),
+    ) -> Option<()> {
         let Window { from, to, at } = window;
         let count = |t: f64| (t * rate).round().max(0.) as u64;
         let have = count(self.end);
         let want = count(at + (-from).max(0.));
+        // Validate against the MP4 sample counter before expanding any gap.
+        if !at.is_finite() || !from.is_finite() || want.max(have) > u32::MAX as u64 / unit {
+            return None;
+        }
         let gap = want.saturating_sub(have);
         // Ignore tiny rounding gaps within a track.
         if have == 0 || gap >= 3 {
-            self.silence(gap, stride, rate);
+            self.silence(gap, stride, rate)?;
         }
-        let (from, to) = (count(from), count(to));
+        self.copy_samples(list, count(from)..count(to), stride, rate);
+        Some(())
+    }
+    fn copy_samples(&mut self, list: &[Packet], window: Range<u64>, stride: u64, rate: f64) {
+        let Range {
+            start: from,
+            end: to,
+        } = window;
         let mut now = 0;
         for p in list {
             let n = p.size as u64 / stride;
@@ -66,13 +82,15 @@ impl Tape {
             now += n;
         }
     }
-    fn silence(&mut self, mut gap: u64, stride: u64, rate: f64) {
+    fn silence(&mut self, mut gap: u64, stride: u64, rate: f64) -> Option<()> {
         let batch = ((1 << 16) / stride).max(1);
         while gap > 0 {
+            index::active()?;
             let n = gap.min(batch);
             self.push(SILENCE, n * stride, n as f64 / rate);
             gap -= n
         }
+        Some(())
     }
     fn push(&mut self, pos: u64, n: u64, length: f64) {
         let mut p = Packet::new(pos, n as usize, self.end);
@@ -120,7 +138,7 @@ impl Timeline {
         self.at += length;
     }
 
-    fn sound_only(&mut self, parts: &[Part], range: &Range<u64>) {
+    fn sound_only(&mut self, parts: &[Part], range: &Range<u64>) -> Option<()> {
         let mut length = 0f64;
         let window = Window {
             from: 0.,
@@ -130,11 +148,12 @@ impl Timeline {
         for &i in &self.audio {
             let list = rebased(within(&self.places[i], range));
             length = length.max(span(&list));
-            self.tapes[i].add(&parts[i], &list, window);
+            self.tapes[i].add(&parts[i], &list, window)?;
         }
         if length > 0. {
             self.push(range, length);
         }
+        Some(())
     }
 
     fn pictures(&mut self, shown: &[(u64, Packet)]) -> Option<f64> {
@@ -151,8 +170,7 @@ impl Timeline {
 
     fn add(&mut self, parts: &[Part], run: &Run, last: bool) -> Option<()> {
         let Some(main) = self.main else {
-            self.sound_only(parts, &run.range);
-            return Some(());
+            return self.sound_only(parts, &run.range);
         };
         let mut shown = run.shown.clone();
         if parts[main].uneven {
@@ -170,7 +188,7 @@ impl Timeline {
                 to,
                 at: self.at,
             };
-            self.tapes[i].add(&parts[i], &rebased(sound), window);
+            self.tapes[i].add(&parts[i], &rebased(sound), window)?;
         }
         self.push(&run.range, length);
         Some(())
@@ -233,7 +251,7 @@ fn pcm_window_keeps_whole_samples_and_inserts_leading_silence() {
         to: 0.75,
         at: 0.5,
     };
-    tape.pcm(&samples, window, (4, 16.));
+    tape.pcm(&samples, window, (4, 16., 1)).unwrap();
     assert_eq!(tape.list.len(), 2);
     assert_eq!((tape.list[0].pos, tape.list[0].size), (SILENCE, 32));
     assert_eq!((tape.list[1].pos, tape.list[1].size), (116, 32));
@@ -248,4 +266,35 @@ fn only_a_reliable_whole_recording_establishes_bias() {
     assert_eq!(offset(&mut bias, true, Some((0.5, 9))), 0.);
     assert_eq!(offset(&mut bias, false, Some((0.125, 3))), 0.375);
     assert_eq!(bias, Some(0.5));
+}
+
+#[test]
+fn duration_overflow_is_refused_before_expanding_audio_gaps() {
+    for at in [u32::MAX as f64, f64::INFINITY, f64::NAN] {
+        let window = Window {
+            from: 0.,
+            to: 1.,
+            at,
+        };
+        let mut tape = Tape::default();
+        assert!(tape.pcm(&[], window, (4, 1., 2)).is_none());
+        assert!(tape.list.is_empty());
+    }
+}
+
+#[test]
+fn cancelled_silence_does_not_allocate_the_first_batch() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut tape = Tape::default();
+    let result = index::interruptible(flag.clone(), || {
+        flag.store(true, Ordering::Relaxed);
+        tape.silence(1 << 20, 4, 48000.)
+            .ok_or_else(|| "cancelled".to_string())
+    });
+    assert!(result.is_err());
+    assert!(tape.list.is_empty());
 }

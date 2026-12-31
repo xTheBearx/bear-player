@@ -3,36 +3,37 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+const ROWS: usize = 40;
+const WIDTH: usize = 8;
+fn write_rows(mut to: FieldWriter<u32>, from: Option<Field<u32>>, n: usize) -> Option<u32> {
+    for y in 0..ROWS {
+        // Reach ahead, as vectors do.
+        let last = (y + n % 7).min(ROWS - 1);
+        for x in 0..WIDTH {
+            let old = from
+                .as_ref()
+                .map_or(1, |f| f.get(last + 1)[last * WIDTH + x]);
+            to.cells[y * WIDTH + x] = old.wrapping_mul(31).wrapping_add((x * y) as u32)
+        }
+        to.finish(y + 1, WIDTH)
+    }
+    Some(
+        to.cells
+            .all()
+            .iter()
+            .fold(0, |a: u32, v| a.wrapping_add(*v)),
+    )
+}
 /// Fill rows from those of the job before, like pictures do.
 fn chain(crew: &Crew, jobs: usize) -> Vec<u32> {
-    const ROWS: usize = 40;
-    const WIDTH: usize = 8;
     let shelf = Arc::new(Shelf::default());
     let mut before: Option<Field<u32>> = None;
     let mut tickets = VecDeque::new();
     let mut sums = vec![];
     for n in 0..jobs {
-        let mut to = FieldWriter::new(shelf.writer(ROWS * WIDTH, 0));
+        let to = FieldWriter::new(shelf.writer(ROWS * WIDTH, 0));
         let from = before.replace(to.field());
-        tickets.push_back(crew.run(move |_| {
-            for y in 0..ROWS {
-                // Reach ahead, as vectors do.
-                let last = (y + n % 7).min(ROWS - 1);
-                for x in 0..WIDTH {
-                    let old = from
-                        .as_ref()
-                        .map_or(1, |f| f.get(last + 1)[last * WIDTH + x]);
-                    to.cells[y * WIDTH + x] = old.wrapping_mul(31).wrapping_add((x * y) as u32)
-                }
-                to.finish(y + 1, WIDTH)
-            }
-            Some(
-                to.cells
-                    .all()
-                    .iter()
-                    .fold(0, |a: u32, v| a.wrapping_add(*v)),
-            )
-        }));
+        tickets.push_back(crew.run(move |_| write_rows(to, from, n)));
         if tickets.len() > 6 {
             sums.extend(tickets.pop_front().unwrap().wait())
         }

@@ -97,27 +97,10 @@ impl Crew {
     pub fn size(&self) -> usize {
         self.size
     }
-    /// Run a job on another thread, or here if there is none.
-    pub fn run<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(&Arc<AtomicBool>) -> Option<T> + Send + 'static,
-    ) -> Ticket<T> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (promise, result) = promise();
-        let ticket = Ticket {
-            result,
-            stop: stop.clone(),
-        };
-        let mut work: Job = Box::new(move || {
-            // The caught panic counts as damage of the picture.
-            let run = std::panic::AssertUnwindSafe(|| job(&stop));
-            if let Ok(Some(v)) = std::panic::catch_unwind(run) {
-                promise.keep(Mutex::new(Some(v)))
-            }
-        });
+    fn dispatch(&self, work: Job) {
         if self.size < 2 {
             work();
-            return ticket;
+            return;
         }
         let mut q = lock(&self.office.queue);
         if q.idle <= q.jobs.len() && q.threads < self.size {
@@ -131,15 +114,34 @@ impl Crew {
                 Err(_) if q.threads == 0 => {
                     drop(q);
                     work();
-                    return ticket;
+                    return;
                 }
                 Err(_) => (),
             }
         }
-        q.jobs
-            .push_back(std::mem::replace(&mut work, Box::new(|| ())));
+        q.jobs.push_back(work);
         drop(q);
         self.office.bell.notify_one();
+    }
+    /// Run a job on another thread, or here if there is none.
+    pub fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Arc<AtomicBool>) -> Option<T> + Send + 'static,
+    ) -> Ticket<T> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (promise, result) = promise();
+        let ticket = Ticket {
+            result,
+            stop: stop.clone(),
+        };
+        let work: Job = Box::new(move || {
+            // The caught panic counts as damage of the picture.
+            let run = std::panic::AssertUnwindSafe(|| job(&stop));
+            if let Ok(Some(v)) = std::panic::catch_unwind(run) {
+                promise.keep(Mutex::new(Some(v)))
+            }
+        });
+        self.dispatch(work);
         ticket
     }
 }

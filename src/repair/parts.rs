@@ -65,7 +65,7 @@ fn pcm_runs(packets: &[Packet]) -> Vec<(u64, u64)> {
 }
 
 fn units(t: &Track) -> Option<Kind> {
-    if frames::nal_size(&t) != 4 {
+    if frames::nal_size(t) != 4 {
         return None;
     }
     let mut f = frames::Framer::new(&t.codec)?;

@@ -34,6 +34,14 @@ fn deep_samples(m: &Playback) -> Result<&[u16], String> {
     }
     Ok(samples)
 }
+fn deep_controls(m: &Playback, c: &WindowCanvas) -> [[f32; 4]; 6] {
+    let hdr = m
+        .source
+        .photo_info
+        .iter()
+        .find(|s| s.starts_with("BT.2020 "));
+    controls(hdr.map(String::as_str), native_pq(c))
+}
 impl Card {
     pub(in crate::desktop) fn deep(&self) -> bool {
         self.loaded.as_ref().is_some_and(|l| l.planes.is_none())
@@ -51,12 +59,7 @@ impl Card {
             return Err("Needs Direct3D 11".into());
         }
         flush(c)?;
-        let hdr = m
-            .source
-            .photo_info
-            .iter()
-            .find(|s| s.starts_with("BT.2020 "));
-        let values = controls(hdr.map(String::as_str), native_pq(c));
+        let values = deep_controls(m, c);
         let matches = |l: &Loaded| l.size == (w, h) && l.planes.is_none();
         let same = self.loaded.as_ref().is_some_and(matches);
         let bytes = sample_bytes(samples);

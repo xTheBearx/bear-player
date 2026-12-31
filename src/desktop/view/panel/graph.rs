@@ -49,12 +49,9 @@ impl Bar<'_> {
             let n = measure(self.f, &s, 11.);
             label(
                 self.c,
-                self.f,
                 &s,
-                (plate.x() - 6 - n, y + 4),
-                11.,
-                theme.muted,
-                n + 4,
+                ((plate.x() - 6 - n, y + 4), n + 4),
+                (self.f, 11., theme.muted),
             )
         }
         let loud = |db: f32| r.y() as f32 + height * (db / FLOOR).clamp(0., 1.);
@@ -62,7 +59,7 @@ impl Bar<'_> {
             let s = signed(db);
             let n = measure(self.f, &s, 11.);
             let (x, y) = (r.x() - 36 + WIDE - n, loud(db as f32).round() as i32 + 4);
-            label(self.c, self.f, &s, (x, y), 11., theme.muted, n + 4)
+            label(self.c, &s, ((x, y), n + 4), (self.f, 11., theme.muted))
         }
         self.frequencies(r);
     }
@@ -85,7 +82,12 @@ impl Bar<'_> {
             fill(self.c, rect(x, r.y(), 1, r.height() as i32), theme.edge);
             let n = measure(self.f, s, 11.);
             let y = r.bottom() + 16;
-            label(self.c, self.f, s, (x - n / 2, y), 11., theme.muted, n + 4)
+            label(
+                self.c,
+                s,
+                ((x - n / 2, y), n + 4),
+                (self.f, 11., theme.muted),
+            )
         }
     }
 
@@ -173,7 +175,12 @@ impl Bar<'_> {
                 fill(self.c, mark, color)
             }
             let n = measure(self.f, name, TEXT);
-            label(self.c, self.f, name, (x + 15, y), TEXT, theme.muted, n + 4);
+            label(
+                self.c,
+                name,
+                ((x + 15, y), n + 4),
+                (self.f, TEXT, theme.muted),
+            );
             x += n + 29
         }
     }
@@ -194,11 +201,11 @@ impl Bar<'_> {
             }
         } else {
             let hint = "Drag a point, or draw across the frequencies";
-            label(self.c, self.f, hint, (x, y), TEXT, theme.muted, 320)
+            label(self.c, hint, ((x, y), 320), (self.f, TEXT, theme.muted))
         }
         let n = measure(self.f, &s, TEXT);
         let x = r.x() - 36 + WIDE - n;
-        label(self.c, self.f, &s, (x, y), TEXT, theme.ink, n + 4);
+        label(self.c, &s, ((x, y), n + 4), (self.f, TEXT, theme.ink));
         let r = rect(
             r.x() - 8,
             r.y() - 8,

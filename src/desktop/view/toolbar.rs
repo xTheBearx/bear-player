@@ -26,7 +26,7 @@ pub(super) fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> Track {
         let (now, end) = time(p);
         let text = format!("{now} / {end}");
         let at = (x, y + 5);
-        label(b.c, b.f, &text, at, 14., theme.ink, w - 200 - x);
+        label(b.c, &text, (at, w - 200 - x), (b.f, 14., theme.ink));
         b.volume(w - 190, y, 92, p);
         track
     }
@@ -76,12 +76,9 @@ fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
         if key == K::R && p.repeat {
             label(
                 b.c,
-                crate::ui_type::bold(b.f),
                 "1",
-                (x + 25, y + 12),
-                10.,
-                theme.on_chip,
-                8,
+                ((x + 25, y + 12), 8),
+                (crate::ui_type::bold(b.f), 10., theme.on_chip),
             )
         }
         x += size + 2

@@ -9,6 +9,27 @@ use sha2::{Digest, Sha256};
 
 mod fixtures;
 use fixtures::fixture;
+
+fn check_fixture(name: &str, count: usize, expected: &str) {
+    let data = fixture(name);
+    let path = std::env::temp_dir().join(format!("bear-{}-{name}", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+    let mut m = Media::playback(&path).unwrap();
+    let mut all = Sha256::new();
+    for i in 0..count {
+        m.prepare(i).unwrap();
+        let at = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
+        all.update(Sha256::digest(&m.frames[at]));
+    }
+    drop(m);
+    std::fs::remove_file(&path).unwrap();
+    let digest: String = all.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, expected, "{name}");
+}
+
 #[test]
 fn fixtures_match_the_reference() {
     bear_player::native_pictures(true);
@@ -32,25 +53,34 @@ fn fixtures_match_the_reference() {
         ("wmv1.mkv", 9, "9cc4be0fef2f75ca"),
         ("wmv2.mkv", 9, "b681ff148d670cd9"),
     ] {
-        let data = fixture(name);
-        let path = std::env::temp_dir().join(format!("bear-{}-{name}", std::process::id()));
-        std::fs::write(&path, data).unwrap();
-        let mut m = Media::playback(&path).unwrap();
-        let mut all = Sha256::new();
-        for i in 0..count {
-            m.prepare(i).unwrap();
-            let at = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
-            all.update(Sha256::digest(&m.frames[at]));
-        }
-        drop(m);
-        std::fs::remove_file(&path).unwrap();
-        let digest: String = all.finalize()[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(digest, expected, "{name}");
+        check_fixture(name, count, expected);
     }
 }
+
+fn check_damage(name: &str, random: &mut impl FnMut(usize) -> usize) {
+    let good = fixture(name);
+    let path = std::env::temp_dir().join(format!("bear-bad-{}-{name}", std::process::id()));
+    for round in 0..24 {
+        let mut data = good.clone();
+        for _ in 0..1 + round / 2 {
+            // The front of the file is left for the container.
+            let at = data.len() / 4 + random(data.len() * 3 / 4);
+            data[at] ^= 1 << random(8)
+        }
+        if round % 4 == 0 {
+            data.truncate(good.len() / 3 + random(good.len() / 2))
+        }
+        std::fs::write(&path, data).unwrap();
+        let Ok(mut m) = Media::playback(&path) else {
+            continue;
+        };
+        for i in 0..9 {
+            let _ = m.prepare(i);
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// Whatever happens to the data, there are pictures or an error.
 #[test]
 fn damage_is_survived() {
@@ -73,26 +103,6 @@ fn damage_is_survived() {
         "wmv1.mkv",
         "wmv2.mkv",
     ] {
-        let good = fixture(name);
-        let path = std::env::temp_dir().join(format!("bear-bad-{}-{name}", std::process::id()));
-        for round in 0..24 {
-            let mut data = good.clone();
-            for _ in 0..1 + round / 2 {
-                // The front of the file is left for the container.
-                let at = data.len() / 4 + random(data.len() * 3 / 4);
-                data[at] ^= 1 << random(8)
-            }
-            if round % 4 == 0 {
-                data.truncate(good.len() / 3 + random(good.len() / 2))
-            }
-            std::fs::write(&path, data).unwrap();
-            let Ok(mut m) = Media::playback(&path) else {
-                continue;
-            };
-            for i in 0..9 {
-                let _ = m.prepare(i);
-            }
-        }
-        std::fs::remove_file(&path).unwrap();
+        check_damage(name, &mut random);
     }
 }

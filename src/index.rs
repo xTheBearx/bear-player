@@ -169,40 +169,9 @@ pub(crate) fn share<S, T: Send>(
     active()?;
     Some(done.err()?.into_iter().flatten().collect())
 }
-/// The first of `n` jobs in their order that succeeds, or what the failed
-/// ones left. Later jobs may have begun in the meantime.
-pub(crate) fn race<S, T: Send, E: Send>(
-    n: usize,
-    threads: usize,
-    begin: impl Fn() -> S + Sync,
-    work: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
-) -> Result<(usize, T), Vec<Option<E>>> {
-    use std::sync::{Mutex, atomic::AtomicUsize};
+fn run_workers(threads: usize, run: impl Fn() + Sync) {
     let flag = CANCEL.with_borrow(|f| f.clone());
-    let next = AtomicUsize::new(0);
-    let best = AtomicUsize::new(usize::MAX);
-    let found: Mutex<Option<(usize, T)>> = Mutex::new(None);
-    let failed: Mutex<Vec<Option<E>>> = Mutex::new((0..n).map(|_| None).collect());
-    let run = || {
-        let mut state = begin();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            if i >= n || i > best.load(Ordering::Relaxed) || active().is_none() {
-                break;
-            }
-            match work(&mut state, i) {
-                Ok(v) => {
-                    best.fetch_min(i, Ordering::Relaxed);
-                    let mut found = found.lock().unwrap();
-                    if found.as_ref().is_none_or(|f| f.0 > i) {
-                        *found = Some((i, v))
-                    }
-                }
-                Err(e) => failed.lock().unwrap()[i] = Some(e),
-            }
-        }
-    };
-    let threads = threads.min(n);
+
     if threads < 2 {
         run()
     } else {
@@ -215,10 +184,48 @@ pub(crate) fn race<S, T: Send, E: Send>(
             }
         })
     }
-    match found.into_inner().unwrap() {
-        Some(v) => Ok(v),
-        None => Err(failed.into_inner().unwrap()),
+}
+fn publish_first<T>(
+    best: &std::sync::atomic::AtomicUsize,
+    found: &std::sync::Mutex<Option<(usize, T)>>,
+    i: usize,
+    v: T,
+) {
+    best.fetch_min(i, Ordering::Relaxed);
+    let mut found = found.lock().unwrap();
+    if found.as_ref().is_none_or(|f| f.0 > i) {
+        *found = Some((i, v))
     }
+}
+/// The first of `n` jobs in their order that succeeds, or what the failed
+/// ones left. Later jobs may have begun in the meantime.
+pub(crate) fn race<S, T: Send, E: Send>(
+    n: usize,
+    threads: usize,
+    begin: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
+) -> Result<(usize, T), Vec<Option<E>>> {
+    use std::sync::{Mutex, atomic::AtomicUsize};
+    let next = AtomicUsize::new(0);
+    let best = AtomicUsize::new(usize::MAX);
+    let found: Mutex<Option<(usize, T)>> = Mutex::new(None);
+    let failed: Mutex<Vec<Option<E>>> = Mutex::new((0..n).map(|_| None).collect());
+    let run = || {
+        let mut state = begin();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n || i > best.load(Ordering::Relaxed) || active().is_none() {
+                break;
+            }
+            match work(&mut state, i) {
+                Ok(v) => publish_first(&best, &found, i, v),
+                Err(e) => failed.lock().unwrap()[i] = Some(e),
+            }
+        }
+    };
+    run_workers(threads.min(n), run);
+    let success = found.into_inner().unwrap();
+    success.ok_or_else(|| failed.into_inner().unwrap())
 }
 /// Threads for work in the background.
 pub(crate) fn threads() -> usize {

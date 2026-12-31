@@ -73,7 +73,7 @@ impl Frame {
             let place = rect(x, y - 157, 224, 126);
             b.c.copy(&tex, None, zoom::area(place))?;
             let at = (x + 92, y - 13);
-            label(b.c, f, &clock(tile.time), at, TEXT, theme.ink, 144);
+            label(b.c, &clock(tile.time), (at, 144), (f, TEXT, theme.ink));
         }
 
         Ok(())

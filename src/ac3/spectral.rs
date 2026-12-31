@@ -41,6 +41,9 @@ impl Extension {
         if self.start == 0 {
             return Some(());
         }
+        self.envelopes(b, n)
+    }
+    fn envelopes(&mut self, b: &mut Bits, n: usize) -> Option<()> {
         let end = *self.bands.last()? as f64;
         for c in &mut self.channels[..n] {
             if !c.active {

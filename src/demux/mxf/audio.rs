@@ -127,16 +127,16 @@ fn formats(
     let align = word(0x3d0a).filter(|n| *n > 0 && n.is_multiple_of(channels) && !digital);
     let size = align.map_or(bits.div_ceil(8), |n| n / channels).min(4);
     let size = if tag == 6 { 1 } else { size };
-    let stored = if digital { 8 } else { channels };
+    let encoding = pcm::Encoding::new(size * 8, tag, big);
     // Voices of a tape belong together in twos. Six are those of cinema.
     let pairs = digital || !matches!(channels, 1 | 2 | 6);
     let format = move |first: usize| {
         if digital {
             pcm::Format::digital(rate, first)
         } else if pairs {
-            pcm::Format::pair(rate, size * 8, tag, big, stored, first)
+            encoding.pair(rate, channels, first)
         } else {
-            pcm::Format::new(rate, size * 8, tag, big, mix::wave_order(channels))
+            encoding.format(rate, mix::wave_order(channels))
         }
     };
     (pairs, format)

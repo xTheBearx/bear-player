@@ -1,20 +1,25 @@
 // Compare network playback with the corresponding local recording.
 use bear_player::Media;
 use std::path::Path;
+
+fn compare_radio(m: &mut Media, path: &Path) {
+    let expected = Media::open(path).unwrap();
+    let mut samples = bear_player::surround::Pcm::default();
+    while let Some(mut packet) = m.radio_packet().unwrap() {
+        assert!(!packet.is_empty());
+        samples.append(&mut packet);
+        assert!(samples.len() <= expected.samples.len())
+    }
+    assert_eq!(samples, expected.samples[..]);
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let url = args.next().unwrap();
     let path = args.next().unwrap();
     let mut m = Media::playback_track(Path::new(&url), 0).unwrap();
     if m.is_radio() {
-        let expected = Media::open(Path::new(&path)).unwrap();
-        let mut samples = bear_player::surround::Pcm::default();
-        while let Some(mut packet) = m.radio_packet().unwrap() {
-            assert!(!packet.is_empty());
-            samples.append(&mut packet);
-            assert!(samples.len() <= expected.samples.len())
-        }
-        assert_eq!(samples, expected.samples[..]);
+        compare_radio(&mut m, Path::new(&path));
         return;
     }
     let mut expected = Media::playback(Path::new(&path)).unwrap();

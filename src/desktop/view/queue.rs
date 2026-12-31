@@ -103,12 +103,14 @@ impl Bar<'_> {
             fill(self.c, r, theme.hover)
         }
         let base = y + 22;
-        label(self.c, self.f, name, (x + 14, base), TEXT, theme.ink, n + 2);
+        let heading = ((x + 14, base), n + 2);
+        label(self.c, name, heading, (self.f, TEXT, theme.ink));
         theme.icon(self.c, Icon::Down, (x + n + 26, y + 18), theme.ink);
         self.buttons.push((r, Action::Menu(Menu::Tabs)));
         let color = if filtered { theme.warn } else { theme.muted };
         let at = r.right() + 6;
-        label(self.c, self.f, &count, (at, base), TEXT, color, more + 4);
+        let counter = ((at, base), more + 4);
+        label(self.c, &count, counter, (self.f, TEXT, color));
     }
 
     fn queue_tools(&mut self, (tools, y): (i32, i32), ui: &Desktop) {
@@ -134,12 +136,9 @@ impl Bar<'_> {
             let y = top + 23 + 18 * i as i32;
             label(
                 self.c,
-                self.f,
                 line,
-                (x + 14, y),
-                TEXT,
-                self.theme.muted,
-                width - 20,
+                ((x + 14, y), width - 20),
+                (self.f, TEXT, self.theme.muted),
             )
         }
     }
@@ -194,7 +193,7 @@ impl Bar<'_> {
         } else {
             theme.name
         };
-        label(self.c, face, &name, (x + 42, base), TEXT, ink, room);
+        label(self.c, &name, ((x + 42, base), room), (face, TEXT, ink));
         self.buttons.push((r, Action::Track(i)));
         self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
     }
@@ -207,18 +206,19 @@ impl Bar<'_> {
         let number = (i + 1).to_string();
         label(
             self.c,
-            self.f,
             &number,
-            (x + 12, base),
-            11.,
-            if selected {
-                theme.on_selection
-            } else if hover {
-                theme.ink
-            } else {
-                theme.muted
-            },
-            32,
+            ((x + 12, base), 32),
+            (
+                self.f,
+                11.,
+                if selected {
+                    theme.on_selection
+                } else if hover {
+                    theme.ink
+                } else {
+                    theme.muted
+                },
+            ),
         );
     }
 

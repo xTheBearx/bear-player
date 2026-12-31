@@ -26,7 +26,12 @@ impl Bar<'_> {
         let count = format!("{} of {}", p.idx + 1, p.list.len());
         let at = (buttons_end + 12, bottom + 66);
         let color = self.theme.ink;
-        label(self.c, self.f, &count, at, 14., color, w - buttons_end - 68);
+        label(
+            self.c,
+            &count,
+            (at, w - buttons_end - 68),
+            (self.f, 14., color),
+        );
         let y = bottom + 37;
         look::line(self.c, (0, y), (w, y), self.theme.edge);
         self.interval((0, bottom + 4, w), p)
@@ -42,8 +47,8 @@ impl Bar<'_> {
         let n = measure(f, &end, 13.);
         let side = measure(f, &now, 13.).max(n) + 30;
         let right = x + width - 18 - n;
-        label(self.c, f, &now, (x + 18, y + 26), 13., ink, side);
-        label(self.c, f, &end, (right, y + 26), 13., ink, n + 4);
+        label(self.c, &now, ((x + 18, y + 26), side), (f, 13., ink));
+        label(self.c, &end, ((right, y + 26), n + 4), (f, 13., ink));
         let track = (x + side, width - 2 * side, y + 6);
         self.position(track, p);
         self.volume(x + 12, y + 60, 92, p);
@@ -79,13 +84,13 @@ impl Bar<'_> {
         if width >= 600 {
             self.clock_icon(x + 23, y - 2);
             let at = (x + 42, y + 3);
-            label(self.c, self.f, "Auto-advance", at, 13., color, 104);
+            label(self.c, "Auto-advance", (at, 104), (self.f, 13., color));
             start = 174;
         }
         let value = p.loader.interval_label();
         let n = measure(self.f, &value, 14.);
         let at = (x + width - 18 - n, y + 3);
-        label(self.c, self.f, &value, at, 14., color, n + 3);
+        label(self.c, &value, (at, n + 3), (self.f, 14., color));
         (start, 136)
     }
 
@@ -121,7 +126,7 @@ impl Bar<'_> {
                 };
                 let n = measure(self.f, &text, 11.);
                 let spot = (pos - n / 2, y + 16);
-                label(self.c, self.f, &text, spot, 11., color, n + 2);
+                label(self.c, &text, (spot, n + 2), (self.f, 11., color));
             }
         }
         theme.thumb(self.c, at, y, 6);

@@ -42,7 +42,7 @@ pub(super) fn draw(b: &mut Bar, p: &Player, s: &Surface, size: (i32, i32)) {
         b.dialog(r, "Caption appearance", Action::Edit(Edit::Cancel));
         let at = (r.x() + 12, r.y() + 64);
         let hint = "Enlarge the window to edit";
-        label(b.c, b.f, hint, at, TEXT, b.theme.ink, size.0 - 24);
+        label(b.c, hint, (at, size.0 - 24), (b.f, TEXT, b.theme.ink));
         return;
     }
     let cc = &p.ui.sub;
@@ -53,7 +53,7 @@ pub(super) fn draw(b: &mut Bar, p: &Player, s: &Surface, size: (i32, i32)) {
     } = layout(size);
     b.dialog(area, "Caption appearance", Action::Edit(Edit::Cancel));
     let title = (preview.x(), preview.y() - 9);
-    label(b.c, b.f, "Preview", title, TEXT, b.theme.ink, 95);
+    label(b.c, "Preview", (title, 95), (b.f, TEXT, b.theme.ink));
     fill(b.c, preview, b.theme.window);
     movie(b.c, p, s, zoom::area(preview));
     cc.preview(b.c, b.f, preview);
@@ -98,7 +98,7 @@ fn controls(b: &mut Bar, ui: &Desktop, fields: Rect) -> Rect {
     for (i, field) in Field::ALL.into_iter().enumerate() {
         let r = row(i as i32);
         let pos = (x, r.center().y + 4);
-        label(b.c, b.f, field.name(), pos, TEXT, b.theme.ink, 94);
+        label(b.c, field.name(), (pos, 94), (b.f, TEXT, b.theme.ink));
         let index = cc.selected(field);
         let first = b.buttons.len();
         if field.dropdown() {
@@ -157,7 +157,12 @@ fn choice_button(b: &mut Bar, r: Rect, name: &str, field: Field) {
     look::frame(b.c, r, b.theme.edge);
     let y = r.center().y;
     let width = r.width() as i32 - 57;
-    label(b.c, b.f, name, (r.x() + 6, y + 4), TEXT, b.theme.ink, width);
+    label(
+        b.c,
+        name,
+        ((r.x() + 6, y + 4), width),
+        (b.f, TEXT, b.theme.ink),
+    );
     b.theme
         .icon(b.c, Icon::Down, (r.right() - 15, y), b.theme.ink);
     b.labels.choice(b.buttons.len(), field.name(), name);

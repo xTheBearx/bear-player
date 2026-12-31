@@ -134,7 +134,6 @@ wide! {
     }
 }
 /// Predict a block from its neighbours into the plane.
-
 pub fn predict(plane: &mut [u16], (stride, at): (usize, usize), line: &mut Line, s: Shape) {
     smooth(line, &s);
     match s.mode {

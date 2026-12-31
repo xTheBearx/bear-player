@@ -90,7 +90,7 @@ pub(super) fn draw(b: &mut Bar, p: &Player, area: Rect, status: &str) {
         destination = Some(Menu::Diagnostics);
     }
     let at = (area.x() + 6, area.center().y + 4);
-    label(b.c, b.f, &text, at, TEXT, ink, area.width() as i32 - 12);
+    label(b.c, &text, (at, area.width() as i32 - 12), (b.f, TEXT, ink));
     if let Some(menu) = destination {
         b.buttons.push((area, Action::Menu(menu)));
     }

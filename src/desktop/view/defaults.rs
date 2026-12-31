@@ -27,11 +27,16 @@ impl Bar<'_> {
             "Select file types. Types that share a MIME type change together."
         };
         let width = WIDTH - MARGIN * 2;
-        label(self.c, self.f, hint, (x, y), TEXT, self.theme.ink, width);
+        label(
+            self.c,
+            hint,
+            ((x, y), width),
+            (self.f, TEXT, self.theme.ink),
+        );
         self.types((x, y + 12), picker, &ui.pills[3]);
         let at = (x, area.bottom() - 59);
         let note = "Other default applications stay unchanged.";
-        label(self.c, self.f, note, at, TEXT, self.theme.muted, width);
+        label(self.c, note, (at, width), (self.f, TEXT, self.theme.muted));
         self.apply_types(area, picker);
     }
 

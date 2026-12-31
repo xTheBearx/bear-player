@@ -394,13 +394,8 @@ impl Format {
         if !(1..=64).contains(&self.channels) {
             return None;
         }
-        let format = crate::pcm::Format::new(
-            self.rate,
-            self.bits,
-            self.tag,
-            true,
-            &crate::mix::mask_order(0, self.channels),
-        )?;
+        let format = crate::pcm::Encoding::new(self.bits, self.tag, true)
+            .format(self.rate, &crate::mix::mask_order(0, self.channels))?;
         if !data.len().is_multiple_of(format.stride) {
             return None;
         }

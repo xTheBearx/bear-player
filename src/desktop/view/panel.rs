@@ -57,10 +57,20 @@ impl Bar<'_> {
             _ => signed(v),
         };
         let y = r.center().y;
-        label(self.c, self.f, name, (r.x(), y + 4), TEXT, theme.ink, room);
+        label(
+            self.c,
+            name,
+            ((r.x(), y + 4), room),
+            (self.f, TEXT, theme.ink),
+        );
         let n = measure(self.f, &value, TEXT);
         let x = r.right() - n;
-        label(self.c, self.f, &value, (x, y + 4), TEXT, theme.ink, n + 4);
+        label(
+            self.c,
+            &value,
+            ((x, y + 4), n + 4),
+            (self.f, TEXT, theme.ink),
+        );
         let size = r.width() as i32 - room - 72;
         self.labels.mark(self.buttons.len(), name, false);
         self.track(dial, (r.x() + room, y, size), p)
@@ -89,7 +99,7 @@ impl Bar<'_> {
             look::frame(self.c, square, theme.outline);
         }
         let ink = if disabled { theme.faint } else { theme.ink };
-        label(self.c, self.f, s, (x + inset, y + 16), TEXT, ink, n + 4);
+        label(self.c, s, ((x + inset, y + 16), n + 4), (self.f, TEXT, ink));
         self.labels.check(self.buttons.len(), s, active);
         self.buttons.push((r, a));
         r.width() as i32
@@ -119,7 +129,7 @@ impl Bar<'_> {
         fill(self.c, rect(x, y + 34, width, 2), theme.accent);
         let at = (x + look::tokens::DIALOG_MARGIN + 2, y + 23);
         let face = crate::ui_type::semibold(self.f);
-        label(self.c, face, title, at, 15., theme.ink, width - 50);
+        label(self.c, title, (at, width - 50), (face, 15., theme.ink));
         self.cross(rect(area.right() - 34, y + 2, 32, 32), cancel);
     }
 
@@ -130,7 +140,7 @@ impl Bar<'_> {
             self.dialog(area, "Sound", cancel);
             let at = (area.x() + 12, area.y() + 64);
             let hint = "Enlarge the window to edit";
-            label(self.c, self.f, hint, at, TEXT, self.theme.ink, w - 32);
+            label(self.c, hint, (at, w - 32), (self.f, TEXT, self.theme.ink));
             return;
         }
         let (area, tall) = sound_layout(w, h);
@@ -155,7 +165,12 @@ impl Bar<'_> {
     fn equalizer(&mut self, (x, y): (i32, i32), tall: i32, p: &Player) {
         let (edge, ink) = (self.theme.edge, self.theme.ink);
         fill(self.c, rect(x, y - 8, WIDE, 1), edge);
-        label(self.c, self.f, "Equalizer, dB", (x, y + 16), TEXT, ink, 200);
+        label(
+            self.c,
+            "Equalizer, dB",
+            ((x, y + 16), 200),
+            (self.f, TEXT, ink),
+        );
         let bands = |fine| Action::Sound(Control::Bands(fine));
         let options = [
             (None, "10 bands", bands(false)),
@@ -169,7 +184,7 @@ impl Bar<'_> {
     fn effects(&mut self, x: i32, y: i32, p: &Player) {
         let (edge, ink) = (self.theme.edge, self.theme.ink);
         fill(self.c, rect(x, y, WIDE, 1), edge);
-        label(self.c, self.f, "Dynamics", (x, y + 24), TEXT, ink, 200);
+        label(self.c, "Dynamics", ((x, y + 24), 200), (self.f, TEXT, ink));
         let kind = |i| Action::Sound(Control::Dynamics(i));
         let options = [
             (None, "Off", kind(0)),

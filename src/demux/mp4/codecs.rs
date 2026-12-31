@@ -294,7 +294,7 @@ impl<'a> Audio<'a> {
     fn samples(&self, t: &mut Track, name: &[u8], extra: &[u8]) -> Option<Codec> {
         let (rate, channels) = (self.rate, self.channels);
         let mut pcm = |tag, bits: usize, big| {
-            t.pcm = pcm::Format::new(rate, bits, tag, big, mix::wave_order(channels));
+            t.pcm = pcm::Encoding::new(bits, tag, big).format(rate, mix::wave_order(channels));
             Codec::Pcm
         };
         if let Some((tag, bits, big)) = self.quicktime_pcm(name) {

@@ -12,7 +12,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, t: Track<'_>, area: Stage) {
     };
     let name = filename(path);
     if h < 210 {
-        label(c, f, &name, (24, h / 2), 19., theme.ink, w - 48);
+        label(c, &name, ((24, h / 2), w - 48), (f, 19., theme.ink));
         return;
     }
     let left = 32 + artwork(c, m, (w, h)).unwrap_or(0);
@@ -23,9 +23,9 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, t: Track<'_>, area: Stage) {
         || format!("{} Hz", m.source.rate),
         |d| d.summary.join("  ·  "),
     );
-    label(c, f, "Now playing", (left, y - 34), 13., sub, width);
-    label(c, f, &name, (left, y), 26., theme.ink, width);
-    label(c, f, &summary, (left, y + 33), 14., sub, width);
+    label(c, "Now playing", ((left, y - 34), width), (f, 13., sub));
+    label(c, &name, ((left, y), width), (f, 26., theme.ink));
+    label(c, &summary, ((left, y + 33), width), (f, 14., sub));
     spectrum(c, p, m, area);
 }
 

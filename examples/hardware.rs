@@ -50,6 +50,66 @@ fn difference(a: &[u8], b: &[u8], wide: bool) -> usize {
     let steps = pairs.map(|(a, b)| get(a).abs_diff(get(b)));
     steps.max().unwrap_or(0) as usize
 }
+
+fn playback_order(n: usize) -> Vec<usize> {
+    // Everything in order, then some jumps.
+    let mut order: Vec<_> = (0..n).collect();
+    let mut seed = 7usize;
+    for _ in 0..6 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223) & 0xffff_ffff;
+        let at = (seed >> 8) % n.max(1);
+        order.extend(at..n.min(at + 3))
+    }
+    order
+}
+
+fn check_one(
+    a: &mut Media,
+    b: &mut Media,
+    i: usize,
+    size: usize,
+) -> Result<(Option<String>, usize), String> {
+    a.prepare(i)
+        .map_err(|e| format!("card, picture {i}: {e}"))?;
+    b.prepare(i)
+        .map_err(|e| format!("processor, picture {i}: {e}"))?;
+    let device = a.decoding_device();
+    let (a, b) = (&a.frames[0], &b.frames[0]);
+    let wide = b.len() > size * 2;
+    let d = difference(a, b, wide);
+    Ok((device, d))
+}
+
+fn check_frames(
+    a: &mut Media,
+    b: &mut Media,
+    order: &[usize],
+    out: &mut Value,
+) -> Result<(), String> {
+    let (mut differing, mut worst, mut first, mut by_card) = (0, 0, None, 0);
+    let size = b.w * b.h;
+    let mut device = None;
+    for (k, i) in order.iter().copied().enumerate() {
+        let (device_name, d) = check_one(a, b, i, size)?;
+        if let Some(name) = device_name {
+            device = Some(name);
+            by_card += 1
+        }
+        if d > 0 {
+            differing += 1;
+            worst = worst.max(d);
+            first.get_or_insert(k);
+        }
+    }
+    out["device"] = json!(device);
+    out["compared"] = json!(order.len());
+    out["compared_from_card"] = json!(by_card);
+    out["differing"] = json!(differing);
+    out["largest_difference"] = json!(worst);
+    out["first_differing"] = json!(first);
+    Ok(())
+}
+
 fn compare(path: &Path, limit: usize, once: bool) -> Result<Value, String> {
     let (card, made) = play(path, true, limit)?;
     let mut a = open(path, true)?;
@@ -63,41 +123,7 @@ fn compare(path: &Path, limit: usize, once: bool) -> Result<Value, String> {
         return Ok(out);
     }
     let (processor, _) = play(path, false, limit)?;
-    // Everything in order, then some jumps.
-    let mut order: Vec<_> = (0..n).collect();
-    let mut seed = 7usize;
-    for _ in 0..6 {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223) & 0xffff_ffff;
-        let at = (seed >> 8) % n.max(1);
-        order.extend(at..n.min(at + 3))
-    }
-    let (mut differing, mut worst, mut first, mut by_card) = (0, 0, None, 0);
-    let size = b.w * b.h;
-    let mut device = None;
-    for (k, i) in order.iter().copied().enumerate() {
-        a.prepare(i)
-            .map_err(|e| format!("card, picture {i}: {e}"))?;
-        b.prepare(i)
-            .map_err(|e| format!("processor, picture {i}: {e}"))?;
-        if let Some(name) = a.decoding_device() {
-            device = Some(name);
-            by_card += 1
-        }
-        let (a, b) = (&a.frames[0], &b.frames[0]);
-        let wide = b.len() > size * 2;
-        let d = difference(a, b, wide);
-        if d > 0 {
-            differing += 1;
-            worst = worst.max(d);
-            first.get_or_insert(k);
-        }
-    }
-    out["device"] = json!(device);
-    out["compared"] = json!(order.len());
-    out["compared_from_card"] = json!(by_card);
-    out["differing"] = json!(differing);
-    out["largest_difference"] = json!(worst);
-    out["first_differing"] = json!(first);
+    check_frames(&mut a, &mut b, &playback_order(n), &mut out)?;
     out["processor_ms"] = json!(processor.round());
     Ok(out)
 }

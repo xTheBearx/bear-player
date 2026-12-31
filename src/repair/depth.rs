@@ -80,12 +80,12 @@ pub struct RepairOptions<'a> {
     pub depth: RepairDepth,
     /// Set this shared flag to request cancellation at a repair checkpoint.
     pub cancel: Arc<AtomicBool>,
-    /// Borrowed callback receiving progress messages on the calling thread.
+    /// Progress may arrive concurrently from the scanning threads.
     pub report: &'a (dyn Fn(String) + Sync),
 }
 
 /// As [repair], returning all repair evidence and verification results.
-/// No existing files are replaced. Progress is reported on the calling thread.
+/// No existing files are replaced. The progress callback may run on worker threads.
 pub fn repair_with_depth(
     damaged: &Path,
     healthy: Option<&Path>,

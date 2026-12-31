@@ -23,9 +23,14 @@ pub(super) fn draw(b: &mut Bar, p: &mut Player, size: (i32, i32)) {
     article(b, state, size);
     fill(b.c, rect(0, h - STATUS, w, STATUS), t.chrome);
     fill(b.c, rect(0, h - STATUS, w, 1), t.edge);
-    label(b.c, b.f, "Offline help", (14, h - 11), TEXT, t.muted, 180);
+    label(
+        b.c,
+        "Offline help",
+        ((14, h - 11), 180),
+        (b.f, TEXT, t.muted),
+    );
     let x = w - measure(b.f, VERSION, TEXT) - 14;
-    label(b.c, b.f, VERSION, (x, h - 11), TEXT, t.muted, w - x);
+    label(b.c, VERSION, ((x, h - 11), w - x), (b.f, TEXT, t.muted));
 }
 
 fn header(b: &mut Bar, p: &Player) {
@@ -36,7 +41,7 @@ fn header(b: &mut Bar, p: &Player) {
         let width = measure(b.f, name, TEXT) + 18;
         let r = rect(x, 1, width, 26);
         clickable(b, r, Action::Menu(menu));
-        label(b.c, b.f, name, (x + 9, 18), TEXT, t.ink, width);
+        label(b.c, name, ((x + 9, 18), width), (b.f, TEXT, t.ink));
         x += width;
     }
     let name = p.list.get(p.idx).map(|path| filename(path));
@@ -48,7 +53,7 @@ fn header(b: &mut Bar, p: &Player) {
     } else {
         t.muted
     };
-    label(b.c, b.f, title, (12, MENU + 18), TEXT, ink, 200);
+    label(b.c, title, ((12, MENU + 18), 200), (b.f, TEXT, ink));
     tab(b, rect(224, MENU, 194, TAB_ROW), true);
 }
 
@@ -72,7 +77,7 @@ fn tab(b: &mut Bar, r: Rect, active: bool) {
     } else {
         t.muted
     };
-    label(b.c, b.f, title, at, TEXT, ink, r.width() as i32 - 38);
+    label(b.c, title, (at, r.width() as i32 - 38), (b.f, TEXT, ink));
     let cross = rect(r.right() - 26, r.center().y - 12, 24, 24);
     b.cross(cross, Read(Target::Close));
 }
@@ -111,7 +116,7 @@ fn search_value(b: &mut Bar, state: &Manual) {
     let width = SIDE - 76;
     let at = (22, TOP + 32);
     if text.is_empty() {
-        label(b.c, b.f, "Search help", at, TEXT, t.muted, width);
+        label(b.c, "Search help", (at, width), (b.f, TEXT, t.muted));
         return;
     }
     while measure(b.f, text, TEXT) > width {
@@ -128,7 +133,7 @@ fn search_value(b: &mut Bar, state: &Manual) {
     } else {
         t.ink
     };
-    label(b.c, b.f, text, at, TEXT, ink, width);
+    label(b.c, text, (at, width), (b.f, TEXT, ink));
     b.cross(rect(SIDE - 40, TOP + 15, 24, 24), Read(Target::Clear));
 }
 
@@ -153,7 +158,7 @@ fn topics(b: &mut Bar, state: &Manual, h: i32) {
             }
         }
         let ink = if selected { t.on_selection } else { t.ink };
-        label(b.c, b.f, title, (18, y + 18), TEXT, ink, SIDE - 36);
+        label(b.c, title, ((18, y + 18), SIDE - 36), (b.f, TEXT, ink));
     }
     let track = rect(SIDE - 7, TOP + 54, 6, h - TOP - 88);
     b.scrollbar(track, first, count, state.topics.len());
@@ -172,11 +177,11 @@ fn article(b: &mut Bar, state: &mut Manual, (w, h): (i32, i32)) {
     let at = (SIDE + 32, TOP + 40);
     let Some(id) = state.topics.get(state.selected) else {
         let text = "No matching topics. Try fewer words.";
-        label(b.c, b.f, text, at, 16., t.ink, width);
+        label(b.c, text, (at, width), (b.f, 16., t.ink));
         return;
     };
     let topic = &TOPICS[*id];
-    label(b.c, b.f, topic.title, at, 20., t.ink, width);
+    label(b.c, topic.title, (at, width), (b.f, 20., t.ink));
     render(b, state, *id, (width, h));
     scroll(b, state, rect(w - 16, TOP + 60, 12, h - TOP - 96));
 }
@@ -194,7 +199,7 @@ fn render(b: &mut Bar, state: &mut Manual, id: usize, (width, h): (i32, i32)) {
     let visible = lines.iter().skip(state.first).take(state.page);
     for (index, (text, px)) in visible.enumerate() {
         let at = (SIDE + 32, TOP + 78 + LINE * index as i32);
-        label(b.c, b.f, text, at, *px, t.ink, width);
+        label(b.c, text, (at, width), (b.f, *px, t.ink));
     }
 }
 

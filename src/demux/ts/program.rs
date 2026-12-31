@@ -9,7 +9,7 @@ fn lpcm(b: &[u8]) -> Option<Track> {
     t.rate = rate;
     t.channels = channels;
     t.bits = [16, 20, 24, 0][(v >> 6) as usize];
-    t.pcm = pcm::Format::new(rate, 16, 1, true, mix::wave_order(channels));
+    t.pcm = pcm::Encoding::new(16, 1, true).format(rate, mix::wave_order(channels));
     if v >> 6 != 0 || t.pcm.is_none() {
         t.codec = Codec::Other("DVD PCM with 20 or 24 bits".into())
     }

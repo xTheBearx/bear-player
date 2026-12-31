@@ -24,7 +24,7 @@ pub(super) fn draw(b: &mut Bar, p: &mut Player, (w, h): Point, page: Page) {
     let at = (area.x() + 196, area.y() + 64);
     if pages.is_empty() {
         let text = "No matching settings";
-        label(b.c, b.f, text, at, TEXT, b.theme.muted, 440);
+        label(b.c, text, (at, 440), (b.f, TEXT, b.theme.muted));
     } else {
         let rows = p.preference_rows(page);
         choices(b, p, at, &rows);
@@ -43,12 +43,9 @@ fn small(b: &mut Bar, (w, h): Point, close: Action) {
     let at = (area.x() + 12, area.y() + 64);
     label(
         b.c,
-        b.f,
         "Enlarge the window to edit",
-        at,
-        TEXT,
-        b.theme.ink,
-        w - 32,
+        (at, w - 32),
+        (b.f, TEXT, b.theme.ink),
     );
 }
 
@@ -63,7 +60,7 @@ fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
         let slot = rect(x, y + 32 + 28 * i as i32, 159, 28);
         let selected = *target == current.category();
         let ink = row_color(b, slot, selected);
-        label(b.c, b.f, name, (x + 9, slot.y() + 18), TEXT, ink, 148);
+        label(b.c, name, ((x + 9, slot.y() + 18), 148), (b.f, TEXT, ink));
         b.labels.mark(b.buttons.len(), name, selected);
         b.buttons.push((slot, Pref(Change::Go(*target))));
     }
@@ -84,7 +81,7 @@ fn search(b: &mut Bar, p: &Player, (x, y): Point) {
     } else {
         (prefs.query.as_str(), b.theme.ink)
     };
-    label(b.c, b.f, hint, (x + 26, y + 17), TEXT, ink, 129);
+    label(b.c, hint, ((x + 26, y + 17), 129), (b.f, TEXT, ink));
     b.labels.mark(b.buttons.len(), "Search settings", false);
     b.labels.focused(b.buttons.len(), prefs.searching);
     b.buttons.push((search, Pref(Change::Search)));
@@ -109,7 +106,7 @@ fn choices(b: &mut Bar, p: &Player, (x, y): (i32, i32), rows: &[menus::Row]) {
     let Some(d) = prefs.draft.as_ref() else {
         return;
     };
-    label(b.c, b.f, &title.0, (x, y), 15., b.theme.ink, 526);
+    label(b.c, &title.0, ((x, y), 526), (b.f, 15., b.theme.ink));
     let list = rows_at(b, p, (x, y), rest);
     if matches!(p.ui.menu, Some(Menu::Preferences(Page::Main))) {
         preview(b, (x, y + 142), d);
@@ -158,7 +155,12 @@ fn control(b: &mut Bar, r: Rect, (name, a, on): Item<'_>, focus: bool) {
     match a {
         Action::Keep => {
             let at = (r.x(), r.center().y + 4);
-            label(b.c, b.f, name, at, TEXT, b.theme.muted, r.width() as i32);
+            label(
+                b.c,
+                name,
+                (at, r.width() as i32),
+                (b.f, TEXT, b.theme.muted),
+            );
         }
         Pref(Button(_) | Card | SkipMissing | Recent | Recovery) => {
             b.tick((r.x() + 4, r.y() + 2), (name, a, on));
@@ -180,7 +182,7 @@ fn field(
     (d, pill): (&Draft, &dials::Pill),
 ) -> Rect {
     let y = r.center().y;
-    label(b.c, b.f, name, (r.x(), y + 4), TEXT, b.theme.ink, 122);
+    label(b.c, name, ((r.x(), y + 4), 122), (b.f, TEXT, b.theme.ink));
     let x = r.x() + 124;
     let labels = choice.labels();
     let picked = choice.index(d);
@@ -193,7 +195,7 @@ fn field(
     let inset = swatch(b, at, choice, picked);
     b.labels.choice(b.buttons.len(), name, &labels[picked]);
     let name = &labels[picked];
-    label(b.c, b.f, name, (x + inset, y + 4), TEXT, ink, 208);
+    label(b.c, name, ((x + inset, y + 4), 208), (b.f, TEXT, ink));
     b.theme.icon(b.c, Icon::Down, (at.right() - 14, y), ink);
     b.buttons.push((at, Pref(Change::List(choice))));
     at
@@ -240,12 +242,9 @@ fn popup(b: &mut Bar, r: Rect, choice: Choice, cursor: usize) {
         let pad = swatch(b, at, choice, i);
         label(
             b.c,
-            b.f,
             name,
-            (at.x() + pad, at.y() + 15),
-            TEXT,
-            color,
-            195,
+            ((at.x() + pad, at.y() + 15), 195),
+            (b.f, TEXT, color),
         );
         b.labels.mark(b.buttons.len(), name, i == cursor);
         b.labels.focused(b.buttons.len(), i == cursor);
@@ -255,19 +254,16 @@ fn popup(b: &mut Bar, r: Rect, choice: Choice, cursor: usize) {
 
 fn preview(b: &mut Bar, (x, y): (i32, i32), d: &Draft) {
     let theme = d.look.theme(d.accent);
-    label(b.c, b.f, "Preview", (x, y), TEXT, b.theme.muted, 154);
+    label(b.c, "Preview", ((x, y), 154), (b.f, TEXT, b.theme.muted));
     let r = rect(x, y + 10, 534, 116);
     fill(b.c, r, theme.window);
     look::frame(b.c, r, theme.edge);
     let size = 13. * d.size.unwrap_or(100) as f32 / 100.;
     label(
         b.c,
-        b.f,
         "Bear Player",
-        (x + 12, y + 58),
-        size,
-        theme.ink,
-        500,
+        ((x + 12, y + 58), 500),
+        (b.f, size, theme.ink),
     );
     fill(b.c, rect(x + 1, y + 78, 532, 47), theme.chrome);
     let middle = y + 102;
@@ -291,7 +287,7 @@ fn footer(b: &mut Bar, p: &Player, area: Rect) {
     } else {
         note
     };
-    label(b.c, b.f, hint, (x, y + 18), TEXT, b.theme.muted, 450);
+    label(b.c, hint, ((x, y + 18), 450), (b.f, TEXT, b.theme.muted));
     let at = |i| rect(area.right() - 265 + 86 * i, y, 80, 28);
     b.primary(at(0), "OK", Pref(Change::Ok));
     b.button(at(1), "Cancel", Pref(Change::Close), false);
@@ -310,12 +306,9 @@ fn apply_button(b: &mut Bar, p: &Player, r: Rect) {
         fill(b.c, r, color);
         label(
             b.c,
-            b.f,
             text,
-            (r.x() + 12, r.y() + 18),
-            TEXT,
-            b.theme.on_state,
-            65,
+            ((r.x() + 12, r.y() + 18), 65),
+            (b.f, TEXT, b.theme.on_state),
         );
         b.labels.mark(b.buttons.len(), text, false);
         b.buttons.push((r, Pref(Change::Apply)));

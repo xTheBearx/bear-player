@@ -143,11 +143,13 @@ impl Drop for Stop {
 type PlaybackChannel = (Playback, Receiver<Seek>, Arc<AtomicBool>);
 
 pub struct Playback {
+    // Rust drops fields in declaration order. Signal the decoder before
+    // releasing decoded frames, graphics resources and subtitle tracks.
+    _stop: Stop,
     /// Stream properties and metadata that may be refined while playing.
     pub source: Description,
     pub output: PlaybackOutput,
     pub stats: PlaybackStats,
-    _stop: Stop,
     tx: Sender<Seek>,
     rx: Receiver<Output>,
     queue: VecDeque<Image>,
