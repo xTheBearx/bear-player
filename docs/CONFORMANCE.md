@@ -6,6 +6,87 @@ what changed from the evidence needed to sign it off. Every outstanding
 finding still counts. The [original adoption measurements](MEASUREMENTS.md)
 describe a different revision.
 
+## Local verification
+
+The [combined branch][tested] includes [the upstream license update][base].
+The tests below ran on Linux x86-64 with Rust 1.93.0, using SDL dummy
+drivers for window and audio tests. The suite was run in stages. After
+fixes, the affected tests were repeated. This is an incomplete gate.
+
+### Strict checks
+
+The unmodified Bear Design checker scanned 674 files. It matched zero
+allowances. Duplicate lines accounted for 2.520% of the scanned lines.
+Each row counts occurrences. One function can have several findings.
+
+| Finding | Initial review | Combined branch |
+|---|---:|---:|
+| Required | 369 | 338 |
+| Recommended | 9,397 | 9,025 |
+| Advisory | 23 | 17 |
+| Total | 9,789 | 9,380 |
+
+| Open category | Required | Recommended |
+|---|---:|---:|
+| Complexity | 183 | 594 |
+| Function length | 109 | 1,169 |
+| Parameters | 24 | 324 |
+| Nesting | 22 | 366 |
+| Line length | 0 | 6,406 |
+| File length | 0 | 114 |
+| Class or equivalent block | 0 | 52 |
+
+Seventeen large files also triggered review advisories. Clippy 0.1.101
+reported 144 blocking diagnostics. The counts include both old code and
+moved functions. The published source and lint checks accept no allowances.
+Use the [reproduction commands](QUALITY.md) for current file and line numbers.
+
+### Regression results
+
+| Check | Local result |
+|---|---|
+| Python | 76 passed, including the installed guide and missing-case regressions |
+| Rust debug | 622 passed, 31 ignored |
+| Rust release | 624 passed, including two documentation examples, 31 ignored |
+| Formatting, map, license notices, generated icons and Rustdoc | Passed |
+| Focus and menu stress | All eight seeds passed. All eight also passed with 100 extra focus changes per seed. |
+| Isolated playback | Seven dedicated worker tests passed |
+| Compatibility | All 353 registered encodes played correctly. All 111 lossless files matched. |
+| Before and after decoder comparison | 64 identical results across 16 inputs and four conditions |
+| Audio | Zero differences on three comparisons of 71,972 frames each |
+| Recovery | 96 of 100 repair cases passed. Four were unavailable, which fails the gate. All 13 depth, two packet and 14 options tests passed. |
+| Damaged input | 3,000 inputs with zero reported faults |
+| Playback integrations | Partial files, playback matrix, synchronization, network, 30 quick starts, 16 interruption scenarios and independent codec comparisons passed |
+| Builds | Windows x64 cross-build, Linux ARM64 library check and local Debian x64 package extraction passed |
+
+The full run exposed an unexpected platform command, lost playback
+control after clicking a slider, and a stress driver that could wait
+at the unsaved queue prompt. The command now goes through the platform
+helper. The transport accepts Space after a slider click. The test
+driver uses the visible confirmation only for its temporary queue
+during replacement or shutdown. Unexpected exits and timeouts still fail.
+
+### Missing evidence
+
+[LLVM coverage][coverage] on the [player code][measured] against
+[the updated base][base] reached 81,028 of 121,613 mapped lines
+(66.63% overall) and 8,836 of 13,127 added lines (67.31% changed).
+The targets are 80% and 85%. The subsequent Rust changes are confined
+to the focus test driver and test-only inspection of the quit prompt.
+These measurements cover the library and desktop test binaries only.
+
+[coverage]: COVERAGE.md
+[measured]: https://github.com/xTheBearx/bear-player/commit/68ce6741e1b643abb32b7a275893cd7b61669924
+
+FFmpeg lacked the OpenH264 and Kvazaar encoders. Two cases for each
+remain outstanding. The private D-Bus socket was denied. Docker was
+unavailable for the old Linux package and distribution checks, and Wine
+was unavailable for the two Windows execution checks. The [native
+matrix](#native-verification-matrix) is still open.
+
+[base]: https://github.com/xTheBearx/bear-player/commit/e65810e224668f6087e4526c1389e9e33aa2f15d
+[tested]: https://github.com/xTheBearx/bear-player/commit/0b6922c77edb4e4def82b9652a831e83ce1091cc
+
 ## Recovery and data integrity
 
 | ID | Change | Verification |

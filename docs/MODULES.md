@@ -20,10 +20,10 @@ Cycles remain review findings. Inspect `coverage` for omissions.
 ## Findings for the combined desktop and import changes
 
 The scan visited 583 files and identified 646 logical modules with
-2,096 distinct directed edges. Ten groups contained cycles involving
-356 modules. The two largest contained 207 library modules and 127
+2,097 distinct directed edges. Eleven groups contained cycles involving
+358 modules. The two largest contained 207 library modules and 127
 application modules. Removing wildcard imports and inferred references
-left 1,411 edges and split some groups. Twelve groups involving 198
+left 1,412 edges and split some groups. Twelve groups involving 198
 modules still contained cycles. These counts describe static coupling
 across configurations.
 
@@ -73,5 +73,5 @@ player mutation on the event thread when moving work between modules.
   expand macros. Missing edges and apparent cycles are both possible.
 - At the reviewed revision, every visited file parsed. The three generated
   WMA tables loaded by `include!` are listed as unvisited. The report groups
-  13,517 external or unresolved paths by their first segment. These include
+  13,539 external or unresolved paths by their first segment. These include
   standard-library names and associated functions on types.
