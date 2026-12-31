@@ -2,8 +2,14 @@
 //! headers and keep the references; what the card has to know of a picture is
 //! written down by the `hardware` module of each of them. Finished pictures
 //! can be exported directly or read back for ordinary playback.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod direct;
+#[cfg(any(windows, test))]
+mod sharing;
+#[cfg(windows)]
+pub use d3d11::SharedTexture;
+#[cfg(windows)]
+type DmaBuffers = Arc<SharedTexture>;
 #[cfg(target_os = "linux")]
 type DmaBuffers = [crate::DmaPlane; 2];
 use crate::Media;
@@ -82,7 +88,7 @@ trait Machine: Send + Sync + std::panic::RefUnwindSafe {
     fn name(&self, slot: usize) -> u32;
     /// Ask for the samples of a picture after what was submitted so far.
     fn read(&self, slot: usize) -> Option<Reading>;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn export(&self, _: usize, _: (usize, usize)) -> Option<DmaBuffers> {
         None
     }

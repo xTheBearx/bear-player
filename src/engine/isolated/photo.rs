@@ -109,9 +109,9 @@ impl Layout {
             info,
             planes,
             photo: self.read_photo(src)?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             direct: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             _slot: None,
             pixels,
         })

@@ -586,14 +586,15 @@ A playing video keeps the screen on. Music, and the repair of a file, keep only 
 
 The isolated decoder has no access to the graphics card, so hardware decoding applies to the in-process path only. Use `--compatibility` only with trusted test material. Color conversion works in both: each request to the decoder process names what the card converts, and the reply holds either RGB or the planes with their tag. `read_picture` in `src/engine/isolated.rs` accepts only the exact length for the size of the video and only formats that were asked for. To compare the speed of both paths with a film, run `BEAR_FILM=film.mkv BEAR_TEST_WORKER=$PWD/target/release/bear-player cargo test --release --bin bear-player pictures_per_second -- --ignored --nocapture`. On four cores, a 4K HDR film went from 8 to 44 pictures per second when the planes were passed on, against 57 in-process.
 
-The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, which SDL chooses by default on Windows, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
+The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
 
 **Video → Decode on the graphics card** leaves the decoding of H.264, HEVC, VP9 and AV1 to the card as well. This is off at first. On Windows an AMD Radeon and a GeForce RTX 2060 gave exactly the pictures of the processor in H.264, HEVC and VP9. Intel cards, Linux drivers and AV1 have not been tried on real cards yet. It works with 8-bit 4:2:0 video, and with 10-bit video in HEVC, VP9 and AV1, as far as the card supports the codec. The processor decodes everything else, and takes over by itself when a card refuses a video. The details of the file show under **Decoded by** what is in use.
 
 - Windows uses Direct3D 11 and the driver that is installed.
 - Linux uses VA-API. Install `intel-media-va-driver`, or `mesa-va-drivers` for AMD. NVIDIA cards need the separate `nvidia-vaapi-driver`. Your user needs access to `/dev/dri/renderD128`, which usually means membership in the group `render`.
 - With several cards the first one that can decode a video is used. `BEAR_CARD=2` takes the second.
-- The pictures are copied back to memory, so that everything else works as before. The frame inspector shows no blocks for them.
+- Hardware frames use ordinary readback when the renderer cannot share
+  them. The frame inspector shows no blocks for hardware decoding.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -638,7 +639,58 @@ For hardware validation use an EGL-backed SDL OpenGL window on the
 decoding GPU. Compare a trusted H.264 clip with sharing off and on,
 including paused seeks, screenshots and output resets. Verify that
 turning off GPU conversion and running without EGL both preserve playback.
-The default path and Windows hardware video still use host memory.
+Isolated playback keeps its ordinary host-memory path.
+
+### Direct3D 11 texture sharing on Windows
+
+For trusted local files, start with `--compatibility` and enable both
+graphics card options in **Video**. The player requests SDL's
+`direct3d11` renderer unless `SDL_RENDER_DRIVER` is set. Set
+`BEAR_D3D11_SHARE=0` before startup to disable sharing and the renderer
+preference. Isolated decoding stays on by default and never exchanges
+GPU handles. Scanning also requires isolation.
+
+For eligible progressive 4:2:0 frames the decoder copies the visible area
+of an NV12 or P010 array slice into a shader-readable texture on the GPU.
+[Decoder arrays cannot supply shader resource views][decoder-bind].
+Zero-copy here means no round trip through CPU memory during shared
+presentation. It still takes one GPU copy. The renderer opens the
+read-only NT handle, samples luma and chroma separately and preserves
+P010 precision through the colour shader. Screenshots explicitly read
+back the source on a worker.
+
+The decoder pool caps the number of textures at eight and the nominal
+pixel data at 192 MiB. Two queue slots limit pending shared frames.
+The decoder thread can wait up to 100 ms for a slot, 50 ms for the keyed
+mutex and 250 ms for GPU completion. The UI acquires with zero timeout.
+The first writer uses key 0. Publication, redraw release and subsequent
+acquisitions use key 1 so skipping a frame requires no renderer action.
+A frame lease protects the source and texture during reordering, redraws,
+seeks and captures.
+
+Unsupported formats, filters, busy queues or failed exports can use
+ordinary readback. If the renderer cannot import a frame, playback
+retries at the same position and disables sharing for that file.
+**Help → Diagnostics…** shows the format of the current shared frame.
+
+Run the following in PowerShell on a Windows machine with a working
+D3D11 display. Use a trusted, even-sized progressive video with at least
+40 moving frames. Test once with 8-bit H.264 and again with 10-bit HEVC
+on hardware that can decode both.
+
+```powershell
+$env:BEAR_FILM = 'C:\clips\sample.mp4'
+cargo test --locked --release --bin bear-player `
+  windows_shared_video_matches_readback -- --ignored --nocapture
+```
+
+This test requires real shared frames, compares rendered channels against
+readback, redraws after releasing the caller's frame and seeks backwards.
+Check paused seeks, Alt+Tab, display resets and F8 captures in the player.
+Repeat with sharing off, then with a different display adapter if available,
+to verify fallback and compare colours.
+
+[decoder-bind]: https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_bind_flag
 
 ### Compare and inspect
 

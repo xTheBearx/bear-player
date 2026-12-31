@@ -173,7 +173,7 @@ impl Player {
         self.ui.health.action("display reset");
         self.let_go();
         self.ui.picture.reset_frame();
-        self.ui.card = view::capable(c);
+        self.ui.detect_renderer(c);
         self.ui.focus = None;
         self.ui.buttons.clear();
     }
@@ -194,11 +194,7 @@ impl Player {
             format!("UI delays over 3 s    {}", beat.count),
         ];
         if let Some(m) = &self.media {
-            lines.push(format!(
-                "{} × {} · {:.2} fps · {:.1} ms decode",
-                m.w, m.h, m.fps, m.decode_ms
-            ));
-            lines.push(format!("Dropped {} · Stalls {}", m.dropped, m.stalls));
+            report_playback(&mut lines, m);
         }
         if let Some(reason) = h.category {
             lines.push(format!("Last error    {reason}"));
@@ -214,6 +210,19 @@ impl Player {
         clipboard.set_clipboard_text(&self.report().join("\n"))?;
         self.msg = "Diagnostics copied without file names or addresses".into();
         Ok(())
+    }
+}
+
+fn report_playback(lines: &mut Vec<String>, m: &Playback) {
+    lines.push(format!(
+        "{} × {} · {:.2} fps · {:.1} ms decode",
+        m.w, m.h, m.fps, m.decode_ms
+    ));
+    lines.push(format!("Dropped {} · Stalls {}", m.dropped, m.stalls));
+    #[cfg(windows)]
+    if let Some(frame) = &m.direct {
+        let format = if frame.depth() == 10 { "P010" } else { "NV12" };
+        lines.push(format!("Direct3D 11 shared texture · {format}"));
     }
 }
 

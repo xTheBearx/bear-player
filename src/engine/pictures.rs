@@ -29,9 +29,9 @@ impl Playback {
             let bytes = im.photo.as_ref().map_or(0, extra);
             im.pixels.len() + bytes
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         let surfaces = self.surface_bytes();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let surfaces = 0;
         surfaces
             + self.frames.iter().map(Vec::len).sum::<usize>()
@@ -55,7 +55,7 @@ impl Playback {
             self.first_field = image.field;
             self.planes = image.planes;
             self.photo = image.photo;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 self.direct = image.direct;
             }

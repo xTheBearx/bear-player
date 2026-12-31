@@ -4,7 +4,7 @@ use super::*;
 use look::{Icon, Theme};
 mod controls;
 mod deep;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod direct;
 mod menus;
 mod navigator;
@@ -102,6 +102,16 @@ pub(super) struct Surface<'a> {
     transition: transitions::Blend<'a>,
     detail: Option<navigator::Texture<'a>>,
 }
+impl Desktop {
+    pub(super) fn detect_renderer(&mut self, c: &WindowCanvas) {
+        self.card = capable(c);
+        #[cfg(windows)]
+        {
+            self.d3d11 = c.info().name == "direct3d11";
+        }
+    }
+}
+
 /// The colours that the graphics card can convert.
 pub(super) fn capable(c: &WindowCanvas) -> bear_player::Card {
     let info = c.info();

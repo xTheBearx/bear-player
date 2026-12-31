@@ -1,14 +1,16 @@
-//! Keep the VA surface leased while the OpenGL renderer uses its DMA buffers.
+//! Keep decoder surfaces leased across presentation, redraws and captures.
 //! Only the trusted in-process player requests a direct picture.
 
 use super::Surface;
 use crate::codec::{Drawn, Pixels};
 use crate::color::{Chroma, Signal};
 use crate::{Card, Media, Planes};
+#[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 /// One plane in an exported DRM PRIME image.
+#[cfg(target_os = "linux")]
 pub struct DmaPlane {
     pub file: OwnedFd,
     pub width: u32,
@@ -20,7 +22,7 @@ pub struct DmaPlane {
 }
 
 struct Lease {
-    dma: [DmaPlane; 2],
+    dma: super::DmaBuffers,
     surface: Surface,
     size: (usize, usize),
     signal: Signal,
@@ -46,12 +48,26 @@ impl DirectFrame {
         })))
     }
 
+    pub fn size(&self) -> (usize, usize) {
+        self.0.size
+    }
+
+    pub fn depth(&self) -> usize {
+        self.0.surface.0.pool.shape.depth
+    }
+
+    #[cfg(windows)]
+    pub fn texture(&self) -> &super::SharedTexture {
+        &self.0.dma
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn buffers(&self) -> &[DmaPlane; 2] {
         &self.0.dma
     }
 
     pub fn planes(&self) -> Planes {
-        Planes::new(8, Chroma::C420, self.0.signal, self.0.size)
+        Planes::new(self.depth(), Chroma::C420, self.0.signal, self.size())
     }
 
     /// For an explicit snapshot or software fallback. Runs off the UI thread.
@@ -64,7 +80,7 @@ impl DirectFrame {
     pub(crate) fn draw(&self) -> Option<Drawn> {
         Some(Drawn {
             pixels: self.rgb()?,
-            native: Some((8, Chroma::C420, self.0.signal)),
+            native: Some((self.depth(), Chroma::C420, self.0.signal)),
         })
     }
 }
@@ -105,13 +121,13 @@ impl Media {
     }
 
     pub(crate) fn accept_direct(&mut self, frame: &DirectFrame) {
-        self.native = Some((8, Chroma::C420, frame.0.signal));
+        self.native = Some((frame.depth(), Chroma::C420, frame.0.signal));
         self.hardware.direct.current = Some(frame.clone());
         self.frames = vec![Vec::new()];
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::codec::Shot;
@@ -199,6 +215,24 @@ mod tests {
             Some(m)
         });
         ticket.unwrap().wait().unwrap().pixels.unwrap()
+    }
+
+    #[test]
+    fn reordered_direct_pictures_avoid_readback_and_bound_their_leases() {
+        use crate::codec::Queued;
+        let reads = Arc::default();
+        let pool = pool(true, Arc::clone(&reads));
+        let image = Queued::new(picture(&pool, None), 0).unwrap();
+        let mut m = Media::default();
+        m.hardware.direct.requested = true;
+        m.show_picture(image.clone().into_pixels()).unwrap();
+        assert!(m.hardware.direct.current.is_some());
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        drop(m);
+        let queued = Queued::new(image.into_pixels(), 2).unwrap();
+        assert!(matches!(queued, Queued::Bytes(_)));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(*pool.free.lock().unwrap(), [0]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::{
     codec::{Drawn, Picture, Pixels, Shot, Sound},
     demux::{self, Codec, Holes, Input, Layout, Track},
     dvd,
-    hardware::{self, Session},
+    hardware::Session,
     index, network,
     pool::{self, Crew, Ticket},
     text,
@@ -25,7 +25,7 @@ const NONE: u32 = u32::MAX;
 /// How often a card may fail before it is left alone.
 const REFUSALS: usize = 3;
 pub(crate) mod quick;
-type Waiting = (Vec<u8>, Option<usize>, Option<Arc<FrameInfo>>);
+type Waiting = (crate::codec::Queued, Option<usize>, Option<Arc<FrameInfo>>);
 struct View {
     track: usize,
     decoder: Picture,

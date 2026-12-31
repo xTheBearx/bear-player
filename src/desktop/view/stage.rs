@@ -203,7 +203,7 @@ fn video(
             .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
     let area = p.ui.picture.area((w, h), ratio);
     let place = p.ui.picture.place(m.w, m.h);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if direct::show_shared(surface, c, p, (area, place)) {
         inspect(c, f, p, m, zoom::units(area));
         return Ok(());

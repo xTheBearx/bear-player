@@ -194,15 +194,16 @@ impl Segment {
         media: &mut Media,
         frame: usize,
         wish: &Mutex<Wish>,
+        _start: &mut Instant,
     ) -> Result<Image, String> {
+        #[cfg(any(windows, target_os = "linux"))]
+        let slot = direct::reserve(wish, self.live, _start);
         let settings = wish.lock().unwrap();
         media.keep_planes(settings.card);
         media.decode_on_card(settings.decode);
-        #[cfg(target_os = "linux")]
-        let slot = settings.reserve(self.live);
         drop(settings);
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(slot) = slot {
             let direct = media.prepare_direct(frame)?;
             wish.lock().unwrap().device = media.decoding_device();
@@ -237,9 +238,9 @@ impl Segment {
             field: media.first_field,
             planes: planes(&media.frames[index], self.size)?,
             photo: photo_frame(media, index)?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             direct: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             _slot: None,
             // Fixed-stride Y4M can always reload the same frame on a seek.
             pixels: if media.is_streaming()
@@ -307,7 +308,7 @@ impl Segment {
         // The last one may never have arrived.
         let mut news = span.soon.then(|| Known::new(media, 0));
         loop {
-            let start = Instant::now();
+            let mut start = Instant::now();
             if media.partly() {
                 let late = (-delay).max(0) as usize;
                 let moved = media.follow(frame, sample + late)?;
@@ -317,7 +318,7 @@ impl Segment {
             }
             let duration = span.duration;
             let image = if need_image {
-                Some(self.picture(media, frame, wish)?)
+                Some(self.picture(media, frame, wish, &mut start)?)
             } else {
                 None
             };

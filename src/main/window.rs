@@ -3,6 +3,13 @@ use super::*;
 use sdl2::{VideoSubsystem, video::Window};
 
 pub(super) fn create(video: &VideoSubsystem) -> Result<Window, String> {
+    #[cfg(windows)]
+    if sharing_enabled()
+        && !engine::isolated::enabled()
+        && sdl2::hint::get("SDL_RENDER_DRIVER").is_none()
+    {
+        sdl2::hint::set("SDL_RENDER_DRIVER", "direct3d11");
+    }
     let (w, h) = desktop::zoom::first(video);
     let base = || {
         let mut b = video.window("Bear Player", w, h);
@@ -23,4 +30,10 @@ pub(super) fn create(video: &VideoSubsystem) -> Result<Window, String> {
         attr.set_blue_size(8);
     }
     base().build().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+pub(super) fn sharing_enabled() -> bool {
+    let flag = std::env::var_os("BEAR_D3D11_SHARE");
+    flag.as_deref() != Some("0".as_ref())
 }

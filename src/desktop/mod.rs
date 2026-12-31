@@ -238,6 +238,8 @@ pub struct Desktop {
     pub(super) picture: picture::Picture,
     /// The colours that the graphics card can convert.
     pub(super) card: bear_player::Card,
+    #[cfg(windows)]
+    pub(super) d3d11: bool,
     pip: Option<((u32, u32), (i32, i32), bool)>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,

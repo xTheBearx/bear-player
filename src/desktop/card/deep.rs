@@ -50,7 +50,7 @@ impl Card {
         self.loaded = Some(Loaded {
             size: (w, h),
             planes: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             direct: None,
             values,
         });

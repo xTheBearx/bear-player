@@ -17,7 +17,7 @@ struct Targets {
 fn fallback(surface: &mut Surface, p: &mut Player) {
     surface.uploaded = None;
     surface.program = None;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if p.retry_pixels() {
         return;
     }

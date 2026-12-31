@@ -1,8 +1,10 @@
 //! Decoding with Direct3D 11 on Windows. The numbers of the methods and the
 //! structures are those of d3d11.h and dxgi.h.
-use super::{Buffer, Device, Format, Machine, Reading, Shape, Sheet};
+use super::{Buffer, Device, DmaBuffers, Format, Machine, Reading, Shape, Sheet};
+mod shared;
 use crate::com::{GetProcAddress, LoadLibraryExW, Object, Pointer};
 use crate::com_call as call;
+pub use shared::SharedTexture;
 use std::ffi::{CStr, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -296,7 +298,6 @@ impl Device for One {
     }
     fn make(&self, shape: &Shape, count: usize) -> Option<Box<dyn Machine>> {
         let wide = shape.depth > 8;
-        // Descriptions of slices are short.
         let (profile, raw, unit) = match (shape.format, wide) {
             (Format::Avc, false) => (AVC, 2, 16),
             (Format::Hevc, false) => (HEVC, 1, 128),
@@ -362,6 +363,7 @@ impl Device for One {
                 blocks,
                 depth: shape.depth,
                 copies: Default::default(),
+                shared: Default::default(),
                 card,
             }))
         }
@@ -379,6 +381,7 @@ struct Decoder {
     depth: usize,
     /// Textures which the processor can read, for further use.
     copies: Arc<Mutex<Vec<Object>>>,
+    shared: shared::Pool,
     card: Arc<Card>,
 }
 // SAFETY: as for the card, whose lock guards the use of all of them.
@@ -454,67 +457,11 @@ impl Machine for Decoder {
             filled
         }
     }
+    fn export(&self, slot: usize, size: (usize, usize)) -> Option<DmaBuffers> {
+        self.share(slot, size)
+    }
     fn read(&self, slot: usize) -> Option<Reading> {
-        let card = self.card.clone();
-        let _guard = card.lock.lock().unwrap();
-        let old = self.copies.lock().unwrap().pop();
-        let copy = match old {
-            Some(c) => c,
-            None => card.texture(self.size, 1, self.format, true)?,
-        };
-        // SAFETY: both textures have the same size and format. The card
-        // copies after it has decoded, and must be told to begin.
-        unsafe {
-            call!(card.context.0, 46, copy.0 => Pointer, 0 => u32, 0 => u32, 0 => u32, 0 => u32,
-                self.pictures.0 => Pointer, slot as u32 => u32, null() => *const c_void; ());
-            call!(card.context.0, 111; ());
-        }
-        let ([_, h], depth) = (self.size, self.depth);
-        let copies = self.copies.clone();
-        let device = card.clone();
-        Some(Box::new(move || {
-            let sheet = device.fetch(&copy, h as usize, depth);
-            copies.lock().unwrap().push(copy);
-            sheet
-        }))
+        self.readback(slot)
     }
 }
-impl Card {
-    /// Wait for a copy and take its content.
-    fn fetch(&self, copy: &Object, h: usize, depth: usize) -> Option<Sheet> {
-        let c = self.context.0;
-        let mut m = Mapped {
-            data: null(),
-            row: 0,
-            depth: 0,
-        };
-        let start = Instant::now();
-        // SAFETY: documented methods. The memory of the copy has chroma after
-        // luma, in lines of the same length, until it is given back.
-        unsafe {
-            loop {
-                let guard = self.lock.lock().unwrap();
-                // Reading, without waiting.
-                let done = call!(c, 14, copy.0 => Pointer, 0 => u32, 1 => u32, 0x100000 => u32,
-                    &mut m => *mut Mapped);
-                drop(guard);
-                if done != DRAWING || start.elapsed() > Duration::from_secs(3) {
-                    good(done)?;
-                    break;
-                }
-                std::thread::sleep(Duration::from_micros(300))
-            }
-            let stride = m.row as usize;
-            let mut data = vec![0; stride * (h + h / 2)];
-            std::ptr::copy_nonoverlapping(m.data, data.as_mut_ptr(), data.len());
-            let _guard = self.lock.lock().unwrap();
-            call!(c, 15, copy.0 => Pointer, 0 => u32; ());
-            Some(Sheet {
-                data,
-                stride,
-                chroma: stride * h,
-                depth,
-            })
-        }
-    }
-}
+mod readback;

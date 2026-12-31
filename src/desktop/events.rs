@@ -443,7 +443,7 @@ fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
 pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Result<(), String> {
     let private = startup(&mut p);
     let creator = c.texture_creator();
-    p.ui.card = view::capable(&c);
+    p.ui.detect_renderer(&c);
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
     #[cfg(windows)]

@@ -4,7 +4,7 @@
 // processor converts, see `Playback::keep_planes`.
 use super::*;
 mod deep;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod direct;
 use bear_player::{Planes, Recipe};
 use picture::Place;
@@ -132,7 +132,7 @@ struct Loaded {
     size: (usize, usize),
     planes: Option<Planes>,
     values: [[f32; 4]; 6],
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     direct: Option<bear_player::DirectFrame>,
 }
 pub(super) struct Card {
@@ -183,7 +183,7 @@ impl Card {
             size: (w, h),
             planes: Some(planes),
             values: values(&planes.recipe(), planes, w, h),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             direct: None,
         });
         Ok(())

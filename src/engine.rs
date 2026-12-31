@@ -1,7 +1,7 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod direct;
 pub(crate) mod isolated;
 mod metadata;
@@ -47,20 +47,20 @@ struct Wish {
     /// The colours that it converts.
     card: Card,
     decode: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     direct: bool,
-    #[cfg(target_os = "linux")]
-    slots: Option<Arc<()>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    slots: Option<Arc<direct::Slots>>,
     /// The one that decodes.
     device: Option<String>,
 }
 #[derive(Default)]
 struct Image {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     direct: Option<bear_player::DirectFrame>,
     // Released when the image leaves the queue or the seek is cancelled.
-    #[cfg(target_os = "linux")]
-    _slot: Option<Arc<()>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    _slot: Option<direct::Slot>,
     info: Option<Arc<bear_player::FrameInfo>>,
     index: usize,
     field: Option<usize>,
@@ -177,7 +177,7 @@ pub struct Playback {
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     /// A GPU picture leaves the display byte slot empty.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub direct: Option<bear_player::DirectFrame>,
     /// The colours of the picture, unless it is RGB.
     pub planes: Option<Planes>,
@@ -303,7 +303,7 @@ impl Playback {
             samples: Pcm::default(),
             wide: false,
             frames: vec![],
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             direct: None,
             planes: None,
             wish: Arc::default(),
@@ -332,7 +332,7 @@ impl Playback {
             .collect();
         let desc = Description::new(media, false);
         let channel = Self::channel(desc, timeline, fonts);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if channel.0.video && !channel.0.live && media.photo.is_none() {
             channel.0.wish.lock().unwrap().slots = Some(Arc::default());
         }
@@ -437,7 +437,7 @@ impl Playback {
         self.samples.clear();
         self.wide = false;
         self.frames.clear();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.direct = None;
         }

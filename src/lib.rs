@@ -41,8 +41,12 @@ mod flac;
 pub mod font;
 #[allow(unsafe_code)]
 mod hardware;
+#[cfg(windows)]
+pub use hardware::SharedTexture;
+#[cfg(any(windows, target_os = "linux"))]
+pub use hardware::direct::DirectFrame;
 #[cfg(target_os = "linux")]
-pub use hardware::direct::{DirectFrame, DmaPlane};
+pub use hardware::direct::DmaPlane;
 #[doc(hidden)]
 pub use hardware::names as decoding_devices;
 mod hevc;

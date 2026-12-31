@@ -1,4 +1,4 @@
-//! Reuse the current VA surface across redraws and while waiting for a seek.
+//! Reuse a shared GPU surface across redraws and while waiting for a seek.
 use super::*;
 
 type View = (Rect, picture::Place);
@@ -40,6 +40,10 @@ fn import(
         m.shown.unwrap_or_default(),
         Some(frame.planes()),
     );
+    if surface.program.as_ref().is_some_and(|card| card.lost(c)) {
+        surface.program = None;
+        surface.uploaded = None;
+    }
     if surface.program.is_none() {
         surface.program = Some(card::Card::new(c)?);
     }

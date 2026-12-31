@@ -1,6 +1,7 @@
 //! Decode packets in parallel and present pictures in display order.
 
 use super::*;
+use crate::codec::Queued;
 
 /// Width and height from the frame header of a JPEG picture.
 fn jpeg_size(b: &[u8]) -> Option<(usize, usize)> {
@@ -225,7 +226,7 @@ impl View {
         let room = (320 << 20) / (m.w * m.h * 6).max(1);
         let alone = self.crew.size() < 2;
         let limit = if self.card.is_some() {
-            hardware::AHEAD
+            m.hardware.ahead()
         } else if alone {
             1
         } else {
@@ -346,7 +347,7 @@ impl View {
         if let Some((pixels, field, info)) = self.pending.remove(&index) {
             m.info = info;
             m.first_field = field;
-            m.frames = vec![pixels];
+            m.show_picture(pixels.into_pixels())?;
             self.shown = Some(index);
             self.hurry(m, input, t, index, on);
             return Some(());
@@ -454,13 +455,9 @@ impl View {
                     self.shown = Some(index);
                     return Some(true);
                 }
-                let d = pixels.draw()?;
-                m.native = d.native;
+                let queued = Queued::new(pixels, self.pending.len())?;
                 if search.absent && search.last.is_none() {
-                    search.last = Some(Pixels::Ready(Drawn {
-                        pixels: d.pixels.clone(),
-                        ..d
-                    }))
+                    search.last = Some(queued.clone().into_pixels())
                 }
                 let room = LIMIT / (m.w * m.h * 3).max(1);
                 if self.pending.len() >= room.clamp(2, 32) {
@@ -471,7 +468,7 @@ impl View {
                     self.pending.pop_last();
                 }
                 self.pending
-                    .insert(rank, (d.pixels, m.first_field, shot.info));
+                    .insert(rank, (queued, m.first_field, shot.info));
             }
         } else {
             // One that leads the key picture where decoding began only

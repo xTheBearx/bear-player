@@ -1,22 +1,28 @@
 //! Match video delivery to the current renderer and picture effects.
 use super::*;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 use desktop::Desktop;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn sharing(m: &mut Playback, card: Option<Card>, ui: &Desktop) -> Option<bool> {
-    let opt_in = std::env::var_os("BEAR_DMABUF");
+    #[cfg(target_os = "linux")]
+    let supported = {
+        let flag = std::env::var_os("BEAR_DMABUF");
+        flag.as_deref() == Some("1".as_ref())
+    };
+    #[cfg(windows)]
+    let supported = ui.d3d11 && window::sharing_enabled();
     let on = card == Some(Card::Any)
         && ui.history.decode
         && ui.picture.aligned()
         && !engine::isolated::enabled()
-        && opt_in.as_deref() == Some("1".as_ref());
+        && supported;
     m.prefer_direct(on);
     m.direct.as_ref().map(|_| !on)
 }
 
 impl Player {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) fn retry_pixels(&mut self) -> bool {
         if let Some(m) = self.media.as_mut().filter(|m| m.direct.is_some()) {
             m.stop_direct();
@@ -39,7 +45,7 @@ impl Player {
             let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
             m.keep_planes(card.unwrap_or_default());
             m.decode_on_card(self.ui.history.decode);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if let Some(retry) = sharing(m, card, &self.ui) {
                 if retry {
                     self.retry_pixels();

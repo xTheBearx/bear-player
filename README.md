@@ -190,6 +190,27 @@ Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** resto
 
 **F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews from a single local video. Both go beside the original file, so the folder must be writable.
 
+### Windows video acceleration
+
+On supported graphics cards, Bear Player can keep decoded video on the
+GPU until it reaches the screen. This saves a trip through system memory,
+which can help with high-resolution video.
+
+**Use this only with trusted files.** Hardware decoding requires
+`--compatibility`, which turns off decoder isolation and its resource
+limits. Leave the default protection on for unfamiliar media.
+
+1. Start Bear Player with `--compatibility`.
+2. In **Video**, enable **Decode on the graphics card** and
+   **Colours on the graphics card**.
+3. Play a local video and open **Help → Diagnostics…**. A
+   **Direct3D 11 shared texture** line shows when sharing is active.
+   NV12 means 8-bit video and P010 means 10-bit video.
+
+Bear Player automatically uses the regular playback path when a file,
+picture adjustment or graphics driver needs it. If colours look wrong,
+turn off **Colours on the graphics card**.
+
 ### Audio
 
 Press **A** for audio options or **B** to cycle through available tracks.

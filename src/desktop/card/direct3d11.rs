@@ -1,4 +1,7 @@
-// Direct3D 11.
+//! Render local uploads and shared decoder textures on SDL's D3D11 device.
+#[cfg(test)]
+mod playback;
+mod shared;
 use super::*;
 use bear_player::com::{Object, Pointer, compile, good};
 use bear_player::com_call as call;
@@ -21,6 +24,7 @@ fn texture_format(sample: usize) -> u32 {
     }
 }
 pub struct Device {
+    shared: Option<shared::Picture>,
     planes: Vec<[Object; 2]>,
     vertex: Object,
     pixel: Object,
@@ -33,6 +37,9 @@ pub struct Device {
 fn object(make: impl FnOnce(*mut Pointer) -> i32, what: &str) -> Result<Object, String> {
     let mut out = Object(null_mut());
     good(make(&mut out.0), what)?;
+    if out.0.is_null() {
+        return Err(format!("Direct3D returned no object to {what}"));
+    }
     Ok(out)
 }
 #[repr(C)]
@@ -41,6 +48,17 @@ struct Mapped {
     row: u32,
     depth: u32,
 }
+fn immediate(device: Pointer) -> Result<Object, String> {
+    object(
+        |out| {
+            // SAFETY: GetImmediateContext returns one reference, or null.
+            unsafe { call!(device, 40, out => *mut Pointer; ()) };
+            0
+        },
+        "open the immediate context",
+    )
+}
+
 impl Device {
     pub fn new(c: &WindowCanvas) -> Result<Self, String> {
         let mut text = format!(
@@ -81,8 +99,7 @@ impl Device {
             if call!(d, 37; u32) < 0xa000 {
                 return Err("The card is too old for the program".into());
             }
-            let mut context = Object(null_mut());
-            call!(d, 40, &mut context.0 => *mut Pointer; ());
+            let context = immediate(d)?;
             let shader = |text: &str, vertex: bool| {
                 let code = compile(text, if vertex { c"vs_4_0" } else { c"ps_4_0" })?;
                 let bytes = call!(code.0, 3; *const c_void);
@@ -126,6 +143,7 @@ impl Device {
                 "fill",
             )?;
             Ok(Self {
+                shared: None,
                 planes: vec![],
                 vertex,
                 pixel,
@@ -171,7 +189,7 @@ impl Device {
         same: bool,
     ) -> Result<(), String> {
         let d = self.device.0;
-        if !same {
+        if !self.resume_upload(same) {
             self.planes.clear();
             for &(_, w, h) in list {
                 let format = texture_format(sample);
@@ -241,8 +259,7 @@ impl Device {
             call!(x, 95, &mut count => *mut u32, views.as_mut_ptr() => *mut f32; ());
 
             let view = [0., 0., width as f32, height as f32, 0., 1.];
-            // Without colours their weights are zero.
-            let planes = [0, 1, 2].map(|i| self.planes.get(i).unwrap_or(&self.planes[0])[1].0);
+            let planes = self.views()?;
             call!(x, 44, 1 => u32, view.as_ptr() => *const f32; ());
             call!(x, 43, self.raster.0 => Pointer; ());
             call!(x, 35, null_mut() => Pointer, null() => *const f32, u32::MAX => u32; ());
@@ -255,6 +272,7 @@ impl Device {
             call!(x, 8, PLANES => u32, 3 => u32, planes.as_ptr() => *const Pointer; ());
             call!(x, 10, PLANES => u32, 1 => u32, &self.sampler.0 => *const Pointer; ());
             call!(x, 13, 4 => u32, 0 => u32; ());
+            self.unbind_shared();
 
             call!(x, 11, vertex.0 => Pointer, none => *mut Pointer, 0 => u32; ());
             call!(x, 9, pixel.0 => Pointer, none => *mut Pointer, 0 => u32; ());

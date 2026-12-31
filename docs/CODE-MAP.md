@@ -18,6 +18,7 @@
 | Preserve image precision through playback and export | `src/engine/isolated/photo.rs`, `src/engine/pictures.rs`, `src/desktop/capture.rs` and `src/png.rs` |
 | Load animation windows or a native photo region | `src/photos/animation.rs`, `src/photos/region.rs`, `src/desktop/tiles.rs` and `tests/photos/limits.rs` |
 | Share video surfaces on Linux | `src/hardware/direct.rs`, `src/hardware/vaapi/export.rs`, `src/engine/direct.rs` and `src/desktop/card/opengl/dma.rs` |
+| Share video textures on Windows | `src/hardware/sharing.rs`, `src/hardware/d3d11/shared.rs`, `src/desktop/card/direct3d11/shared.rs` and `src/desktop/card/direct3d11/playback.rs` |
 | Manage still colors and display precision | `src/photos/colors.rs`, `src/desktop/card/deep.rs` and `src/desktop/view/deep.rs` |
 | Change the gallery or transitions | `src/desktop/gallery.rs`, `src/desktop/view/transitions.rs` and `src/desktop/gallery/tests.rs` |
 | Warm neighboring items or defer metadata | `src/desktop/preload.rs`, `src/engine/startup.rs` and `src/engine/metadata.rs` |
@@ -183,8 +184,11 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/captions.rs`](../src/desktop/captions.rs) | Draw text and bitmap caption tracks with user-selected styles and timing. |
 | [`src/desktop/capture.rs`](../src/desktop/capture.rs) | Save contact sheets and frame images and schedule seek previews. |
 | [`src/desktop/card/deep.rs`](../src/desktop/card/deep.rs) | Upload native RGBA16 without constructing an intermediate RGB bitmap. |
-| [`src/desktop/card/direct.rs`](../src/desktop/card/direct.rs) | Import a leased NV12 decoder surface into the existing colour shader. |
-| [`src/desktop/card/direct3d11.rs`](../src/desktop/card/direct3d11.rs) | Direct3D 11. |
+| [`src/desktop/card/direct.rs`](../src/desktop/card/direct.rs) | Draw leased NV12 and P010 surfaces through the existing colour shader. |
+| [`src/desktop/card/direct3d11/playback.rs`](../src/desktop/card/direct3d11/playback.rs) | Compare actual D3D11 presentation and readback on a Windows GPU. |
+| [`src/desktop/card/direct3d11/shared/tests.rs`](../src/desktop/card/direct3d11/shared/tests.rs) | Exercise layout checks and the keyed mutex protocol without a GPU. |
+| [`src/desktop/card/direct3d11/shared.rs`](../src/desktop/card/direct3d11/shared.rs) | Borrow D3D11 NV12 and P010 textures without mapping their pixels. |
+| [`src/desktop/card/direct3d11.rs`](../src/desktop/card/direct3d11.rs) | Render local uploads and shared decoder textures on SDL's D3D11 device. |
 | [`src/desktop/card/direct3d9.rs`](../src/desktop/card/direct3d9.rs) | Direct3D 9, which SDL prefers on Windows. |
 | [`src/desktop/card/opengl/dma.rs`](../src/desktop/card/opengl/dma.rs) | Borrow VA-API DMA-BUF planes as ordinary OpenGL textures through EGL. |
 | [`src/desktop/card/opengl.rs`](../src/desktop/card/opengl.rs) | OpenGL 2 or later. |
@@ -246,7 +250,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
 | [`src/desktop/view/deep.rs`](../src/desktop/view/deep.rs) | Prefer native photo texture uploads where the renderer supports them. |
-| [`src/desktop/view/direct.rs`](../src/desktop/view/direct.rs) | Reuse the current VA surface across redraws and while waiting for a seek. |
+| [`src/desktop/view/direct.rs`](../src/desktop/view/direct.rs) | Reuse a shared GPU surface across redraws and while waiting for a seek. |
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
 | [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
@@ -304,10 +308,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/generated/wmavoice_adaptive.rs`](../src/generated/wmavoice_adaptive.rs) | WMA Voice adaptive excitation. |
 | [`src/generated/wmavoice_residual.rs`](../src/generated/wmavoice_residual.rs) | Calibrated WMA Voice residuals. |
 | [`src/generated/wmavoice_tables.rs`](../src/generated/wmavoice_tables.rs) | WMA Voice spectral codebooks. |
+| [`src/hardware/d3d11/readback.rs`](../src/hardware/d3d11/readback.rs) | Stage a hardware frame in CPU memory when sharing is unavailable. |
+| [`src/hardware/d3d11/shared.rs`](../src/hardware/d3d11/shared.rs) | Hand off an NV12 or P010 texture between the decoder and SDL devices. |
 | [`src/hardware/d3d11.rs`](../src/hardware/d3d11.rs) | Decoding with Direct3D 11 on Windows. |
-| [`src/hardware/direct.rs`](../src/hardware/direct.rs) | Keep the VA surface leased while the OpenGL renderer uses its DMA buffers. |
+| [`src/hardware/direct.rs`](../src/hardware/direct.rs) | Keep decoder surfaces leased across presentation, redraws and captures. |
 | [`src/hardware/mod.rs`](../src/hardware/mod.rs) | Decoding by the graphics card. |
 | [`src/hardware/offers.rs`](../src/hardware/offers.rs) | Select direct or software presentation for a hardware video frame. |
+| [`src/hardware/sharing/tests.rs`](../src/hardware/sharing/tests.rs) | Exercise the D3D11 transfer contract with no GPU or operating system calls. |
+| [`src/hardware/sharing.rs`](../src/hardware/sharing.rs) | Direct3D texture layout, lifetime and key transitions. |
 | [`src/hardware/vaapi/export.rs`](../src/hardware/vaapi/export.rs) | Export synchronized, read-only VA-API NV12 surfaces as DRM PRIME 2. |
 | [`src/hardware/vaapi.rs`](../src/hardware/vaapi.rs) | The Video Acceleration API of Linux. |
 | [`src/hevc/cabac.rs`](../src/hevc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.265 9.3.4.3. |

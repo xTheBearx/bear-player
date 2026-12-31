@@ -12,7 +12,7 @@ use crate::{
     wmv::vc1,
 };
 /// A picture as it is shown.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Drawn {
     pub pixels: Vec<u8>,
     pub native: Option<(usize, crate::color::Chroma, crate::color::Signal)>,
@@ -31,7 +31,7 @@ pub(crate) enum Pixels {
     Ready(Drawn),
     /// Pictures passed over on the way to another are not converted.
     Raw(Draw),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     Direct(crate::DirectFrame),
 }
 impl Shot {
@@ -61,13 +61,13 @@ impl Pixels {
         match self {
             Self::Ready(d) => Some(d),
             Self::Raw(f) => f(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Direct(frame) => frame.draw(),
         }
     }
 }
 mod drawing;
-pub(crate) use drawing::Hardware;
+pub(crate) use drawing::{Hardware, Queued};
 pub(crate) enum Picture {
     /// The second value is the width of length fields, zero for start codes.
     Avc(Box<avc::Decoder>, usize),

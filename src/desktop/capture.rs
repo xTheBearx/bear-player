@@ -195,7 +195,7 @@ fn export_job(p: &Player, m: &Playback, contact: bool) -> Export {
     if contact {
         return Box::new(sheet);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(frame) = m.direct.clone() {
         let (w, h) = (m.w, m.h);
         return Box::new(move |path| {
