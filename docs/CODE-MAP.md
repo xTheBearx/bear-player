@@ -6,6 +6,13 @@
 |---|---|
 | Launch the player or open a queue item | `src/main.rs` in `main` and `Player::start` |
 | Handle focus changes, Alt+Tab, drops or keys | `src/desktop/events.rs` in `run` and `handle` |
+| Deliver events or recover the display | `src/desktop/events/driver.rs`, `src/desktop/events/keyboard.rs` and `src/desktop/events/lifecycle.rs` |
+| Publish accessible controls and handle platform actions | `src/desktop/access.rs`, `src/desktop/access/tree.rs` and `src/desktop/focus.rs` |
+| Check keyboard bindings and embedded Help | `src/desktop/keys/catalog.rs`, `docs/HELP.md`, `src/desktop/manual.rs` and `src/desktop/view/guide.rs` |
+| Apply desktop design values | `data/design/tokens.json`, `src/desktop/look/tokens.rs`, `src/ui_type.rs` and `tools/quality.py` |
+| Preserve profiles and process storage replies | `src/desktop/files/profile.rs`, `src/desktop/storage.rs` and `src/desktop/storage/tests.rs` |
+| Resolve queue edits and deferred saves | `src/desktop/library/edits.rs`, `src/desktop/library/confirm.rs`, `src/desktop/library/lists.rs` and `src/desktop/picker.rs` |
+| Verify downloads and release files | `src/desktop/updates/delivery.rs`, `src/desktop/updates/manifest.rs`, `tools/release.py` and `tests/test_release.py` |
 | Observe UI stalls or recover a session | `src/desktop/health.rs`, `src/desktop/events/lifecycle.rs`, `src/desktop/session.rs` and `src/desktop/session/tests.rs` |
 | Configure keys, tools and preferences | `src/desktop/preferences.rs`, `src/desktop/preferences/keys.rs`, `src/desktop/view/toolbar.rs` and `src/desktop/bindings.rs` |
 | Exercise focus changes and playback over time | `src/desktop/restless/focus.rs`, `tests/restless.py` and `src/desktop/soak/mixed.rs` |
@@ -88,6 +95,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/ac3/block.rs`](../src/ac3/block.rs) | Read one AC-3 audio block in bitstream order, then synthesize 256 frames. |
 | [`src/ac3/hybrid.rs`](../src/ac3/hybrid.rs) | ETSI TS 102 366, Annex E.2.4. |
 | [`src/ac3/spectral.rs`](../src/ac3/spectral.rs) | ETSI TS 102 366 E.1.2.4 and E.2.6. |
+| [`src/ac3/transient.rs`](../src/ac3/transient.rs) | E-AC-3 transient correction on original samples before mixing. |
 | [`src/ac3/vectors.rs`](../src/ac3/vectors.rs) | ETSI TS 102 366 V1.4.1, Annex E.3. |
 | [`src/ac3.rs`](../src/ac3.rs) | ETSI TS 102 366, sections 4-7. |
 | [`src/alac.rs`](../src/alac.rs) | Apple Lossless. |
@@ -219,6 +227,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/dials/pill.rs`](../src/desktop/dials/pill.rs) | Animate only a deliberate pointer choice. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/editor.rs`](../src/desktop/editor.rs) | Single-line UTF-8 editing shared by addresses, search and save dialogs. |
+| [`src/desktop/events/driver.rs`](../src/desktop/events/driver.rs) | Pace the SDL loop and recover the active surface after display resets. |
+| [`src/desktop/events/keyboard.rs`](../src/desktop/events/keyboard.rs) | Resolve keyboard commands against the current input owner. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
@@ -242,6 +252,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/library/lists.rs`](../src/desktop/library/lists.rs) | Read and write named queues and bookmarks on the storage worker. |
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
 | [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
+| [`src/desktop/look/icons/stroke.rs`](../src/desktop/look/icons/stroke.rs) | Cache pixel coverage, leaving theme and pressed-state ink to draw time. |
 | [`src/desktop/look/icons.rs`](../src/desktop/look/icons.rs) | Draw 16 px controls in current text ink and fill transport symbols. |
 | [`src/desktop/look/system.rs`](../src/desktop/look/system.rs) | Keep platform queries off the presentation and input threads. |
 | [`src/desktop/look/tokens.rs`](../src/desktop/look/tokens.rs) | Bear Design v1. |
@@ -322,6 +333,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/queue.rs`](../src/desktop/view/queue.rs) | The queue: its title row with what can be done to it, and its files. |
 | [`src/desktop/view/reference.rs`](../src/desktop/view/reference.rs) | Render comparison images once per frame and clip each half independently. |
 | [`src/desktop/view/seek.rs`](../src/desktop/view/seek.rs) | Check the picture on screen between a timeline click and decoding. |
+| [`src/desktop/view/stage/audio.rs`](../src/desktop/view/stage/audio.rs) | Album art, metadata and waveform for audio-only playback. |
 | [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
 | [`src/desktop/view/start.rs`](../src/desktop/view/start.rs) | The start page shares the Recent permission and queue command paths. |
 | [`src/desktop/view/still.rs`](../src/desktop/view/still.rs) | Draw the still-image interval in place of the playback timeline. |
@@ -346,12 +358,15 @@ changing an opening description. Edit the source for changes below.
 | [`src/dsp.rs`](../src/dsp.rs) | Process each channel independently at the output sample rate. |
 | [`src/dts/bits.rs`](../src/dts/bits.rs) | Prefix codes and number formats of DTS on top of the shared bit reader. |
 | [`src/dts/core.rs`](../src/dts/core.rs) | The core: up to five full channels and a low frequency channel, and its extensions for more channels (XCH, XXCH), bits (XBR) and bands (X96). |
+| [`src/dts/express/grid.rs`](../src/dts/express/grid.rs) | Read residual grids and reconstruct each pair of frequency bands. |
+| [`src/dts/express/synthesis.rs`](../src/dts/express/synthesis.rs) | Apply the envelope and prediction, then synthesize PCM channel samples. |
 | [`src/dts/express.rs`](../src/dts/express.rs) | DTS Express, the low bit rate coder: tones, a residual in 32 bands of 128 samples and a coded low frequency channel. |
 | [`src/dts/lossless.rs`](../src/dts/lossless.rs) | The lossless extension of DTS-HD Master Audio. |
 | [`src/dts/mod.rs`](../src/dts/mod.rs) | DTS and DTS-HD, ETSI TS 102 114. |
 | [`src/dts/substream.rs`](../src/dts/substream.rs) | The extension substream of DTS-HD: which components a frame has and where. |
 | [`src/dts/synth.rs`](../src/dts/synth.rs) | Filter banks of the core. |
 | [`src/dts/tables.rs`](../src/dts/tables.rs) | Numeric tables of ETSI TS 102 114. |
+| [`src/dvd/buttons.rs`](../src/dvd/buttons.rs) | Resolve DVD menu commands and highlight regions without activating them. |
 | [`src/dvd/tests.rs`](../src/dvd/tests.rs) | Check DVD navigation limits and conditional jumps. |
 | [`src/dvd.rs`](../src/dvd.rs) | Linear DVD-Video titles. |
 | [`src/engine/direct.rs`](../src/engine/direct.rs) | Reserve at most two pending surface leases for local hardware playback. |
@@ -434,6 +449,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/movie.rs`](../src/movie.rs) | Playback of any container described by `demux`. |
 | [`src/mp2.rs`](../src/mp2.rs) | Layer II. |
 | [`src/mp3.rs`](../src/mp3.rs) | MPEG-1/2/2.5 Layer III. |
+| [`src/mpeg/indexed.rs`](../src/mpeg/indexed.rs) | Build and seek a display-order index for MPEG elementary streams. |
+| [`src/mpeg/slice.rs`](../src/mpeg/slice.rs) | Reconstruct and conceal MPEG macroblocks within a slice. |
 | [`src/mpeg/tests.rs`](../src/mpeg/tests.rs) | MPEG picture order, recovery and interlaced decoding cases. |
 | [`src/mpeg.rs`](../src/mpeg.rs) | ISO/IEC 11172-2 and 13818-2 (H.262) up to the 4:2:2 and High profiles without scalability. |
 | [`src/mpeg4/h263.rs`](../src/mpeg4/h263.rs) | H.263 with the annexes of its later versions, and Sorenson Spark. |
@@ -449,8 +466,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/mpeg4/x8.rs`](../src/mpeg4/x8.rs) | The other kind of intra pictures in Windows Media Video 8, whose blocks are predicted from the pixels around them. |
 | [`src/network.rs`](../src/network.rs) | Open remote media and stream radio packets through bounded buffers. |
 | [`src/opus/celt.rs`](../src/opus/celt.rs) | RFC 6716 sections 4.1, 4.3. |
-| [`src/opus/mod.rs`](../src/opus/mod.rs) | RFC 6716 sections 4.1 and 4.2. |
+| [`src/opus/framing.rs`](../src/opus/framing.rs) | RFC 6716 section 3.2. |
+| [`src/opus/hybrid.rs`](../src/opus/hybrid.rs) | Route CELT-only frames and combine the SILK and CELT frequency bands. |
+| [`src/opus/mod.rs`](../src/opus/mod.rs) | Decode Opus streams and assemble chained Ogg links for random access. |
 | [`src/opus/model.rs`](../src/opus/model.rs) | RFC 6716 section 4.3 and Appendix A. |
+| [`src/opus/silk/parameters.rs`](../src/opus/silk/parameters.rs) | RFC 6716 section 4.2. |
+| [`src/opus/silk.rs`](../src/opus/silk.rs) | SILK channel state, subframe prediction and stereo reconstruction. |
 | [`src/opus/tables.rs`](../src/opus/tables.rs) | RFC 6716, section 4.2.7, numeric SILK codebooks and probability masses. |
 | [`src/output.rs`](../src/output.rs) | Where the sound goes: a device, or nowhere at the same pace. |
 | [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
@@ -530,11 +551,17 @@ changing an opening description. Edit the source for changes below.
 | [`src/ui_type.rs`](../src/ui_type.rs) | Embedded desktop faces, glyph fallback, measurement and line fitting. |
 | [`src/vc1/field.rs`](../src/vc1/field.rs) | Vector prediction and reconstruction for field pictures. |
 | [`src/vc1/filter.rs`](../src/vc1/filter.rs) | Smoothing and deblocking of reconstructed pictures. |
+| [`src/vc1/frame.rs`](../src/vc1/frame.rs) | Frame allocation, reference lighting and output conversion. |
 | [`src/vc1/headers.rs`](../src/vc1/headers.rs) | Sequence, picture and entry point header parsing. |
 | [`src/vc1/index.rs`](../src/vc1/index.rs) | Seekable elementary stream and RCV access. |
 | [`src/vc1/inter.rs`](../src/vc1/inter.rs) | Prediction for progressive and interlaced P and B frames. |
+| [`src/vc1/interpolate.rs`](../src/vc1/interpolate.rs) | VC-1 quarter-sample motion interpolation and field-aware edge extension. |
 | [`src/vc1/mod.rs`](../src/vc1/mod.rs) | VC-1: Simple, Main and Advanced profiles of SMPTE ST 421, with progressive pictures, interlaced frames and field pairs. |
+| [`src/vc1/params.rs`](../src/vc1/params.rs) | Profile-specific picture headers, motion ranges and field parameters. |
+| [`src/vc1/picture.rs`](../src/vc1/picture.rs) | Assemble packets and fields in coding order and retain their references. |
+| [`src/vc1/planes.rs`](../src/vc1/planes.rs) | Read raw, paired, tiled and differential macroblock flags. |
 | [`src/vc1/prediction.rs`](../src/vc1/prediction.rs) | Motion compensation for progressive and interlaced pictures. |
+| [`src/vc1/reconstruct.rs`](../src/vc1/reconstruct.rs) | Inverse transforms, macroblock reconstruction and error concealment. |
 | [`src/vc1/residual.rs`](../src/vc1/residual.rs) | Coefficient decoding, intra block reconstruction and residual transforms. |
 | [`src/vc1/tables.rs`](../src/vc1/tables.rs) | VC-1 codebooks, block shapes and scan order. |
 | [`src/vc1/tests.rs`](../src/vc1/tests.rs) | VC-1 prediction, codebook and header regression cases. |
@@ -634,6 +661,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/vc1.py`](../tests/codec_cases/vc1.py) | VC-1 Simple and Main profile prediction and transforms. |
 | [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
 | [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | Speech excitation, interpolation and postfilter comparisons. |
+| [`tests/codec_parity.py`](../tests/codec_parity.py) | Check byte-for-byte parity with a previous build across codec changes. |
 | [`tests/codecs.py`](../tests/codecs.py) | Compare synthetic streams with independent decoders in a temporary directory. |
 | [`tests/compat.py`](../tests/compat.py) | Compatibility survey for every claimed codec. |
 | [`tests/conform.py`](../tests/conform.py) | Compare decoded pictures bit for bit with FFmpeg. |
@@ -675,7 +703,9 @@ changing an opening description. Edit the source for changes below.
 | [`tests/stumble.py`](../tests/stumble.py) | Play difficult Matroska files on a player that stumbles, and see whether it ever stands still. |
 | [`tests/surround.rs`](../tests/surround.rs) | Films with more than two channels keep them all, next to the stereo mix. |
 | [`tests/sync.py`](../tests/sync.py) | Check synchronized flashes and pulses through the indexed player and test oracle. |
+| [`tests/test_coverage.py`](../tests/test_coverage.py) | Guard line counting, Git diff selection and missing coverage inputs. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
+| [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
 | [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, warning budgets and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
@@ -695,6 +725,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/wma1_windows.py`](../tests/wma1_windows.py) | Diagnose WMA1 window boundaries locally after building the release pcm example. |
 | [`tests/wma_corpus.py`](../tests/wma_corpus.py) | Replay original Windows encoder test signals from a local WaxFlow checkout. |
 | [`tools/code_map.py`](../tools/code_map.py) | Build the source index from opening descriptions and check its freshness. |
-| [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and new Clippy diagnostics across Cargo targets. |
+| [`tools/coverage.py`](../tools/coverage.py) | Measure Rust executable lines in the library and desktop test binaries. |
+| [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and Clippy diagnostics across Cargo targets. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |
 | [`tools/release.py`](../tools/release.py) | Assemble changes and verify release artifacts and test records. |

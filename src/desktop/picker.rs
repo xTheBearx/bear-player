@@ -23,6 +23,7 @@ impl Player {
         self.ui.asking = Some(Asking {
             dialog: d,
             answer: rx,
+            target: self.ui.lib.save_target(),
             list: self.list.clone(),
             file: self.list.get(self.idx).cloned(),
         })
@@ -40,6 +41,7 @@ impl Player {
         let Some(Asking {
             dialog: d,
             list,
+            target,
             file,
             ..
         }) = self.ui.asking.take()
@@ -53,7 +55,7 @@ impl Player {
             Ok(v) if v.is_empty() && d == Dialog::Save => self.save_cancelled(),
             Ok(v) if v.is_empty() => (),
             Ok(v) if d == Dialog::Save => {
-                self.save_playlist(v[0].clone(), list);
+                self.save_playlist(v[0].clone(), list, target);
             }
             Ok(mut v) if d == Dialog::Healthy => self.repair(file, v.remove(0)),
             Ok(mut v) if d == Dialog::Compare => {

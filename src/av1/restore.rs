@@ -64,20 +64,31 @@ impl Default for Buffers {
         }
     }
 }
-/// Restore some lines of a plane. `before` holds the samples without
-/// directional enhancement, which are used across stripes.
-#[allow(clippy::too_many_arguments)]
-pub fn filter(
-    s: &Sequence,
-    h: &Header,
-    plane: usize,
-    before: &Plane<Writer<u16>>,
-    src: &Plane<Writer<u16>>,
+/// Inputs for one restoration plane. Only samples beyond a stripe
+/// boundary use the unenhanced picture.
+pub(super) struct Inputs<'a> {
+    pub sequence: &'a Sequence,
+    pub header: &'a Header,
+    pub plane: usize,
+    pub before: &'a Plane<Writer<u16>>,
+    pub src: &'a Plane<Writer<u16>>,
+    pub units: &'a [Restore],
+}
+
+pub(super) fn filter(
+    input: Inputs<'_>,
     out: &mut Plane<Writer<u16>>,
-    units: &[Restore],
     t: &mut Buffers,
     range: Range<usize>,
 ) {
+    let Inputs {
+        sequence: s,
+        header: h,
+        plane,
+        before,
+        src,
+        units,
+    } = input;
     let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
     let (cols, rows) = restore_units(s, h, plane);
     let width = (h.upscaled + sx) >> sx;
@@ -127,67 +138,84 @@ pub fn filter(
                 line[..3 - left].fill(a);
                 line[3 + w + right..6 + w].fill(b);
             }
-            let stride = out.stride;
-            let o = out.from(x0, y);
-            match unit.kind {
-                WIENER => {
-                    let first = if s.depth == 12 { 5 } else { 3 };
-                    wiener(
-                        &t.source,
-                        &mut t.middle,
-                        o,
-                        stride,
-                        w,
-                        lines,
-                        unit.wiener,
-                        first,
-                        s.depth as u32,
-                    );
-                }
-                SELF_GUIDED => {
-                    let p = SGR_PARAMS[unit.set as usize & 15];
-                    let up = s.depth as u32 - 8;
-                    if p[0] > 0 {
-                        box_filter::<2>(
-                            &t.source,
-                            w,
-                            lines,
-                            p[1] as u32,
-                            up,
-                            &mut t.a,
-                            &mut t.b,
-                            &mut t.filtered[0],
-                        );
-                    }
-                    if p[2] > 0 {
-                        box_filter::<1>(
-                            &t.source,
-                            w,
-                            lines,
-                            p[3] as u32,
-                            up,
-                            &mut t.a,
-                            &mut t.b,
-                            &mut t.filtered[1],
-                        );
-                    }
-                    let weights = unit.weights.map(|v| v as i32);
-                    combine(
-                        &t.source,
-                        &t.filtered,
-                        [p[0] > 0, p[2] > 0],
-                        weights,
-                        o,
-                        stride,
-                        w,
-                        lines,
-                        s.depth as u32,
-                    );
-                }
-                _ => {}
-            }
+            let tile = Tile {
+                size: [w, lines],
+                stride: out.stride,
+                depth: s.depth as u32,
+                output: out.from(x0, y),
+            };
+            t.apply(unit, tile);
         }
         y += lines;
+    }
+}
+
+struct Tile<'a> {
+    size: [usize; 2],
+    stride: usize,
+    depth: u32,
+    output: &'a mut [u16],
+}
+
+impl Buffers {
+    fn apply(&mut self, unit: &Restore, tile: Tile<'_>) {
+        let [w, h] = tile.size;
+        let depth = tile.depth;
+        match unit.kind {
+            WIENER => {
+                let first = if depth == 12 { 5 } else { 3 };
+                wiener(
+                    &self.source,
+                    &mut self.middle,
+                    tile.output,
+                    tile.stride,
+                    w,
+                    h,
+                    unit.wiener,
+                    first,
+                    depth,
+                );
+            }
+            SELF_GUIDED => self.guided(unit, tile),
+            _ => {}
+        }
+    }
+
+    fn guided(&mut self, unit: &Restore, tile: Tile<'_>) {
+        let p = SGR_PARAMS[unit.set as usize & 15];
+        let enabled = [p[0] > 0, p[2] > 0];
+        if enabled[0] {
+            self.guide::<2>(&tile, p[1] as u32, 0);
+        }
+        if enabled[1] {
+            self.guide::<1>(&tile, p[3] as u32, 1);
+        }
+        let [w, h] = tile.size;
+        combine(
+            &self.source,
+            &self.filtered,
+            enabled,
+            unit.weights.map(i32::from),
+            tile.output,
+            tile.stride,
+            w,
+            h,
+            tile.depth,
+        );
+    }
+
+    fn guide<const R: usize>(&mut self, tile: &Tile<'_>, scale: u32, index: usize) {
+        let [w, h] = tile.size;
+        box_filter::<R>(
+            &self.source,
+            w,
+            h,
+            scale,
+            tile.depth - 8,
+            &mut self.a,
+            &mut self.b,
+            &mut self.filtered[index],
+        );
     }
 }
 vectorized! {
@@ -203,7 +231,8 @@ vectorized! {
         let limit = (1 << (depth + 8 - first)) - 1 - offset;
         let half = 1 << first >> 1;
         let f = taps[1];
-        for (o, s) in middle.as_chunks_mut::<WIDE>().0.iter_mut().zip(src.as_chunks::<WIDE>().0.iter()).take(h + 6) {
+        let rows = middle.as_chunks_mut::<WIDE>().0.iter_mut();
+        for (o, s) in rows.zip(src.as_chunks::<WIDE>().0).take(h + 6) {
             let s = &s[..w + 6];
             for (x, o) in o[..w].iter_mut().enumerate() {
                 let s: &[u16; 7] = s[x..x + 7].try_into().unwrap();

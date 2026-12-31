@@ -58,7 +58,7 @@ impl Work<'_> {
             v[1] = 4 * (v[1] >> 2).clamp(-16 - y, view.h - y) + (v[1] & 3);
         }
         let mode = (plane == 0 && self.p.cubic, self.p.rounding);
-        view.fetch((x, y), v, area, mode, &mut out[plane], average);
+        view.fetch(((x, y), v), area, mode, (&mut out[plane], average));
         Some(())
     }
     // Compensate a macroblock of a progressive picture or a field with one
@@ -203,12 +203,10 @@ impl Work<'_> {
                 area.step = 2;
                 let x = (k % self.mw * size + area.x) as i32;
                 view.fetch(
-                    (x, line >> 1),
-                    [v[0], v[1] & 3],
+                    ((x, line >> 1), [v[0], v[1] & 3]),
                     area,
                     (plane == 0, self.p.rounding),
-                    &mut out[plane],
-                    average,
+                    (&mut out[plane], average),
                 );
             }
         }

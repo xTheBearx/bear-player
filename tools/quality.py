@@ -11,6 +11,14 @@ from code_map import ROOT, check
 REVIEW = ROOT / "data" / "baselines" / "bear.json"
 
 
+def check_tokens(design, snapshot=ROOT / "data/design/tokens.json"):
+    """Fail if even a single live color, metric or timing has drifted."""
+    expected = json.loads((design / "tokens.json").read_text(encoding="utf-8"))
+    expected.pop("about", None)
+    if json.loads(snapshot.read_text(encoding="utf-8")) != expected:
+        raise ValueError("Bundled tokens differ from Bear Design")
+
+
 def source_report(design, baseline=REVIEW):
     """Run the external checker and preserve failures and incomplete scans."""
     cmd = [
@@ -47,10 +55,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("design", type=Path, help="Bear Design checkout")
     parser.add_argument("--raw", action="store_true", help="Ignore baseline")
+    parser.add_argument(
+        "--compare", action="store_true", help="Compare to historical findings"
+    )
     args = parser.parse_args()
     try:
         check()
-        baseline = None if args.raw else REVIEW
+        check_tokens(args.design)
+        baseline = REVIEW if args.compare and not args.raw else None
         report = source_report(args.design.resolve(), baseline)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))

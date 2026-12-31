@@ -61,6 +61,8 @@ impl Player {
         let pages = self.preference_pages();
         if let Some(&(page, _)) = pages.first() {
             self.ui.menu = Some(Menu::Preferences(page));
+        } else {
+            self.ui.preferences.searching = true;
         }
         self.ui.preferences.focus = 0;
     }
@@ -172,8 +174,13 @@ impl Player {
         match back {
             true if *i > 0 => *i -= 1,
             false if *i + 1 < count => *i += 1,
-            _ => self.preference(Change::Go(page.other(back))),
+            _ => self.other_page(page, back),
         }
+    }
+
+    fn other_page(&mut self, page: Page, back: bool) {
+        let pages = self.preference_pages();
+        self.preference(Change::Go(page.other(&pages, back)));
     }
 
     fn navigate(&mut self, page: Page, key: K, held: Mod) {
@@ -185,9 +192,7 @@ impl Player {
         match key {
             K::Escape => self.preference(Change::Close),
             K::Tab => self.tab_to(page, count, shift),
-            K::Left | K::Right => {
-                self.preference(Change::Go(page.other(key == K::Left)));
-            }
+            K::Left | K::Right => self.other_page(page, key == K::Left),
             K::Up => self.ui.preferences.focus = at.saturating_sub(1),
             K::Down => self.ui.preferences.focus = (at + 1).min(last),
             K::Home => self.ui.preferences.focus = 0,

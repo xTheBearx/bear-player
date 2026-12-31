@@ -82,11 +82,8 @@ impl Work<'_> {
                 if p.interlaced {
                     filter_fields(
                         data,
-                        stride,
-                        p.q,
-                        &self.fields,
-                        &self.splits,
-                        plane,
+                        (stride, p.q),
+                        (&self.fields, &self.splits, plane),
                         8 * mb * start..8 * mb * end,
                     )
                 } else {
@@ -96,14 +93,199 @@ impl Work<'_> {
                     };
                     filter_edges(
                         data,
-                        line,
+                        (line, p.q),
                         (cols, mb * start..mb * end),
-                        p.q,
-                        edges,
-                        p.kind == B,
+                        (edges, p.kind == B),
                     )
                 }
             }
+        }
+    }
+}
+// ST 421, section 8.6. Test the third pair first. A successful
+// gradient test enables its neighbours even if the correction rounds to zero.
+fn smooth(p: &mut [u8], i: usize, d: usize, q: i32) -> bool {
+    let gradient = |k: usize| {
+        let at = |n: usize| p[k + n * d] as i32;
+        (2 * (at(0) - at(3)) - 5 * (at(1) - at(2)) + 4) >> 3
+    };
+    let center = gradient(i - 2 * d);
+    let side = gradient(i - 4 * d).abs().min(gradient(i).abs());
+    let a = p[i - d] as i32;
+    let b = p[i] as i32;
+    let limit = (a - b) / 2;
+    if center.abs() >= q || side >= center.abs() || limit == 0 {
+        return false;
+    }
+    let change = 5 * (side * center.signum() - center) / 8;
+    let correction = change.clamp(limit.min(0), limit.max(0));
+    p[i - d] = (a - correction) as u8;
+    p[i] = (b + correction) as u8;
+    true
+}
+// The edges of blocks of 8 by 8 in progressive pictures and fields come
+// before those between transforms, section 8.6.2, first across lines.
+
+fn filter_edges(
+    p: &mut [u8],
+    (line, q): (usize, usize),
+    (cols, rows): (usize, std::ops::Range<usize>),
+    (blocks, all): (&[Edge], bool),
+) {
+    for vertical in [false, true] {
+        for inner in [false, true] {
+            if inner && blocks.is_empty() {
+                continue;
+            }
+            let pass = Pass {
+                line,
+                q,
+                cols,
+                blocks,
+                all,
+                vertical,
+                inner,
+            };
+            pass.apply(p, rows.clone());
+        }
+    }
+}
+
+struct Pass<'a> {
+    line: usize,
+    q: usize,
+    cols: usize,
+    blocks: &'a [Edge],
+    all: bool,
+    vertical: bool,
+    inner: bool,
+}
+
+type Step = (usize, usize);
+
+impl Pass<'_> {
+    fn apply(&self, p: &mut [u8], rows: std::ops::Range<usize>) {
+        let (dx, dy, across, along) = if self.vertical {
+            (1, 0, 1, self.line)
+        } else {
+            (0, 1, self.line, 1)
+        };
+        for y in rows.start + if self.inner { 0 } else { dy }..rows.end {
+            for x in (if self.inner { 0 } else { dx })..self.cols {
+                self.parts(p, (x, y), (dx, dy), (across, along));
+            }
+        }
+    }
+
+    fn parts(
+        &self,
+        p: &mut [u8],
+        (x, y): (usize, usize),
+        direction: (usize, usize),
+        (across, along): Step,
+    ) {
+        let extra = usize::from(self.inner) * across;
+        for part in 0..2 {
+            if self.enabled(y * self.cols + x, part, direction) {
+                let start = 8 * (y * self.line + x);
+                let base = start + 4 * (part * along + extra);
+                smooth_group(p, base, (across, along), self.q);
+            }
+        }
+    }
+
+    fn enabled(&self, i: usize, part: usize, (dx, dy): (usize, usize)) -> bool {
+        if self.blocks.is_empty() {
+            return true;
+        }
+        let a = self.blocks[i];
+        let mask = 1 + u8::from(self.vertical);
+        if self.inner && a.split & mask == 0 {
+            return false;
+        }
+        let b = if self.inner {
+            a
+        } else {
+            self.blocks[i - dy * self.cols - dx]
+        };
+        let low = part * (1 + dx);
+        let high = low + 1 + dy;
+        let (u, v) = if self.inner { (high, low) } else { (low, high) };
+        let same = (a.vector, a.same) == (b.vector, b.same);
+        let empty = a.coded & (1 << u) == 0 && b.coded & (1 << v) == 0;
+        !((self.inner || !self.all) && same && empty)
+    }
+}
+
+fn smooth_group(p: &mut [u8], base: usize, (across, along): Step, q: usize) {
+    if smooth(p, base + 2 * along, across, q as i32) {
+        for i in [0, 1, 3] {
+            smooth(p, base + i * along, across, q as i32);
+        }
+    }
+}
+// Figures 153 to 156 for interlaced frames. Horizontal edges join samples two
+// lines apart. A field transform has no such edge inside a macroblock.
+type Fields<'a> = (&'a [bool], &'a [[u8; 6]], usize);
+
+fn field_shape(
+    (fields, splits, plane): Fields,
+    w: usize,
+    (x, y, parity): (usize, usize, usize),
+) -> (bool, u8) {
+    let mb = if plane == 0 { 16 } else { 8 };
+    let k = y / mb * (w / mb) + x / mb;
+    let field = plane == 0 && fields[k];
+    let block = if plane > 0 {
+        3 + plane
+    } else {
+        x / 8 % 2 + 2 * if field { parity } else { y / 8 % 2 }
+    };
+    (field, splits[k][block])
+}
+
+fn filter_fields(
+    p: &mut [u8],
+    (w, q): (usize, usize),
+    info: Fields<'_>,
+    rows: std::ops::Range<usize>,
+) {
+    for y in (rows.start + 8..=rows.end.saturating_sub(8)).step_by(4) {
+        for x in (0..w).step_by(4) {
+            horizontal_field_edges(p, (w, q), info, (x, y));
+        }
+    }
+    for x in (4..w).step_by(4) {
+        for y in rows.clone().step_by(8) {
+            vertical_field_edges(p, (w, q), info, (x, y));
+        }
+    }
+}
+
+fn horizontal_field_edges(
+    p: &mut [u8],
+    (w, q): (usize, usize),
+    info: Fields,
+    (x, y): (usize, usize),
+) {
+    for parity in 0..2 {
+        let (field, shape) = field_shape(info, w, (x, y, parity));
+        let step = if field { 16 } else { 8 };
+        if y % step == 0 || (y % step == step / 2 && shape & 1 != 0) {
+            smooth_group(p, (y + parity) * w + x, (2 * w, 1), q)
+        }
+    }
+}
+
+fn vertical_field_edges(
+    p: &mut [u8],
+    (w, q): (usize, usize),
+    info: Fields,
+    (x, y): (usize, usize),
+) {
+    for parity in 0..2 {
+        if x % 8 == 0 || field_shape(info, w, (x, y, parity)).1 & 2 != 0 {
+            smooth_group(p, (y + parity) * w + x, (1, 2 * w), q)
         }
     }
 }

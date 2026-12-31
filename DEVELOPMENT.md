@@ -9,7 +9,7 @@ The repository contains the software decoders, container and playlist readers, a
 See the [task and source map](docs/CODE-MAP.md) to locate an implementation.
 Read the [contributor instructions](AGENTS.md) before dividing up work.
 The [quality guide](docs/QUALITY.md) covers the Bear Design revision,
-how to run the checks and how to read the existing-project baseline.
+how to run the checks and how to interpret the strict and historical reports.
 
 ## Build and run
 
@@ -31,20 +31,20 @@ Use `cargo run --example details -- FILE` to print the same information as the *
 
 ## Verification
 
-Start with the quick check or run the full suite locally. Use Python 3.10+
+Start with the quick check or run the full suite locally. Use Python 3.11+
 and complete the [checker setup](docs/QUALITY.md#setup) for the full run.
 The quick check includes code-map freshness and the seeded PCM comparison.
 The full run checks the source standard and Clippy, including test targets.
 Clippy uses the reviewed Rust 1.101.0 toolchain independently of the default
 build compiler. Run `rustup toolchain install 1.101.0 --profile minimal -c clippy`
-once. The normal Rust tests still run with 1.93.0 when installed.
+once. The local gate requires Rust 1.93.0 for debug and release tests.
 
 ```sh
 python3 tests/local.py --quick
 python3 tests/local.py
 ```
 
-The quick check covers formatting, unit tests, release builds and selected file checks. The full suite adds FFmpeg comparisons, an ARM64 check, a Windows build with mingw-w64 and Windows tests under Wine. Steps with missing tools are reported as skipped.
+The quick check covers formatting, unit tests, release builds and selected file checks. The full suite adds FFmpeg comparisons, an ARM64 check, a Windows build with mingw-w64 and Windows tests under Wine. A missing tool leaves the corresponding check incomplete and the run exits unsuccessfully. Measure [coverage](docs/COVERAGE.md) against the tested base separately.
 
 Use `python3 tests/local.py --list` to list checks or `python3 tests/local.py windows` to run a subset. Each step writes its output to `target/local`.
 

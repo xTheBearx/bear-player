@@ -210,10 +210,11 @@ fn slider(p: &Player, a: Action) -> Node {
 fn button(p: &Player, i: usize, a: Action) -> Node {
     let checked = p.ui.labels.checks.contains(&i);
     let role = match a {
-        Action::Track(_) => Role::ListItem,
+        Action::Track(_)
+        | Action::Manual(Target::Topic(_))
+        | Action::Gallery(gallery::Command::Open(_)) => Role::ListItem,
         Action::Group(_) | Action::View(_) => Role::RadioButton,
         _ if checked => Role::CheckBox,
-        Action::Manual(Target::Topic(_)) => Role::ListItem,
         _ if p.ui.menu.is_some_and(|m| !view::modal(m)) => Role::MenuItem,
         _ => Role::Button,
     };
@@ -317,8 +318,9 @@ fn focused(ui: &Desktop, i: usize) -> bool {
 
 type Targets = Vec<(NodeId, usize)>;
 type Nodes = Vec<(NodeId, Node)>;
+type Ids = HashSet<NodeId>;
 
-fn notes(p: &Player, root: &mut Node, used: &mut HashSet<NodeId>) -> Nodes {
+fn notes(p: &Player, root: &mut Node, used: &mut Ids) -> Nodes {
     let mut nodes = vec![(STATUS, status(p))];
     root.push_child(STATUS);
     for (r, text) in &p.ui.labels.notes {
@@ -330,6 +332,11 @@ fn notes(p: &Player, root: &mut Node, used: &mut HashSet<NodeId>) -> Nodes {
         nodes.push((id, n));
         root.push_child(id);
     }
+    disabled(p, root, used, &mut nodes);
+    nodes
+}
+
+fn disabled(p: &Player, root: &mut Node, used: &mut Ids, nodes: &mut Nodes) {
     for (i, (r, a)) in p.ui.buttons.iter().enumerate() {
         let Some(label) = p.ui.labels.names.get(&i) else {
             continue;
@@ -347,7 +354,6 @@ fn notes(p: &Player, root: &mut Node, used: &mut HashSet<NodeId>) -> Nodes {
         nodes.push((id, n));
         root.push_child(id);
     }
-    nodes
 }
 
 pub(super) fn build(p: &Player, targets: &mut Targets) -> TreeUpdate {

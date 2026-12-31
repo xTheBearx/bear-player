@@ -29,5 +29,5 @@ fn program_has_icon() {
         assert_eq!(at(x, y), [36, 73, 0, 255]);
     }
     assert_eq!(at(128, 60), [255, 255, 0, 255]);
-    assert!(rgba.as_chunks::<4>().0.iter().any(|v| v == [0, 0, 0, 255]));
+    assert!(rgba.as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
 }

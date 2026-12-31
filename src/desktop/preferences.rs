@@ -38,14 +38,17 @@ impl Page {
         }
     }
 
-    fn other(self, back: bool) -> Page {
-        let count = PAGES.len();
-        let i = PAGES
+    fn other(self, pages: &[(Page, &str)], back: bool) -> Page {
+        let count = pages.len();
+        if count == 0 {
+            return self;
+        }
+        let i = pages
             .iter()
             .position(|p| p.0 == self.category())
             .unwrap_or(0);
         let step = if back { count - 1 } else { 1 };
-        PAGES[(i + step) % count].0
+        pages[(i + step) % count].0
     }
 }
 

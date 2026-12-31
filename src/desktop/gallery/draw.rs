@@ -8,6 +8,7 @@ struct Grid<'a> {
     theme: Theme,
     mouse: (i32, i32),
     buttons: &'a mut Vec<(Rect, Action)>,
+    labels: &'a mut access::Labels,
 }
 
 fn preview(c: &mut WindowCanvas, box_: Rect, data: &[u8]) {
@@ -61,6 +62,7 @@ impl Grid<'_> {
             (w - 94, "Close", Command::Close, true),
         ] {
             if active {
+                self.labels.mark(self.buttons.len(), name, false);
                 self.button(Rect::new(x, 10, 78, 28), action, false);
                 self.text(name, (x + 10, 29), 60);
             }
@@ -71,7 +73,14 @@ impl Grid<'_> {
         let index = browser.first() + slot;
         let path = &browser.files[index];
         let chosen = browser.selected == index;
+        let name = filename(path);
+        self.labels.mark(self.buttons.len(), &name, chosen);
+        self.labels.focused(self.buttons.len(), chosen);
         self.button(area, Command::Open(index), chosen);
+        let normal = self.theme;
+        if chosen {
+            self.theme = normal.selected();
+        }
         let x = area.x() + 8;
         let width = area.width().saturating_sub(16).max(1);
         let height = area.height().saturating_sub(36).max(1);
@@ -84,8 +93,8 @@ impl Grid<'_> {
             Some(v) => preview(self.canvas, region, v),
             None => self.text("Loading…", center, width as i32),
         }
-        let name = filename(path);
         self.text(&name, (x, area.bottom() - 10), width as i32);
+        self.theme = normal;
     }
 
     fn draw(&mut self, browser: &Browser, (w, h): (i32, i32)) {
@@ -93,6 +102,7 @@ impl Grid<'_> {
         fill(self.canvas, area, self.theme.window);
         self.header(browser, w);
         if !browser.status.is_empty() {
+            self.labels.note(area, &browser.status);
             self.text(&browser.status, (16, h / 2), w - 32);
             return;
         }
@@ -121,6 +131,8 @@ impl Player {
             return;
         };
         ui.buttons.clear();
+        ui.labels.clear();
+        ui.input_owner = ui.menu;
         ui.titles.clear();
         let mut grid = Grid {
             canvas: c,
@@ -128,6 +140,7 @@ impl Player {
             theme: ui.history.look.theme(ui.history.accent),
             mouse: ui.mouse,
             buttons: &mut ui.buttons,
+            labels: &mut ui.labels,
         };
         grid.draw(browser, size);
     }

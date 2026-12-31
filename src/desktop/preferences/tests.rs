@@ -8,6 +8,7 @@ pub(in crate::desktop) fn exercise(p: &mut Player, dir: &std::path::Path) {
     let file = dir.join("preferences.json");
     let before = fs::read(&file).ok();
     p.begin_preferences();
+    search_results(p);
     p.preference(Change::Go(Page::Main));
     for _ in 0..3 {
         assert!(p.preference_key(K::Tab, Mod::NOMOD));
@@ -27,6 +28,27 @@ pub(in crate::desktop) fn exercise(p: &mut Player, dir: &std::path::Path) {
     assert!(p.ui.bindings.lookup(K::F12, false).is_none());
     assert_eq!(fs::read(&file).ok(), before);
     apply(p);
+}
+
+fn search_results(p: &mut Player) {
+    let menu = Some(Menu::Preferences(Page::Main));
+    p.preference(Change::Go(Page::Main));
+    p.preference(Change::Search);
+    p.preference_text("missing-setting");
+    assert!(p.preference_pages().is_empty());
+    for key in [K::Tab, K::Down, K::Return] {
+        assert!(p.preference_key(key, Mod::NOMOD));
+        assert!(p.ui.preferences.searching);
+    }
+    assert!(p.preference_key(K::Escape, Mod::NOMOD));
+    p.preference_text("color scheme");
+    assert_eq!(p.preference_pages().len(), 1);
+    for _ in 0..4 {
+        assert!(p.preference_key(K::Tab, Mod::NOMOD));
+        assert_eq!(p.ui.menu, menu);
+    }
+    p.preference(Change::Search);
+    assert!(p.preference_key(K::Escape, Mod::NOMOD));
 }
 
 fn aliases(p: &mut Player) {
@@ -89,9 +111,11 @@ fn keyboard_cycles_categories_in_both_directions_during_editing() {
     let mut page = Page::Main;
     for (expected, _) in PAGES {
         assert_eq!(page, expected);
-        page = page.other(false);
+        page = page.other(&PAGES, false);
     }
     assert_eq!(page, Page::Main);
-    assert_eq!(page.other(true), Page::Shortcuts);
+    assert_eq!(page.other(&PAGES, true), Page::Shortcuts);
     assert_eq!(Page::Assign(1).category(), Page::Shortcuts);
+    assert_eq!(page.other(&[], false), page);
+    assert_eq!(page.other(&PAGES[..1], false), page);
 }

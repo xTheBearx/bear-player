@@ -187,9 +187,7 @@ impl Timing {
                 keycode: Some(k),
                 keymod,
                 ..
-            } => {
-                return key(p, c, (k, keymod), ctx);
-            }
+            } => return key(p, c, (k, keymod), ctx),
             Event::TextInput { text, .. } => {
                 text_input(p, &text, typing);
                 Input::Consumed

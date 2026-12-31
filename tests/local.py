@@ -70,6 +70,22 @@ STEPS = [
         {},
     ),
     ("code map", [PY, "tools/code_map.py"], None, True, {}),
+    ("notices", [PY, "packaging/notices.py", "--check"], None, False, {}),
+    (
+        "icons",
+        ["sh", "packaging/icons.sh", "--check"],
+        next((tool for tool in ("sh", "magick", "inkscape")
+              if not shutil.which(tool)), None),
+        False,
+        {},
+    ),
+    (
+        "API docs",
+        ["cargo", "rustdoc", "--locked", "--lib", "--", "-D", "missing_docs"],
+        None,
+        False,
+        {},
+    ),
     (
         "source standard",
         [PY, "tools/quality.py", str(DESIGN), "--raw"],
@@ -160,52 +176,70 @@ STEPS = [
 ]
 
 
-def main():
-    words = [a for a in sys.argv[1:] if not a.startswith("-")]
-    chosen = [
-        s
-        for s in STEPS
-        if (not words or any(w in s[0] for w in words)) and (s[3] or "--quick" not in sys.argv)
-    ]
-    if not chosen or any(
-        not any(word in step[0] for step in chosen) for word in words
-    ):
-        print("No matching check for one or more filters")
-        return 2
-    if "--list" in sys.argv:
-        for name, command, missing, _, _ in chosen:
-            print(
-                f"{name:16} {' '.join(command)}" + (f"   (needs {missing})" if missing else "")
-            )
-        return 0
+def selected(words, quick):
+    steps = [s for s in STEPS if s[3] or not quick]
+    if not words:
+        return steps
+    if any(not any(w in s[0] for s in steps) for w in words):
+        return []
+    return [s for s in steps if any(w in s[0] for w in words)]
 
-    logs = ROOT / "target/local"
-    logs.mkdir(parents=True, exist_ok=True)
-    results = []
-    for name, command, missing, _, more in chosen:
-        if not OLD and name in ("plain tests", "tests"):
-            missing = f"Rust {MSRV}"
-        if missing:
-            results.append(("skipped", name, f"needs {missing}"))
-            continue
-        print(f"{name} …", flush=True)
-        log = logs / (name.replace(" ", "-") + ".txt")
-        began = time.time()
-        with log.open("w") as f:
+
+def prerequisite(step):
+    name, _, missing, _, _ = step
+    if not OLD and name in ("plain tests", "tests"):
+        return f"Rust {MSRV}"
+    return missing
+
+
+def run_step(step, logs):
+    name, command, _, _, more = step
+    missing = prerequisite(step)
+    if missing:
+        return "skipped", name, f"needs {missing}"
+    print(f"{name} …", flush=True)
+    log = logs / (name.replace(" ", "-") + ".txt")
+    began = time.monotonic()
+    with log.open("w") as stream:
+        try:
             code = sp.run(
-                command, cwd=ROOT, env={**ENV, **more}, stdout=f, stderr=sp.STDOUT
+                command, cwd=ROOT, env={**ENV, **more},
+                stdout=stream, stderr=sp.STDOUT,
             ).returncode
-        note = f"{time.time() - began:.0f} s"
-        if code:
-            note += f", see {log}"
-            print("\n".join(log.read_text(errors="replace").splitlines()[-15:]))
-        results.append(("FAILED" if code else "passed", name, note))
+        except OSError as exc:
+            print(exc, file=stream)
+            code = 1
+    note = f"{time.monotonic() - began:.0f} s"
+    if code:
+        note += f", see {log}"
+        print("\n".join(log.read_text(errors="replace").splitlines()[-15:]))
+    return "FAILED" if code else "passed", name, note
+
+
+def summary(results):
     print()
     for state, name, note in results:
         print(f"{state:8} {name:16} {note}")
     if any(state == "FAILED" for state, _, _ in results):
         return 1
     return 2 if any(state == "skipped" for state, _, _ in results) else 0
+
+
+def main():
+    words = [a for a in sys.argv[1:] if not a.startswith("-")]
+    chosen = selected(words, "--quick" in sys.argv)
+    if not chosen:
+        print("No matching check for one or more filters")
+        return 2
+    if "--list" in sys.argv:
+        for step in chosen:
+            missing = prerequisite(step)
+            note = f"   (needs {missing})" if missing else ""
+            print(f"{step[0]:16} {' '.join(step[1])}{note}")
+        return 0
+    logs = ROOT / "target/local"
+    logs.mkdir(parents=True, exist_ok=True)
+    return summary([run_step(step, logs) for step in chosen])
 
 
 if __name__ == "__main__":

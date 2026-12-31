@@ -62,11 +62,21 @@ pub(in crate::desktop) fn exercise(
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(1));
     }
-    view::draw(c, font, p).unwrap();
-    assert!(p.gallery_key(K::Right));
+    check_gallery(p, c, font);
     assert!(p.gallery_key(K::Return));
     p.wait_ready();
     assert_eq!(p.list, paths);
     assert_eq!(p.idx, 1);
     assert!(!p.ui.gallery.active());
+}
+
+fn check_gallery(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
+    let prior = p.ui.labels.enabled;
+    p.ui.labels.enabled = true;
+    view::draw(c, f, p).unwrap();
+    access::gallery_selection(p, "a.png");
+    assert!(p.gallery_key(K::Right));
+    view::draw(c, f, p).unwrap();
+    access::gallery_selection(p, "b.png");
+    p.ui.labels.enabled = prior;
 }

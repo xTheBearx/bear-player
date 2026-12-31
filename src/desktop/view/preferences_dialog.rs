@@ -53,9 +53,24 @@ fn small(b: &mut Bar, (w, h): Point, close: Action) {
 }
 
 fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
-    let prefs = &p.ui.preferences;
     let (x, y) = (area.x() + 13, area.y() + 47);
     fill(b.c, rect(x + 170, y, 1, 344), b.theme.edge);
+    search(b, p, (x, y));
+    let Some(Menu::Preferences(current)) = p.ui.menu else {
+        return;
+    };
+    for (i, (target, name)) in pages.iter().enumerate() {
+        let slot = rect(x, y + 32 + 28 * i as i32, 159, 28);
+        let selected = *target == current.category();
+        let ink = row_color(b, slot, selected);
+        label(b.c, b.f, name, (x + 9, slot.y() + 18), TEXT, ink, 148);
+        b.labels.mark(b.buttons.len(), name, selected);
+        b.buttons.push((slot, Pref(Change::Go(*target))));
+    }
+}
+
+fn search(b: &mut Bar, p: &Player, (x, y): Point) {
+    let prefs = &p.ui.preferences;
     let search = rect(x, y, 159, 26);
     if prefs.searching {
         look::focus(b.c, search, b.theme.accent);
@@ -73,17 +88,6 @@ fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
     b.labels.mark(b.buttons.len(), "Search settings", false);
     b.labels.focused(b.buttons.len(), prefs.searching);
     b.buttons.push((search, Pref(Change::Search)));
-    let Some(Menu::Preferences(current)) = p.ui.menu else {
-        return;
-    };
-    for (i, (target, name)) in pages.iter().enumerate() {
-        let slot = rect(x, y + 32 + 28 * i as i32, 159, 28);
-        let selected = *target == current.category();
-        let ink = row_color(b, slot, selected);
-        label(b.c, b.f, name, (x + 9, slot.y() + 18), TEXT, ink, 148);
-        b.labels.mark(b.buttons.len(), name, selected);
-        b.buttons.push((slot, Pref(Change::Go(*target))));
-    }
 }
 
 fn row_color(b: &mut Bar, r: Rect, selected: bool) -> Color {

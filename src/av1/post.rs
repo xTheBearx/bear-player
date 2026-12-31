@@ -130,13 +130,15 @@ impl<'a> Post<'a> {
                     continue;
                 };
                 restore::filter(
-                    s,
-                    h,
-                    i,
-                    before,
-                    self.enhanced[i].as_ref().unwrap_or(before),
+                    restore::Inputs {
+                        sequence: s,
+                        header: h,
+                        plane: i,
+                        before,
+                        src: self.enhanced[i].as_ref().unwrap_or(before),
+                        units: &m.restore[i],
+                    },
                     out,
-                    &m.restore[i],
                     &mut self.buffers,
                     self.restored >> sy..done >> sy,
                 )
@@ -174,13 +176,15 @@ impl<'a> Post<'a> {
             let buffers = &mut self.buffers;
             let range = 0..source.h;
             restore::filter(
-                s,
-                h,
-                i,
-                &before,
-                &source,
+                restore::Inputs {
+                    sequence: s,
+                    header: h,
+                    plane: i,
+                    before: &before,
+                    src: &source,
+                    units: &m.restore[i],
+                },
                 out,
-                &m.restore[i],
                 buffers,
                 range,
             )

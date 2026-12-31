@@ -52,7 +52,7 @@ impl Player {
         }
     }
 
-    pub(in crate::desktop) fn save_named(&mut self, bookmark: bool) -> Result<(), String> {
+    fn save_name(&self) -> Result<String, String> {
         let name = self.ui.lib.input.trim().to_owned();
         if name.is_empty()
             || name.len() > 125
@@ -63,6 +63,11 @@ impl Player {
         {
             return Err("Choose a short name without path separators".into());
         }
+        Ok(name)
+    }
+
+    pub(in crate::desktop) fn save_named(&mut self, bookmark: bool) -> Result<(), String> {
+        let name = self.save_name()?;
         let dir = self.storage().ok_or("Local history is disabled")?;
         if bookmark {
             return self.save_mark(dir, name);
@@ -75,13 +80,18 @@ impl Player {
             query: self.ui.lib.query.clone(),
             filter: self.ui.lib.filter,
         };
+        self.save_task(task)
+    }
+
+    fn save_task(&mut self, task: Named) -> Result<(), String> {
+        let target = self.ui.lib.save_target();
         let all = !task.smart && task.filter == 0 && task.query.is_empty();
         self.schedule(
             Kind::Save,
             move || task.write(),
             move |p, answer| match answer {
                 Ok((name, list)) => {
-                    if list == p.list {
+                    if p.ui.lib.matches_target(&target) && list == p.list {
                         p.ui.lib.name = name;
                         if all {
                             p.playlist_saved();
@@ -116,7 +126,8 @@ impl Player {
 
     pub(in crate::desktop) fn open_saved(&mut self, i: usize) -> Result<(), String> {
         let path = self.ui.lib.saved.get(i).ok_or("Missing playlist")?.clone();
-        self.read_queue(true, move |_| read_saved(path), Player::review_playlist)
+        let read = move |_: &AtomicBool| read_saved(path);
+        self.read_queue(true, read, Player::review_playlist)
     }
 
     pub(in crate::desktop) fn use_saved(&mut self, saved: Saved, entries: Vec<PathBuf>) {
@@ -128,7 +139,7 @@ impl Player {
         let status = self.read_queue(true, run, move |p, (list, missed)| {
             p.show_saved(name, list);
             if missed != 0 {
-                p.msg = format!("Could not read {missed} folders. Retry the playlist.");
+                p.msg = format!("Retry playlist · {missed} folders unreadable");
             }
         });
         if let Err(e) = status {
@@ -166,7 +177,10 @@ fn scan(
             return Err("Cancelled".into());
         }
         match files::folder(&folder) {
-            Ok(paths) => all.extend(paths.into_iter().filter(|p| rule.accepts(p))),
+            Ok(paths) => {
+                let valid = paths.into_iter().filter(|p| rule.accepts(p));
+                all.extend(valid);
+            }
             Err(_) => missed += 1,
         }
     }
@@ -194,34 +208,45 @@ impl Named {
             filter,
         } = self;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let dest = dir.join(format!("{name}.{}", if smart { "smart" } else { "m3u8" }));
+        let ext = if smart { "smart" } else { "m3u8" };
+        let dest = dir.join(format!("{name}.{ext}"));
         if dest.try_exists().map_err(|e| e.to_string())? {
             return Err("That playlist name already exists".into());
         }
         if smart {
             write_rule(&dest, &list, filter, query)?;
         } else {
-            let rule = Library {
-                query,
-                filter,
-                ..Default::default()
-            };
-            let selected = list
-                .iter()
-                .filter(|p| rule.accepts(p))
-                .cloned()
-                .collect::<Vec<_>>();
-            files::save(&dest, &selected)?;
+            write_filtered(&dest, &list, filter, query)?;
         }
         Ok((name, list))
     }
+}
+
+fn write_filtered(
+    dest: &Path,
+    list: &[PathBuf],
+    filter: usize,
+    query: String,
+) -> Result<(), String> {
+    let rule = Library {
+        query,
+        filter,
+        ..Default::default()
+    };
+    let selected = list
+        .iter()
+        .filter(|p| rule.accepts(p))
+        .cloned()
+        .collect::<Vec<_>>();
+    files::save(dest, &selected)
 }
 
 fn write_rule(dest: &Path, list: &[PathBuf], filter: usize, query: String) -> Result<(), String> {
     let roots = list
         .iter()
         .filter(|p| !bear_player::network::remote(p))
-        .filter_map(|p| std::path::absolute(p).ok()?.parent().map(PathBuf::from))
+        .filter_map(|p| std::path::absolute(p).ok())
+        .filter_map(|p| p.parent().map(PathBuf::from))
         .collect::<std::collections::BTreeSet<_>>();
     if roots.is_empty() {
         return Err("Add tracks before saving a folder rule".into());
@@ -238,22 +263,28 @@ fn write_rule(dest: &Path, list: &[PathBuf], filter: usize, query: String) -> Re
     files::atomic(dest, &content).map_err(|e| e.to_string())
 }
 
+type ParsedRule = (Vec<PathBuf>, Option<(usize, String)>);
+
+fn read_rule(data: &str) -> Result<ParsedRule, String> {
+    let mut lines = data.lines();
+    let filter = lines
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n < 4)
+        .ok_or("Invalid rule")?;
+    let query = lines.next().ok_or("Missing filter")?.to_owned();
+    let folders = lines
+        .take(512)
+        .map(PathBuf::from)
+        .filter(|p| !bear_player::network::remote(p))
+        .collect();
+    Ok((folders, Some((filter, query))))
+}
+
 fn read_saved(path: PathBuf) -> Result<playlist::Pending, String> {
     let data = read_text(&path, 16 << 20)?;
     let (files, rule) = if extension(&path) == "smart" {
-        let mut lines = data.lines();
-        let filter = lines
-            .next()
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|&n| n < 4)
-            .ok_or("Invalid rule")?;
-        let query = lines.next().ok_or("Missing filter")?.to_owned();
-        let folders = lines
-            .take(512)
-            .map(PathBuf::from)
-            .filter(|p| !bear_player::network::remote(p))
-            .collect();
-        (folders, Some((filter, query)))
+        read_rule(&data)?
     } else {
         (parse_playlist(&path, &data, true), None)
     };

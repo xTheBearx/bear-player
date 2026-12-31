@@ -220,18 +220,24 @@ impl Player {
         });
     }
 
-    pub(super) fn save_playlist(&mut self, path: PathBuf, list: Vec<PathBuf>) {
+    pub(super) fn save_playlist(
+        &mut self,
+        path: PathBuf,
+        list: Vec<PathBuf>,
+        target: library::SaveTarget,
+    ) {
         let write = move || (files::save(&path, &list), list);
         self.msg = "Saving playlist…".into();
-        let status = self.schedule(Kind::Save, write, |p, (result, saved)| {
-            if result.is_ok() && saved == p.list {
+        let status = self.schedule(Kind::Save, write, move |p, (result, saved)| {
+            let current = p.ui.lib.matches_target(&target) && saved == p.list;
+            if result.is_ok() && current {
                 p.playlist_saved();
             } else {
                 p.save_cancelled();
             }
             let ok = result.is_ok();
             let text = match result {
-                Ok(()) if saved == p.list => "Playlist saved".into(),
+                Ok(()) if current => "Playlist saved".into(),
                 Ok(()) => "Previous playlist saved".into(),
                 Err(e) => format!("Cannot save playlist · {e}"),
             };

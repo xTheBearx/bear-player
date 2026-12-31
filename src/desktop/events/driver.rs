@@ -115,7 +115,13 @@ impl<'a> Driver<'a> {
         list
     }
 
-    fn pump(&mut self, p: &mut Player, c: &mut Canvas, events: Vec<Event>, typing: bool) -> Next {
+    fn pump(
+        &mut self,
+        p: &mut Player,
+        c: &mut Canvas,
+        events: Vec<Event>,
+        typing: bool,
+    ) -> Result<bool, String> {
         let mut outputs_changed = false;
         for e in events.into_iter().map(zoom::event) {
             match self.timing.handle(p, c, e, &self.ctx, typing)? {

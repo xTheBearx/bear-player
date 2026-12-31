@@ -133,6 +133,7 @@ enum Menu {
 }
 /// Playback can advance to another file while the dialog is open.
 struct Asking {
+    target: library::SaveTarget,
     dialog: Dialog,
     answer: std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>,
     list: Vec<PathBuf>,

@@ -3,6 +3,7 @@
 use super::*;
 mod photo;
 mod pixels;
+use pixels::rotated_size;
 #[derive(Clone, Copy)]
 pub enum Adjustment {
     Background(usize),
@@ -85,7 +86,7 @@ impl Place {
         }
         let [x, y] = [area.x(), area.y()].map(|v| v as f32);
         let [w, h] = [area.width(), area.height()].map(|v| v as f32);
-        let (a, b) = if self.turns % 2 == 0 { (w, h) } else { (h, w) };
+        let (a, b) = rotated_size(self.turns, (w, h));
         // It turns around the middle.
         let area = sdl2::rect::FRect::new(x + (w - a) / 2., y + (h - b) / 2., a, b);
         let angle = 90. * self.turns as f64;
@@ -254,13 +255,13 @@ impl Picture {
         // The shape on the screen.
         let (w, h) = if self.card && !done {
             let (w, h) = self.window(w, h);
-            if self.turns % 2 == 0 { (w, h) } else { (h, w) }
+            rotated_size(self.turns, (w, h))
         } else {
             (w, h)
         };
         let ratio = if self.aspect == 0 {
             let pixel = self.pixel();
-            let pixel = if self.turns % 2 == 0 {
+            let pixel = if self.turns.is_multiple_of(2) {
                 pixel
             } else {
                 1. / pixel
@@ -298,20 +299,23 @@ fn rotated_mirrored_and_toned() {
     p.update(1, 2, 1, &raw);
     assert_eq!(p.pixels.len(), 3);
 }
+#[cfg(test)]
+const SUBSAMPLING: [(usize, usize); 8] = [
+    (1, 1),
+    (2, 2),
+    (2, 1),
+    (1, 2),
+    (4, 1),
+    (4, 4),
+    (1, 1),
+    (1, 1),
+];
+
 /// A picture of flat blocks, stored as `tag` says: depth, layout, full range,
 /// primaries, transfer and matrix.
 #[cfg(test)]
 fn blocks(tag: [u8; 6], w: usize, h: usize) -> (bear_player::Planes, Vec<u8>) {
-    let (dx, dy) = [
-        (1, 1),
-        (2, 2),
-        (2, 1),
-        (1, 2),
-        (4, 1),
-        (4, 4),
-        (1, 1),
-        (1, 1),
-    ][tag[1] as usize];
+    let (dx, dy) = SUBSAMPLING[tag[1] as usize];
     let mut out = vec![];
     for plane in 0..if tag[1] == 0 { 1 } else { 3 } {
         let (dx, dy) = if plane == 0 { (1, 1) } else { (dx, dy) };

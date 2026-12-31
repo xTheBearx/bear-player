@@ -1,4 +1,4 @@
-"""Reject compiler warnings and new Clippy diagnostics across Cargo targets."""
+"""Reject compiler warnings and Clippy diagnostics across Cargo targets."""
 
 import hashlib
 import json
@@ -77,12 +77,19 @@ def main():
         return 2
     print(f"Checking with Clippy {CLIPPY}", flush=True)
     args.extend(["--locked", "--all-targets", "--message-format=json"])
+    if "--compare" not in sys.argv or "--raw" in sys.argv:
+        args.extend([
+            "--",
+            "--force-warn", "clippy::too_many_arguments",
+            "--force-warn", "clippy::let_unit_value",
+            "--force-warn", "clippy::manual_clamp",
+        ])
     run = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE)
     locations = {}
     current = warnings(run.stdout.splitlines(), locations)
     if run.returncode:
         return run.returncode
-    if "--raw" in sys.argv:
+    if "--compare" not in sys.argv or "--raw" in sys.argv:
         extra = current
     else:
         extra = compare(current, json.loads(REVIEW.read_text(encoding="utf-8")))

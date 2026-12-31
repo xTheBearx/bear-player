@@ -68,7 +68,8 @@ pub(super) fn key(
     let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     let menu = p.ui.menu;
     let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-    if let Some(action) = local_key(p, k, keymod, (ctrl, shift)) {
+    let chord = ctrl || alt;
+    if let Some(action) = local_key(p, k, chord, shift) {
         return Ok(action);
     }
     match menu {
@@ -77,33 +78,22 @@ pub(super) fn key(
             K::Escape => Input::Action(Action::Hide),
             _ => Input::Consumed,
         }),
-        _ if !ctrl && !alt && p.dial_key(k, shift) => Ok(Input::Consumed),
+        _ if !chord && p.dial_key(k, shift) => Ok(Input::Consumed),
         _ => Ok(shortcut(p, c, k, keymod)),
     }
 }
 
-fn local_key(p: &mut Player, k: K, keymod: Mod, flags: (bool, bool)) -> Option<Input> {
-    let (ctrl, shift) = flags;
-    let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-    if !ctrl
-        && !alt
-        && let Some(action) = p.queue_key(k, shift)
-    {
+fn local_key(p: &mut Player, k: K, chord: bool, shift: bool) -> Option<Input> {
+    if !chord && let Some(action) = p.queue_key(k, shift) {
         return Some(Input::Action(action));
     }
-    if !ctrl
-        && !alt
-        && let Some(action) = p.focus_key(k, shift)
-    {
+    if !chord && let Some(action) = p.focus_key(k, shift) {
         return Some(Input::Action(action));
     }
     if let Some(input) = preview_key(p, k, shift).or_else(|| prompt_key(p, k)) {
         return Some(input);
     }
-    if !ctrl
-        && !alt
-        && let Some(a) = p.menu_key(k)
-    {
+    if !chord && let Some(a) = p.menu_key(k) {
         return Some(Input::Action(a));
     }
     None

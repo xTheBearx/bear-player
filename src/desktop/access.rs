@@ -315,3 +315,16 @@ fn check_help(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     p.action(Action::Manual(Target::Close), c).unwrap();
     p.ui.manual = initial;
 }
+
+#[cfg(test)]
+pub(super) fn gallery_selection(p: &Player, expected: &str) {
+    use accesskit::Role;
+    let mut targets = vec![];
+    let tree = tree::build(p, &mut targets);
+    let selected = tree.nodes.iter().find(|v| v.0 == tree.focus).unwrap();
+    let node = &selected.1;
+    assert_eq!(node.role(), Role::ListItem);
+    assert_eq!(node.label(), Some(expected));
+    assert_eq!(node.is_selected(), Some(true));
+    assert!(node.supports_action(Request::Click));
+}

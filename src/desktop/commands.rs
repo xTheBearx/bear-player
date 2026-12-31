@@ -413,18 +413,20 @@ impl Player {
                 self.ui.facts = !self.ui.facts;
                 self.ui.scroll = 0
             }
-            Action::Copy => {
-                if let Some(d) = self.facts() {
-                    let clipboard = c.window().subsystem().clipboard();
-                    self.msg = match clipboard.set_clipboard_text(&d.text()) {
-                        Ok(()) => "Details copied".into(),
-                        Err(e) => e,
-                    }
-                }
-            }
-
+            Action::Copy => self.copy_details(c),
             _ => unreachable!("wrong view_action action"),
         }
+    }
+
+    fn copy_details(&mut self, c: &WindowCanvas) {
+        let Some(details) = self.facts() else {
+            return;
+        };
+        let clipboard = c.window().subsystem().clipboard();
+        self.msg = match clipboard.set_clipboard_text(&details.text()) {
+            Ok(()) => "Details copied".into(),
+            Err(e) => e,
+        };
     }
 
     fn queue_action(&mut self, a: Action) {

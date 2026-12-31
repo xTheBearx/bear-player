@@ -89,6 +89,11 @@ fn search(b: &mut Bar, state: &Manual) {
     if state.focus == Focus::Search {
         ring(b, r);
     }
+    search_value(b, state);
+}
+
+fn search_value(b: &mut Bar, state: &Manual) {
+    let t = b.theme;
     let mut text = state.query.as_str();
     let width = SIDE - 76;
     let at = (22, TOP + 32);

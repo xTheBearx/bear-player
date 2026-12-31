@@ -107,6 +107,18 @@ class LintToolchainTests(unittest.TestCase):
 
 
 class QualityTests(unittest.TestCase):
+    def test_display_values_match_the_external_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            design = Path(tmp)
+            source = design / "tokens.json"
+            snapshot = design / "local.json"
+            source.write_text('{"about": "guide", "version": 1, "delay": 500}')
+            snapshot.write_text('{"version": 1, "delay": 500}')
+            quality.check_tokens(design, snapshot)
+            snapshot.write_text('{"version": 1, "delay": 501}')
+            with self.assertRaisesRegex(ValueError, "Bundled tokens"):
+                quality.check_tokens(design, snapshot)
+
     def test_raw_and_incomplete_scan(self):
         with patch.object(quality.subprocess, "run") as run:
             run.return_value.returncode = 1

@@ -2,6 +2,7 @@
 
 use super::*;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 const MAX_STEPS: usize = 32;
 const MAX_PATHS: usize = 100_000;
@@ -9,6 +10,7 @@ const MAX_CLOSED: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Edits {
+    owner: Arc<()>,
     current: u64,
     saved: u64,
     next: u64,
@@ -69,7 +71,24 @@ impl Edits {
     }
 }
 
+/// One queue revision. The identity moves with a parked or reopened tab.
+pub(in crate::desktop) struct SaveTarget {
+    owner: Arc<()>,
+    revision: u64,
+}
+
 impl Library {
+    pub(in crate::desktop) fn save_target(&self) -> SaveTarget {
+        SaveTarget {
+            owner: self.edits.owner.clone(),
+            revision: self.edits.current,
+        }
+    }
+
+    pub(in crate::desktop) fn matches_target(&self, target: &SaveTarget) -> bool {
+        self.edits.current == target.revision && Arc::ptr_eq(&self.edits.owner, &target.owner)
+    }
+
     pub(in crate::desktop) fn replaced(&mut self) {
         self.edits = Default::default();
     }
@@ -161,4 +180,23 @@ fn revisions_keep_duplicate_indices_and_discard_a_redo_branch() {
     changes.record(&paths, idx);
     assert!(changes.dirty());
     assert!(!changes.move_to(true, (&mut paths, &mut idx)));
+}
+
+#[test]
+fn save_reply_belongs_only_to_the_captured_tab_revision() {
+    let paths = [PathBuf::from("same.mkv")];
+    let mut first = Library::default();
+    let mut second = Library::default();
+    first.edits.record(&paths, 0);
+    second.edits.record(&paths, 0);
+    let target = first.save_target();
+    assert!(first.matches_target(&target));
+    assert!(!second.matches_target(&target));
+    std::mem::swap(&mut first.edits, &mut second.edits);
+    assert!(second.matches_target(&target));
+    second.edits.record(&paths, 0);
+    assert!(!second.matches_target(&target));
+    second.replaced();
+    second.edits.record(&paths, 0);
+    assert!(!second.matches_target(&target));
 }

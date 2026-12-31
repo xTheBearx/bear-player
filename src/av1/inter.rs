@@ -792,7 +792,8 @@ vectorized! {
         inter: &[u16; ROW * ROW], mask: &[u8; ROW * ROW], sub: [usize; 2],
     ) {
         let mut m = [0u8; ROW];
-        for (y, (o, p)) in out.chunks_mut(stride).zip(inter.as_chunks::<ROW>().0.iter()).take(h).enumerate() {
+        let rows = out.chunks_mut(stride).zip(inter.as_chunks::<ROW>().0);
+        for (y, (o, p)) in rows.take(h).enumerate() {
             mask_line(mask, y, sub, &mut m[..w]);
             for ((o, p), m) in o[..w].iter_mut().zip(&p[..w]).zip(&m[..w]) {
                 let m = *m as u32;
@@ -804,7 +805,8 @@ vectorized! {
         out: &mut [u16], stride: usize, w: usize, h: usize,
         other: &[u16; ROW * ROW], mask: &[u8], above: bool,
     ) {
-        for (y, (o, p)) in out.chunks_mut(stride).zip(other.as_chunks::<ROW>().0.iter()).take(h).enumerate() {
+        let rows = out.chunks_mut(stride).zip(other.as_chunks::<ROW>().0);
+        for (y, (o, p)) in rows.take(h).enumerate() {
             let mix = |o: u16, p: u16, m: u8| {
                 ((m as u32 * o as u32 + (64 - m as u32) * p as u32 + 32) >> 6) as u16
             };

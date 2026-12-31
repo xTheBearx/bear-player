@@ -2,8 +2,13 @@
 
 Run it after changing dependencies. Needs their sources (`cargo fetch`)."""
 from pathlib import Path
+import argparse
 import json
 import subprocess
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--check", action="store_true")
+args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
 TARGETS = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
@@ -12,8 +17,7 @@ START = """Third-party notices for Bear Player
 Bear Player is free software under the GNU General Public License, version 3
 or later. See LICENSE. This file names the work of others that it contains or
 refers to. It is written by packaging/notices.py.
-
-
+\n
 FFmpeg and x264
 ===============
 
@@ -65,8 +69,7 @@ General Public License, version 2 or later. The file that was used is
 
     Copyright (C) 2003-2024 x264 project
     Authors: Laurent Aimar, Loren Merritt
-
-
+\n
 Rust standard library
 =====================
 
@@ -144,4 +147,9 @@ for name, version in sorted(used):
             ("Conversion of YUV pictures, part of SDL", "src/video/yuv2rgb/LICENSE"),
         ]:
             out += title(part) + read(folder / "SDL" / file)
-(root / "THIRD-PARTY.txt").write_text(out)
+destination = root / "THIRD-PARTY.txt"
+if args.check:
+    if destination.read_bytes() != out.encode("utf-8"):
+        raise SystemExit("Regenerate THIRD-PARTY.txt with packaging/notices.py")
+else:
+    destination.write_bytes(out.encode("utf-8"))

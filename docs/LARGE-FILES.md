@@ -1,9 +1,23 @@
 # Reviewing large Bear Player files
 
 Bear Design recommends 500 lines per source file, calls for a review above
-1,000 and sets a maximum of 2,500. The 23 files reviewed below each have a
-reason to stay together for now. The checker will continue to report their
-size. This review covers file size only.
+1,000 and sets a maximum of 2,500. The 23 entries below record the earlier
+ownership review. See the updated splits below and run the unfiltered
+checker for current sizes. An entry here grants no exemption.
+
+## Splits on 2026-12-31
+
+- AC-3 block decoding and transient correction now live in `src/ac3/`.
+- DTS Express separates the residual grid and synthesis stages under
+  `src/dts/express/`.
+- MPEG separates the slice, indexed reader and tests in `src/mpeg/`.
+- DVD menu composition lives in `src/dvd/buttons.rs`.
+- Opus splits framing, SILK parameters and hybrid resampling under
+  `src/opus/`. CELT remains a separate large module.
+- VC-1 separates plane handling, picture syntax, field interpolation,
+  reconstruction and frame handling under `src/vc1/`.
+
+## Earlier review
 
 ## How to decide where to split
 

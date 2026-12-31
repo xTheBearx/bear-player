@@ -100,3 +100,44 @@ fn reject_invalid_quantizer_signalling() {
         }
     }
 }
+
+/// Distinct rows expose field parity at the first and last scan lines.
+/// The output deliberately spans every other line at a non-zero offset.
+fn fetch_fixture(v: Vector, mode: (bool, bool), paired: bool, average: bool) -> [u8; 4] {
+    let pixels = [
+        8, 44, 190, 211, 199, 132, 107, 233, 244, 11, 47, 184, 35, 139, 201, 7,
+    ];
+    let view = View {
+        data: &pixels,
+        stride: 4,
+        w: 4,
+        h: 4,
+        paired,
+    };
+    let area = Area {
+        x: 2,
+        y: 1,
+        w: 2,
+        h: 2,
+        step: 2,
+    };
+    let mut out = [100; 256];
+    view.fetch(((0, 0), v), area, mode, (&mut out, average));
+    assert_eq!(&out[20..50], &[100; 30]);
+    [out[18], out[19], out[50], out[51]]
+}
+
+#[test]
+fn signed_quarter_sample_filters_and_paired_borders() {
+    for (v, mode, paired, want) in [
+        ([1, 2], (true, false), false, [97, 105, 205, 49]),
+        ([3, 2], (false, true), false, [92, 133, 109, 76]),
+        ([0, -1], (true, true), true, [50, 63, 142, 115]),
+        ([-1, 0], (true, false), false, [6, 26, 203, 149]),
+        ([-4, -4], (true, false), true, [199, 199, 8, 8]),
+    ] {
+        assert_eq!(fetch_fixture(v, mode, paired, false), want);
+        let averaged = want.map(|n| ((n as u16 + 101) >> 1) as u8);
+        assert_eq!(fetch_fixture(v, mode, paired, true), averaged);
+    }
+}
