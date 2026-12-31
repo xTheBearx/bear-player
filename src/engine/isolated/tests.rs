@@ -17,12 +17,8 @@ fn rejects_incomplete_or_oversized_worker_messages() {
     let chunk = Chunk {
         known: None,
         image: Some(Image {
-            info: None,
-            index: 0,
-            field: None,
-            planes: None,
-            photo: None,
             pixels: vec![1, 2],
+            ..Image::default()
         }),
         recovered: 0,
         pcm: Pcm::default(),
@@ -153,11 +149,9 @@ fn playback_data_roundtrip() {
         }),
         image: Some(Image {
             index: 7,
-            field: None,
             info: Some(Arc::new(info)),
-            planes: None,
-            photo: None,
             pixels: vec![8, 7, 6],
+            ..Image::default()
         }),
         pcm: {
             let mut pcm = Pcm::from(vec![[0.25, -0.9]]);

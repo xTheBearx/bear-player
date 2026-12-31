@@ -3,15 +3,21 @@
 use super::*;
 use look::{Icon, Theme};
 mod controls;
+mod deep;
+#[cfg(target_os = "linux")]
+mod direct;
 mod menus;
+mod navigator;
 mod panel;
 mod present;
 mod preview;
 mod queue;
+mod reference;
 #[cfg(test)]
 pub(super) mod seek;
 mod stage;
 mod still;
+mod transitions;
 pub(super) use present::present;
 use stage::stage;
 /// Size of ordinary text.
@@ -62,8 +68,9 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
     match menu {
         Main | Disc | Video => menu,
         Network | Playlist | Servers | Files | Hevc(_) => Files,
-        Help | Guide | Updates | About => Help,
-        View | Color | Size => View,
+        Help | Guide | Updates | About | Diagnostics => Help,
+        View | Color | Size | Preferences(_) => View,
+        Photograph => Video,
         Chapters | Play => Play,
         Audio | Sound | Devices => Audio,
         Subtitles | Style | Secondary | Find | Align => Subtitles,
@@ -88,9 +95,12 @@ pub(super) struct Surface<'a> {
     /// The program for colours that SDL cannot convert.
     program: Option<card::Card>,
     failed: bool,
+    deep_failed: bool,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
-    second: Option<sdl2::render::Texture<'a>>,
+    second: Option<reference::Side<'a>>,
     repair: Option<preview::Pair<'a>>,
+    transition: transitions::Blend<'a>,
+    detail: Option<navigator::Texture<'a>>,
 }
 /// The colours that the graphics card can convert.
 pub(super) fn capable(c: &WindowCanvas) -> bear_player::Card {
@@ -143,9 +153,12 @@ impl<'a> Surface<'a> {
             last: None,
             program: None,
             failed: false,
+            deep_failed: false,
             disc: None,
             second: None,
             repair: None,
+            transition: Default::default(),
+            detail: None,
         }
     }
 }

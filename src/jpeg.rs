@@ -1,6 +1,10 @@
 // ITU T.81 sequential and progressive DCT with Huffman codes, and the Motion
 // JPEG arrangements of AVI and QuickTime.
 use super::{Media, color, idct};
+mod preview;
+mod region;
+pub(super) use preview::photo;
+pub(super) use region::region;
 pub(super) const Z: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
@@ -187,6 +191,9 @@ fn marker(data: &[u8], from: usize) -> Option<usize> {
 }
 #[derive(Clone, Default)]
 struct Component {
+    pitch: usize,
+    offset: (usize, usize),
+    scale: usize,
     id: u8,
     /// Sampling factors.
     x: usize,
@@ -218,7 +225,14 @@ pub(super) struct Picture {
     /// Transformation from EXIF, 1 to 8.
     pub orientation: usize,
 }
+#[derive(Clone, Copy)]
+enum Target {
+    Full,
+    Preview,
+    Region([usize; 4]),
+}
 struct Decoder {
+    target: Target,
     tables: [Option<Table>; 8],
     steps: [Option<[i32; 64]>; 4],
     interval: usize,
@@ -231,6 +245,8 @@ struct Decoder {
 }
 #[derive(Default)]
 struct Frame {
+    window: Option<region::Window>,
+    scale: usize,
     w: usize,
     h: usize,
     depth: usize,
@@ -245,14 +261,14 @@ struct Frame {
 impl Decoder {
     fn new() -> Self {
         let dc: [u8; 12] = std::array::from_fn(|i| i as u8);
-        let t = [
+        let [a, b, c, d] = [
             Table::new(&DC[0], &dc),
             Table::new(&DC[1], &dc),
             Table::new(&AC_LUMA.0, &AC_LUMA.1),
             Table::new(&AC_CHROMA.0, &AC_CHROMA.1),
         ];
-        let [a, b, c, d] = t;
         Self {
+            target: Target::Full,
             tables: [a, b, None, None, c, d, None, None],
             steps: [None; 4],
             interval: 0,
@@ -292,8 +308,8 @@ impl Decoder {
                 0xc4 => self.huffman(d)?,
                 0xdd => self.interval = word(d, 0)?,
                 0xc0..=0xc2 if frame.parts.is_empty() => {
-                    frame.header(d, data, hint)?;
-                    frame.progressive = code == 0xc2
+                    frame.progressive = code == 0xc2;
+                    frame.header(d, data, (hint, self))?
                 }
                 // Lossless, differential and arithmetic modes.
                 0xc0..=0xcf => return None,
@@ -565,20 +581,17 @@ impl Component {
     fn store(&mut self, a: &mut [i32; 64], at: usize, depth: usize, any: bool) {
         // The middle level is part of the DC, which is also how others round.
         a[0] = a[0].clamp(-32768, 32767) + (8 << (depth - 1));
+        if self.scale != 0 {
+            self.small(a, at, depth);
+            return;
+        }
         let bytes = if depth == 8 { 1 } else { 2 };
-        let stride = 8 * self.row * bytes;
-        let start = at / self.row * 8 * stride + at % self.row * 8 * bytes;
-        let Some(out) = self.samples.get_mut(start..) else {
+        let Some((start, stride)) = self.place(at, bytes) else {
             return;
         };
-        let rows = out.chunks_mut(stride).take(8);
+        let rows = self.samples[start..].chunks_mut(stride).take(8);
         if depth > 8 {
-            idct::inverse_wide(a);
-            for (row, a) in rows.zip(a.as_chunks::<8>().0) {
-                for (v, &a) in row.as_chunks_mut::<2>().0.iter_mut().zip(a) {
-                    *v = (a.clamp(0, 4095) as u16).to_le_bytes()
-                }
-            }
+            preview::wide(a, rows);
             return;
         }
         if !any {
@@ -596,8 +609,10 @@ impl Component {
         }
     }
 }
+type Hints<'a> = (usize, &'a Decoder);
+
 impl Frame {
-    fn header(&mut self, d: &[u8], data: &[u8], hint: usize) -> Option<()> {
+    fn size(&mut self, d: &[u8], data: &[u8], hint: usize) -> Option<()> {
         self.depth = *d.first()? as usize;
         (self.h, self.w) = (word(d, 1)?, word(d, 3)?);
         if self.h == 0 {
@@ -605,13 +620,14 @@ impl Frame {
             let i = data.windows(4).position(|w| w == [255, 0xdc, 0, 4]);
             self.h = i.and_then(|i| word(data, i + 4)).unwrap_or(hint)
         }
+        let supported = matches!(self.depth, 8 | 12);
+        (supported && self.w > 0 && self.h > 0).then_some(())
+    }
+    fn header(&mut self, d: &[u8], b: &[u8], cfg: Hints<'_>) -> Option<()> {
+        let (hint, decoder) = cfg;
+        self.size(d, b, hint)?;
         let n = *d.get(5)? as usize;
-        if !matches!(self.depth, 8 | 12)
-            || self.w == 0
-            || self.h == 0
-            || !(1..=4).contains(&n)
-            || self.w * self.h * 3 > super::LIMIT
-        {
+        if !(1..=4).contains(&n) {
             return None;
         }
         for a in d.get(6..6 + 3 * n)?.as_chunks::<3>().0 {
@@ -630,23 +646,7 @@ impl Frame {
         }
         self.x = self.parts.iter().map(|c| c.x).max()?;
         self.y = self.parts.iter().map(|c| c.y).max()?;
-        for c in &mut self.parts {
-            c.row = self.w.div_ceil(8 * self.x) * c.x;
-            let rows = self.h.div_ceil(8 * self.y) * c.y;
-            c.size = (
-                (self.w * c.x).div_ceil(8 * self.x),
-                (self.h * c.y).div_ceil(8 * self.y),
-            );
-            let blocks = c.row * rows;
-            if self.depth == 8 {
-                c.samples = vec![128; 64 * blocks]
-            } else {
-                c.samples = [0, 8].repeat(64 * blocks)
-            }
-            // Only progressive pictures touch these pages.
-            c.coefficients = vec![0; 64 * blocks]
-        }
-        Some(())
+        self.allocate(decoder)
     }
     // Transform the coefficients of a progressive picture.
     fn finish(&mut self) {
@@ -669,7 +669,7 @@ impl Frame {
     }
     fn picture(self, d: &Decoder) -> Picture {
         use color::Chroma::*;
-        let (w, h) = (self.w, self.h);
+        let (w, h) = self.output_size();
         let bytes = if self.depth == 8 { 1 } else { 2 };
         let p = &self.parts;
         // How often the samples of a component repeat.
@@ -695,7 +695,7 @@ impl Frame {
         let rgb = p.len() >= 3 && (d.adobe == Some(0) && !d.jfif || named);
         let mut chroma = direct.unwrap_or(if p.len() < 3 { Mono } else { C444 });
         let plane = |c: &Component, chroma: color::Chroma, first: bool, out: &mut Vec<u8>| {
-            let stride = 8 * c.row * bytes;
+            let stride = (8 >> self.scale) * c.pitch * bytes;
             if direct.is_some() {
                 let (dx, dy) = if first {
                     (1, 1)

@@ -8,6 +8,7 @@ pub use events::run;
 mod exercise;
 #[cfg(test)]
 pub use exercise::exercise;
+mod analysis;
 mod associations;
 mod awake;
 mod bindings;
@@ -19,6 +20,8 @@ mod compare;
 mod deinterlace;
 mod dials;
 pub mod files;
+mod gallery;
+mod health;
 mod integration;
 mod keys;
 mod library;
@@ -27,8 +30,14 @@ mod mend;
 mod modal;
 pub(super) mod picture;
 mod playlist;
+mod preferences;
+mod preload;
 #[cfg(test)]
 mod restless;
+mod segment;
+mod session;
+mod tiles;
+mod viewer;
 use look::Look;
 mod sidecars;
 mod signature;
@@ -38,45 +47,12 @@ mod upnp;
 mod view;
 pub(crate) mod zoom;
 use files::{Dialog, History};
-/// The picture of the program.
 #[cfg(not(windows))]
-const ICON: &[u8] = include_bytes!("../../packaging/icon.png");
-/// The icon as red, green, blue and alpha with its width, which is also its
-/// height. Pictures have no alpha here, so the round corners are cut again.
+mod icon;
 #[cfg(not(windows))]
-pub fn icon() -> Option<(Vec<u8>, usize)> {
-    let mut m = Media::decode(ICON)?;
-    let (rgb, n) = (m.frames.pop()?, m.w);
-    // As in packaging/icon.svg.
-    let radius = n as f64 * 100. / 512.;
-    let plain = rgb.get(3 * (n / 2)..)?.first_chunk::<3>()?;
-    let inside = |v: usize| {
-        let v = v as f64 + 0.5;
-        (radius - v).max(v - (n as f64 - radius)).max(0.)
-    };
-    let mut out = Vec::with_capacity(n * n * 4);
-    for (i, pixel) in rgb.chunks_exact(3).enumerate() {
-        let far = inside(i % n).hypot(inside(i / n)) - radius;
-        out.extend_from_slice(if far > -2. { plain } else { pixel });
-        out.push(((0.5 - far).clamp(0., 1.) * 255.) as u8)
-    }
-    Some((out, n))
-}
+use icon::ICON;
 #[cfg(not(windows))]
-#[test]
-fn program_has_icon() {
-    let (rgba, n) = icon().unwrap();
-    assert_eq!((n, rgba.len()), (256, 256 * 256 * 4));
-    let at = |x: usize, y: usize| &rgba[4 * (y * 256 + x)..][..4];
-    // A white ring on orange, with round corners.
-    for (x, y) in [(0, 0), (255, 0), (0, 255), (255, 255)] {
-        assert_eq!(at(x, y)[3], 0)
-    }
-    for (x, y) in [(128, 0), (128, 128), (20, 20)] {
-        assert_eq!(at(x, y), [232, 115, 12, 255])
-    }
-    assert_eq!(at(128, 60), [255; 4])
-}
+pub use icon::icon;
 const COLORS: [Color; 6] = [
     GOLD,
     Color::RGB(99, 219, 196),
@@ -127,6 +103,9 @@ enum Menu {
     Play,
     Defaults,
     Help,
+    Diagnostics,
+    Preferences(preferences::Page),
+    Photograph,
     Guide,
     About,
     Updates,
@@ -143,6 +122,7 @@ struct Asking {
 pub struct Rescue {
     pub opening: bool,
     pub tries: u32,
+    pub retry: Option<f64>,
     /// Where it began, and where the file was opened again.
     pub from: f64,
     pub place: f64,
@@ -196,6 +176,16 @@ enum Action {
     SelectLook(Look),
     Details,
     Copy,
+    Report,
+    Segment,
+    Analyze(analysis::Change),
+    Gallery(gallery::Command),
+    Preference(preferences::Change),
+    Page(usize),
+    Pixels,
+    Recovery,
+    RestoreQueue,
+    DiscardQueue,
     Reload,
     /// The requested depth and playback generation when the menu opened.
     Repair(mend::Choice),
@@ -307,6 +297,14 @@ pub struct Desktop {
     pills: [dials::Pill; 3],
     beside: dials::Beside,
     pub rescue: Rescue,
+    pub(crate) health: health::Health,
+    session: session::Session,
+    pub(crate) analysis: analysis::Analysis,
+    segment: segment::Segment,
+    pub(crate) tiles: tiles::Tiles,
+    preferences: preferences::Preferences,
+    gallery: gallery::Gallery,
+    pub(crate) preload: preload::Preload,
     /// The file dialog that is open.
     asking: Option<Asking>,
     /// The address goes to the end of the queue.
@@ -505,7 +503,7 @@ impl Player {
             .recent
             .iter()
             .find(|x| x.0 == abs)
-            .map_or(0., |x| x.1);
+            .map_or(0., |x| self.ui.analysis.resume(x.1));
         self.ui.audio_index = 0;
         self.ui.caption = 0;
         self.ui.sub.reset();
@@ -580,7 +578,7 @@ impl Player {
         self.media = None;
         self.idx = 0;
         self.list.clear();
-        self.clear_preview();
+        self.reset_track();
         self.cues.clear();
         self.ui.captions.clear();
         self.ui.offset = 0;

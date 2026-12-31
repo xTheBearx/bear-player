@@ -1,5 +1,6 @@
 // Decode bitmap and compressed images into player frames.
 use super::*;
+use crate::jpeg::Picture;
 fn word(b: &[u8], offset: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(offset..offset + 2)?.try_into().ok()?) as usize)
 }
@@ -334,31 +335,16 @@ fn table<'a>(b: &mut &'a [u8], flags: u8) -> Option<&'a [u8]> {
     }
 }
 mod gif;
-pub(super) fn gif(m: &mut Media, mut b: &[u8]) -> Option<()> {
-    let mut canvas = gif::Canvas::new(m, &mut b)?;
-    let mut times = vec![];
-    let mut elapsed = 0.;
-    let mut tail = 0.1;
-    loop {
-        match take(&mut b, 1)?[0] {
-            0x3b => break,
-            0x21 => canvas.extension(&mut b)?,
-            0x2c => {
-                times.push(elapsed);
-                tail = canvas.frame(m, &mut b)?;
-                elapsed += tail;
-            }
-            _ => return None,
-        }
-    }
-    if times.len() == 1 {
-        tail = 5.
-    }
-    m.timeline = Timeline::ordered(times, tail)?.0;
-    Some(())
+pub(super) use gif::decode as gif;
+pub(super) fn jpeg(m: &mut Media, data: &[u8], playback: bool) -> Option<()> {
+    let p = if playback && data.get(4..8) != Some(b"mjpg") {
+        crate::jpeg::photo(m, data)?
+    } else {
+        crate::jpeg::decode(data, 0)?
+    };
+    show_jpeg(m, p)
 }
-pub(super) fn jpeg(m: &mut Media, data: &[u8]) -> Option<()> {
-    let mut p = crate::jpeg::decode(data, 0)?;
+pub(super) fn show_jpeg(m: &mut Media, mut p: Picture) -> Option<()> {
     // Show what there is of a file which was cut off.
     m.recovered += u64::from(p.damaged);
     p.upright();

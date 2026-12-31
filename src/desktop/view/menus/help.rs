@@ -20,6 +20,11 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             items.push(statistics(p));
             items.push(("Check for updates…".into(), CheckUpdate, false));
             items.push(("About Bear Player".into(), Menu(M::About), false));
+            items.push(("Diagnostics…".into(), Menu(M::Diagnostics), false));
+        }
+        M::Diagnostics => {
+            items.extend(p.report().into_iter().map(|s| (s, Keep, false)));
+            items.push(("Copy report".into(), Report, false));
         }
         M::Guide => guide(items),
         M::About => {

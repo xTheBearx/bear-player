@@ -13,6 +13,13 @@ const PLANES: u32 = 4;
 const VALUES: u32 = 1;
 /// Bytes of the corners and values.
 const SIZE: u32 = 160;
+fn texture_format(sample: usize) -> u32 {
+    match sample {
+        1 => 61,
+        8 => 11,
+        _ => 56,
+    }
+}
 pub struct Device {
     planes: Vec<[Object; 2]>,
     vertex: Object,
@@ -167,7 +174,7 @@ impl Device {
         if !same {
             self.planes.clear();
             for &(_, w, h) in list {
-                let format = if sample == 1 { 61 } else { 56 };
+                let format = texture_format(sample);
                 let form = [w as u32, h as u32, 1, 1, format, 1, 0, 2, 8, 0x10000, 0];
                 // SAFETY: as above.
                 let texture = object(

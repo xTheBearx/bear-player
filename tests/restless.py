@@ -14,11 +14,34 @@ DIALOG = "#!/bin/sh\nsleep 2\n[ $(($$ % 2)) = 0 ] && echo '{film}'\nexit 0\n"
 NOTHING = "#!/bin/sh\nexit 1\n"
 
 
+def prepare(folder):
+    film, other = folder / "film.mp4", folder / "other.mkv"
+    files = ((film, "640x360", 25, 30), (other, "320x240", 24, 12))
+    for path, size, rate, seconds in files:
+        source = f"testsrc2=s={size}:r={rate}:d={seconds}"
+        make = (
+            f"-f lavfi -i {source} -f lavfi -i sine=d={seconds} "
+            "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac"
+        )
+        cmd = ["ffmpeg", "-v", "error", *make.split(), path]
+        subprocess.run(cmd, check=True)
+    tools = folder / "tools"
+    tools.mkdir()
+    commands = ("zenity", "kdialog", "curl", "gio", "xdg-open")
+    for name in (*commands, "update-mime-database"):
+        tool = tools / name
+        action = DIALOG.format(film=other) if name == "zenity" else NOTHING
+        tool.write_text(action)
+        tool.chmod(0o755)
+    return film, tools
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=8)
     parser.add_argument("--first", type=int, default=1)
     parser.add_argument("--seconds", type=int, default=25)
+    parser.add_argument("--focus", type=int, default=0)
     args = parser.parse_args()
     build = ["cargo", "test", "--release", "--locked", "--bins", "--no-run"]
     out = subprocess.run(build, cwd=ROOT, capture_output=True, text=True, check=True).stderr
@@ -29,19 +52,7 @@ def main():
     def play(seed):
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
-            film, other = folder / "film.mp4", folder / "other.mkv"
-            for path, s, r, d in ((film, "640x360", 25, 30), (other, "320x240", 24, 12)):
-                make = (
-                    f"-f lavfi -i testsrc2=s={s}:r={r}:d={d} -f lavfi -i sine=d={d} "
-                    "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac"
-                )
-                subprocess.run(["ffmpeg", "-v", "error", *make.split(), path], check=True)
-            tools = folder / "tools"
-            tools.mkdir()
-            for name in ("zenity", "kdialog", "curl", "gio", "xdg-open", "update-mime-database"):
-                tool = tools / name
-                tool.write_text(DIALOG.format(film=other) if name == "zenity" else NOTHING)
-                tool.chmod(0o755)
+            film, tools = prepare(folder)
             drivers = {} if "BEAR_SCREEN" in os.environ else {"SDL_VIDEODRIVER": "dummy"}
             environ = dict(
                 os.environ,
@@ -52,6 +63,7 @@ def main():
                 BEAR_PLAY=str(film),
                 BEAR_SEED=str(seed),
                 BEAR_SECONDS=str(args.seconds),
+                BEAR_FOCUS=str(args.focus),
                 **drivers,
             )
             environ.pop("DBUS_SESSION_BUS_ADDRESS", None)

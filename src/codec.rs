@@ -31,6 +31,8 @@ pub(crate) enum Pixels {
     Ready(Drawn),
     /// Pictures passed over on the way to another are not converted.
     Raw(Draw),
+    #[cfg(target_os = "linux")]
+    Direct(crate::DirectFrame),
 }
 impl Shot {
     /// Set the picture, now if it is wanted. `draw` queues it in some media.
@@ -59,24 +61,13 @@ impl Pixels {
         match self {
             Self::Ready(d) => Some(d),
             Self::Raw(f) => f(),
+            #[cfg(target_os = "linux")]
+            Self::Direct(frame) => frame.draw(),
         }
     }
 }
-impl Media {
-    /// Empty media with the properties that matter for a decoded picture.
-    pub(crate) fn apart(&self) -> Self {
-        Self {
-            w: self.w,
-            h: self.h,
-            fps: self.fps,
-            signal: self.signal,
-            card: self.card,
-            recovery: self.recovery,
-            capture_info: self.capture_info,
-            ..Self::default()
-        }
-    }
-}
+mod drawing;
+pub(crate) use drawing::Hardware;
 pub(crate) enum Picture {
     /// The second value is the width of length fields, zero for start codes.
     Avc(Box<avc::Decoder>, usize),

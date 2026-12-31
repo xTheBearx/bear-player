@@ -347,3 +347,5 @@ fn verify_dense_movie(path: PathBuf, count: usize) -> Result<(), String> {
     );
     Ok(())
 }
+
+mod mixed;

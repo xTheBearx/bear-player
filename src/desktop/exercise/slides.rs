@@ -10,6 +10,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
         .find(|e| extension(&e.path()) == "png")
         .unwrap()
         .path();
+    native_entries(p, dir);
     let movie = dir.join("b.y4m");
     let gif = animation(dir);
     p.ingest(vec![image.clone(), image, movie, gif], true);
@@ -203,4 +204,38 @@ fn animation(dir: &Path) -> PathBuf {
     let path = dir.join("animation.gif");
     fs::write(&path, data).unwrap();
     path
+}
+
+fn native_entries(p: &mut Player, dir: &Path) {
+    let path = dir.join("sizes.ico");
+    fs::write(&path, engine::test_photos::fixture("sizes.ico")).unwrap();
+    p.ingest(vec![path.clone()], true);
+    p.wait_ready();
+    assert!(p.zoom_key(K::Num1));
+    let pixels = |p: &Player| p.ui.picture.area((320, 240), 1.).size();
+    assert_eq!(pixels(p), (16, 16));
+    p.photo_page(0);
+    p.wait_ready();
+    assert_eq!(pixels(p), (8, 8));
+    compare_stills(p, path.clone());
+    assert!(p.zoom_key(K::Num0));
+    fs::remove_file(path).unwrap();
+}
+
+fn compare_stills(p: &mut Player, path: PathBuf) {
+    p.ui.compare.open(path);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !p.ui.compare.poll(0.).unwrap() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let r = p.ui.compare.reference.as_ref().unwrap();
+    let side = p.ui.picture.side_area((100, 90), r);
+    assert_eq!(side.size(), (16, 16));
+    assert!(p.zoom_key(K::Num0));
+    assert!(p.zoom_key(K::Plus));
+    let r = p.ui.compare.reference.as_ref().unwrap();
+    let side = p.ui.picture.side_area((100, 90), r);
+    assert_eq!(side, p.ui.picture.area((100, 90), 1.));
+    p.ui.compare.close();
 }

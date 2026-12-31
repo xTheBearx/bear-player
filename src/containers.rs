@@ -57,7 +57,7 @@ impl Media {
     /// Let a graphics card decode the video if it can. The processor takes
     /// over where it cannot.
     pub fn decode_on_card(&mut self, on: bool) {
-        self.hardware = on
+        self.hardware.enabled = on
     }
     /// The graphics card that decodes the video now, if one does.
     pub fn decoding_device(&self) -> Option<String> {

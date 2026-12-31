@@ -40,6 +40,20 @@ impl Frame {
 fn known(v: i32) -> u32 {
     if v == i32::MAX { 0 } else { v as u32 }
 }
+fn decoder_shape(sps: &super::Sps) -> Option<Shape> {
+    // The extended profile has tools that no card knows.
+    let plain = sps.format == 1 && !sps.separate && !sps.lossless;
+    if sps.profile == 88 || !plain || sps.depth != [8; 2] {
+        return None;
+    }
+    Some(Shape {
+        format: Format::Avc,
+        w: sps.cols * 16,
+        h: sps.rows * 16,
+        depth: 8,
+        kept: sps.refs.max(1) + 1,
+    })
+}
 impl Current {
     /// Have a card decode the collected slices.
     pub fn send(
@@ -51,22 +65,7 @@ impl Current {
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
         let sps = self.sps.clone();
-        // The extended profile has tools that no card knows.
-        if sps.profile == 88
-            || sps.format != 1
-            || sps.separate
-            || sps.lossless
-            || sps.depth != [8; 2]
-        {
-            return None;
-        }
-        let shape = Shape {
-            format: Format::Avc,
-            w: sps.cols * 16,
-            h: sps.rows * 16,
-            depth: 8,
-            kept: sps.refs.max(1) + 1,
-        };
+        let shape = decoder_shape(&sps)?;
         let target = card.surface(shape)?;
         self.frame.pic.surface.set(target.clone()).ok()?;
         let passes = std::mem::take(&mut self.passes);
@@ -108,9 +107,11 @@ impl Current {
         if m.capture_info {
             shot.info = Some(std::sync::Arc::new(self.inspect()))
         }
-        deliver(target, crew, wanted, shot, move |sheet| {
+        let signal = sps.signal.unwrap_or(m.signal);
+        let plain = sps.frame_only && (sps.crop[0], sps.crop[2]) == (0, 0);
+        let request = (wanted, shot, m.offer((w, h), signal, plain));
+        deliver(target, crew, request, move |sheet| {
             let planar = sheet.planar([sps.crop[0], sps.crop[2], w, h]);
-            let signal = sps.signal.unwrap_or(m.signal);
             m.sized_picture(&planar, (w, h), 8, Chroma::C420, signal)?;
             Some(m)
         })

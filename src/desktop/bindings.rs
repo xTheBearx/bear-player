@@ -4,10 +4,11 @@ use super::*;
 #[derive(Default)]
 pub struct Bindings {
     keys: Vec<(K, bool, Action)>,
+    pub(super) aliases: Vec<(K, bool, usize)>,
     wheel: [Option<Action>; 2],
 }
 
-const COMMANDS: &[(&str, Action)] = &[
+pub(super) const COMMANDS: &[(&str, Action)] = &[
     ("pause", Action::Key(K::Space)),
     ("stop", Action::Key(K::S)),
     ("next", Action::Key(K::N)),
@@ -74,6 +75,11 @@ impl Bindings {
             .rev()
             .find(|(key, modifier, _)| (*key, *modifier) == (k, ctrl))
             .map(|entry| entry.2)
+            .or_else(|| {
+                let mut aliases = self.aliases.iter();
+                let found = aliases.find(|&&(a, b, _)| (a, b) == (k, ctrl))?;
+                Some(COMMANDS.get(found.2)?.1)
+            })
     }
     pub(super) fn wheel(&self, y: i32) -> Option<Action> {
         if y == 0 {

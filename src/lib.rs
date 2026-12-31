@@ -41,6 +41,8 @@ mod flac;
 pub mod font;
 #[allow(unsafe_code)]
 mod hardware;
+#[cfg(target_os = "linux")]
+pub use hardware::direct::{DirectFrame, DmaPlane};
 #[doc(hidden)]
 pub use hardware::names as decoding_devices;
 mod hevc;
@@ -150,13 +152,13 @@ pub struct Media {
     /// Pictures stay unconverted that this graphics card can convert.
     card: color::Card,
     /// A graphics card may decode.
-    hardware: bool,
+    hardware: codec::Hardware,
     pub samples: Pcm,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     /// Still or animated image data for the first RGB frame.
     pub photo: Option<Photo>,
-    more_photos: Vec<Photo>,
+    photos: photos::State,
     pub w: usize,
     pub h: usize,
     /// Width of a pixel over its height, or 0 if unknown.
@@ -238,12 +240,12 @@ impl Default for Media {
             signal: Default::default(),
             native: None,
             card: color::Card::Nothing,
-            hardware: false,
+            hardware: Default::default(),
             samples: Pcm::default(),
             first_field: None,
             frames: vec![],
             photo: None,
-            more_photos: vec![],
+            photos: Default::default(),
             w: 0,
             h: 0,
             pixel: 0.,
@@ -279,7 +281,7 @@ impl Media {
         }
         Self::open_whole(path)
     }
-    fn open_whole(path: &std::path::Path) -> Result<Self, String> {
+    fn read_whole(path: &std::path::Path) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let mut b = Vec::new();
         let file = crate::system::MediaFile::open(path).map_err(|e| e.to_string())?;
@@ -295,6 +297,10 @@ impl Media {
         if b.len() > LIMIT {
             return Err("File exceeds 512 MiB".into());
         }
+        Ok(b)
+    }
+    fn open_whole(path: &std::path::Path) -> Result<Self, String> {
+        let b = Self::read_whole(path)?;
         Self::decode_file(&b, photos::targa(path)).ok_or_else(|| {
             let start = &b[..b.len().min(1 << 16)];
             match pcm::disguised(start).filter(|_| b.starts_with(b"RIFF")) {

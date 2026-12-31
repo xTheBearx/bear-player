@@ -3,6 +3,49 @@
 use super::*;
 use bear_player::{FrameInfo, Photo};
 
+/// Keep native detail, directory pages and audio tracks mutually exclusive.
+#[derive(Serialize, Deserialize)]
+pub(super) enum Choice {
+    Track(usize),
+    Page(usize),
+    Region([usize; 4]),
+}
+
+type OpenedMedia = (Result<Media, String>, Details);
+
+impl Choice {
+    pub(super) fn open(self, path: &Path) -> OpenedMedia {
+        let mut opened = match self {
+            Self::Page(page) => Media::playback_page(path, page),
+            Self::Region(rect) => Media::playback_region(path, rect),
+            Self::Track(track) => Media::playback_soon(path, track),
+        };
+        let details = bear_player::details(path, opened.as_mut().ok());
+        (opened, details)
+    }
+}
+
+type Message = Result<Start, String>;
+
+pub(super) fn begin(job: &Request, path: &Path, more: bool) -> Message {
+    let choice = match (job.page, job.region) {
+        (Some(i), None) => Choice::Page(i),
+        (None, Some(rect)) => Choice::Region(rect),
+        (None, None) => Choice::Track(job.track),
+        _ => return Err("Cannot combine page and region".into()),
+    };
+    Ok(Start::Media {
+        name: path
+            .file_name()
+            .ok_or("No file name")?
+            .to_string_lossy()
+            .into_owned(),
+        slide: job.slide,
+        choice,
+        rest: more,
+    })
+}
+
 /// The worker declares depth once. A frame cannot change the queue budget.
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
@@ -10,9 +53,30 @@ pub(super) struct Layout {
     pub depth: Option<u8>,
 }
 
+fn valid_pages(media: &Description) -> bool {
+    let (page, pages) = media.pages;
+    let photo = media.photo_depth.is_some();
+    if page >= pages || pages > 65535 || pages > 1 && !photo {
+        return false;
+    }
+    let Some((w, h)) = media.photo_source else {
+        return true;
+    };
+    photo && w.min(h) > 0 && w.max(h) <= 65535 && w * h <= 1 << 28
+}
+
+fn valid_info(media: &Description) -> bool {
+    let lines = &media.photo_info;
+    let valid = |s: &String| s.len() <= 256 && !s.contains(char::is_control);
+    lines.len() <= 6 && lines.iter().all(valid)
+}
+
 impl Layout {
     pub(super) fn new(media: &Description) -> ResultIo<Option<Self>> {
         let depth = media.photo_depth;
+        if !valid_pages(media) || !valid_info(media) {
+            return Err(bad());
+        }
         let oversized = media.frame_bytes() > 512 << 20;
         if let Some(d) = depth
             && (!media.video || !(1..=16).contains(&d) || oversized)
@@ -45,6 +109,10 @@ impl Layout {
             info,
             planes,
             photo: self.read_photo(src)?,
+            #[cfg(target_os = "linux")]
+            direct: None,
+            #[cfg(target_os = "linux")]
+            _slot: None,
             pixels,
         })
     }
@@ -158,6 +226,32 @@ mod tests {
         d.w = 8192;
         d.h = 8192;
         assert!(Layout::new(&d).is_err());
+    }
+
+    #[test]
+    fn page_and_source_metadata_are_bounded_before_use() {
+        let mut d = Description::new(&Media::default(), true);
+        d.video = true;
+        d.photo_depth = Some(8);
+        d.pages = (1, 2);
+        d.photo_source = Some((16320, 12240));
+        d.photo_info = vec!["Camera".to_string()];
+        assert!(Layout::new(&d).is_ok());
+        for pages in [(1, 1), (0, 0), (0, usize::MAX)] {
+            d.pages = pages;
+            assert!(Layout::new(&d).is_err());
+        }
+        d.pages = (0, 1);
+        for size in [(0, 2), (usize::MAX, 2), (65535, 65535)] {
+            d.photo_source = Some(size);
+            assert!(Layout::new(&d).is_err());
+        }
+        d.photo_source = None;
+        let long = vec!["x".repeat(257)];
+        for lines in [long, vec!["bad\n".into()], vec![String::new(); 7]] {
+            d.photo_info = lines;
+            assert!(Layout::new(&d).is_err());
+        }
     }
 
     #[test]

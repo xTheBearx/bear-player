@@ -109,7 +109,7 @@ impl Player {
         self.sound.set_track(media.replay);
         self.media = Some(media);
         self.next.cancel();
-        self.clear_preview();
+        self.reset_track();
         self.cues.clear();
         self.ui.captions.clear();
         self.marks = [None; 2];
@@ -157,6 +157,7 @@ pub fn exercise(p: &mut Player) {
         p.start(0, false);
         assert!(p.loader.details().is_none());
         p.wait_ready();
+        let cancelled = p.ui.analysis.begin();
         p.seek(12. - fade as f64 - 0.25);
         p.wait_ready();
         let start = Instant::now();
@@ -179,10 +180,9 @@ pub fn exercise(p: &mut Player) {
             assert!(start.elapsed() < Duration::from_secs(5), "fade {fade}");
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(
-            p.loader.details().unwrap().get("File", "Name"),
-            Some("second.wav")
-        );
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        let info = p.loader.details().unwrap();
+        assert_eq!(info.get("File", "Name"), Some("second.wav"));
         assert!((p.head - fade as f64).abs() < 0.001);
         assert!(p.pos <= p.head && p.head - p.pos <= lead + 1e-9);
         let m = p.media.as_ref().unwrap();

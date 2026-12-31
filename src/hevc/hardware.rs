@@ -22,6 +22,22 @@ impl Image {
         self.surface.get().map_or(u32::MAX, Surface::name)
     }
 }
+fn decoder_shape(s: &Sequence, p: &Parameters) -> Option<Shape> {
+    let depth = s.depth[0];
+    let basic = s.range == Range::default() && !p.cross;
+    let plain = basic && p.chroma_list.is_empty();
+    let plain = plain && p.skip_size == 2 && p.sao_shift == [0; 2];
+    if s.format != 1 || !matches!(s.depth, [8, 8] | [10, 10]) || !plain {
+        return None;
+    }
+    Some(Shape {
+        format: Format::Hevc,
+        w: s.w,
+        h: s.h,
+        depth,
+        kept: s.buffers.clamp(1, 16) + 1,
+    })
+}
 impl Current {
     /// Have a card decode the collected slices.
     pub fn send(
@@ -31,20 +47,9 @@ impl Current {
         crew: &Crew,
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
-        let (s, p) = (self.s.clone(), &self.p);
-        let depth = s.depth[0];
-        let plain = s.range == Range::default() && !p.cross && p.chroma_list.is_empty();
-        let plain = plain && p.skip_size == 2 && p.sao_shift == [0; 2];
-        if s.format != 1 || !matches!(s.depth, [8, 8] | [10, 10]) || !plain {
-            return None;
-        }
-        let shape = Shape {
-            format: Format::Hevc,
-            w: s.w,
-            h: s.h,
-            depth,
-            kept: s.buffers.clamp(1, 16) + 1,
-        };
+        let s = &self.s;
+        let shape = decoder_shape(s, &self.p)?;
+        let depth = shape.depth;
         let target = card.surface(shape)?;
         self.pic.image.surface.set(target.clone()).ok()?;
         let mut kept = vec![];
@@ -80,9 +85,10 @@ impl Current {
         if m.capture_info {
             shot.info = Some(self.info())
         }
-        deliver(target, crew, wanted, shot, move |sheet| {
-            let [x, y, w, h] = s.window;
-            let signal = s.signal.unwrap_or(m.signal);
+        let [x, y, w, h] = s.window;
+        let signal = s.signal.unwrap_or(m.signal);
+        let offer = m.offer((w, h), signal, (x, y) == (0, 0));
+        deliver(target, crew, (wanted, shot, offer), move |sheet| {
             let planar = sheet.planar([x, y, w, h]);
             m.picture_sized(planar.into(), depth, Chroma::C420, signal, (w, h))?;
             Some(m)

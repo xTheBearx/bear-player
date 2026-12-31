@@ -67,24 +67,6 @@ impl Current {
         let depth = self.s.depth;
         let [x, y, w, h] = self.p.crop(&self.s)?;
         let (dx, dy) = self.s.sub();
-        let size = if depth > 8 { 2 } else { 1 };
-        let mut bytes = Vec::with_capacity(w * h * 3 * size);
-        for (c, plane) in self.pic.planes.iter().enumerate() {
-            let (dx, dy) = if c == 0 { (0, 0) } else { (dx, dy) };
-            let rows = plane.data.chunks_exact(plane.stride);
-            for row in rows.skip(y >> dy).take(h >> dy) {
-                let row = &row[x >> dx..(x + w) >> dx];
-                if depth == 8 {
-                    bytes.extend(row.iter().map(|&v| v as u8))
-                } else {
-                    let start = bytes.len();
-                    bytes.resize(start + 2 * row.len(), 0);
-                    for (b, v) in bytes[start..].chunks_exact_mut(2).zip(row) {
-                        b.copy_from_slice(&v.to_le_bytes())
-                    }
-                }
-            }
-        }
         let mut signal = self.s.signal.unwrap_or(m.signal);
         let chroma = match self.s.format {
             0 => Chroma::Mono,
@@ -95,6 +77,22 @@ impl Current {
         };
         if signal.matrix == usize::MAX {
             signal.matrix = 0
+        }
+        let mut bytes = crate::planar::packed(chroma, depth, (w, h));
+        let mut tail = bytes.as_mut_slice();
+        for (c, plane) in self.pic.planes.iter().enumerate() {
+            let (dx, dy) = if c == 0 { (0, 0) } else { (dx, dy) };
+            let offset = (y >> dy) * plane.stride + (x >> dx);
+            let visible = crate::planar::Plane {
+                data: plane.data.get(offset..)?,
+                stride: plane.stride,
+                w: w >> dx,
+                h: h >> dy,
+            };
+            tail = visible.write(tail, depth)?;
+        }
+        if !tail.is_empty() {
+            return None;
         }
         m.picture_sized(bytes.into(), depth, chroma, signal, (w, h))
     }

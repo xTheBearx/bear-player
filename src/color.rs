@@ -145,25 +145,9 @@ fn best() -> Row {
     }
     scalar
 }
+pub(crate) mod parallel;
 pub fn rgb420(data: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let stride = w.div_ceil(2);
-    let (y, chroma) = data.split_at(w * h);
-    let (u, v) = chroma.split_at(stride * h.div_ceil(2));
-    let mut out = vec![0; w * h * 3];
-    let row = best();
-    for (i, pixels) in out.chunks_exact_mut(w * 3).enumerate() {
-        let off = (i / 2) * stride;
-        // best() checked ISA support; all memory accesses are slice bounded.
-        unsafe {
-            row(
-                &y[i * w..][..w],
-                &u[off..][..stride],
-                &v[off..][..stride],
-                pixels,
-            )
-        }
-    }
-    out
+    parallel::rgb(data, w, h, parallel::workers(w * h))
 }
 #[test]
 fn compare_rows() {
@@ -272,7 +256,7 @@ pub struct Planes {
     even: bool,
 }
 /// Length of the tag.
-const TAG: usize = 8;
+pub(crate) const TAG: usize = 8;
 /// What a program needs to know to show planes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recipe {

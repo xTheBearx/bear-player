@@ -1,10 +1,14 @@
 //! Decoding by the graphics card. The decoders of the program read the
 //! headers and keep the references; what the card has to know of a picture is
 //! written down by the `hardware` module of each of them. Finished pictures
-//! are copied back to memory, so that everything after them stays the same.
+//! can be exported directly or read back for ordinary playback.
+#[cfg(target_os = "linux")]
+pub(crate) mod direct;
+#[cfg(target_os = "linux")]
+type DmaBuffers = [crate::DmaPlane; 2];
 use crate::Media;
-use crate::codec::Shot;
-use crate::pool::{Crew, Ticket};
+mod offers;
+pub(crate) use offers::deliver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 #[cfg(windows)]
@@ -71,13 +75,17 @@ pub(crate) struct Sheet {
 /// Waits for the end of the work and gives the picture.
 type Reading = Box<dyn FnOnce() -> Option<Sheet> + Send>;
 /// A decoder on the card with a fixed set of pictures.
-trait Machine: Send + Sync {
+trait Machine: Send + Sync + std::panic::RefUnwindSafe {
     /// Begin to decode into a picture.
     fn submit(&self, slot: usize, buffers: &[Buffer]) -> Option<()>;
     /// Number by which descriptions refer to a picture.
     fn name(&self, slot: usize) -> u32;
     /// Ask for the samples of a picture after what was submitted so far.
     fn read(&self, slot: usize) -> Option<Reading>;
+    #[cfg(target_os = "linux")]
+    fn export(&self, _: usize, _: (usize, usize)) -> Option<DmaBuffers> {
+        None
+    }
 }
 /// A card, or what the system has instead.
 trait Device: Send + Sync {
@@ -140,27 +148,6 @@ impl Surface {
     fn within(&self, pool: &Arc<Pool>) -> bool {
         Arc::ptr_eq(&self.0.pool, pool)
     }
-}
-/// Give a finished picture to a job that copies and draws it. Pictures passed
-/// over are copied only when they are needed after all.
-pub(crate) fn deliver(
-    surface: Surface,
-    crew: &Crew,
-    wanted: bool,
-    mut shot: Shot,
-    draw: impl FnOnce(Sheet) -> Option<Media> + Send + 'static,
-) -> Option<Ticket<Shot>> {
-    let reading = if wanted { Some(surface.read()?) } else { None };
-    Some(crew.run(move |_| {
-        shot.show(wanted, move || {
-            let sheet = match reading {
-                Some(r) => r(),
-                None => surface.read()?(),
-            };
-            draw(sheet?)
-        })?;
-        Some(shot)
-    }))
 }
 /// Pictures which are decoded ahead of the one that is shown. States kept to
 /// go back to may hold references longer.

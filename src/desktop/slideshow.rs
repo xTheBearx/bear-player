@@ -8,6 +8,8 @@ const PLAY_INTERVAL: usize = 4; // Five seconds per picture.
 
 impl Player {
     pub(crate) fn reset_track(&mut self) {
+        self.ui.tiles.reset();
+        self.ui.analysis.reset();
         self.clear_preview();
         self.ui.scrub = false;
         if self.ui.focus == Some(Dial::Interval) {
@@ -25,6 +27,7 @@ impl Player {
 
     pub(crate) fn open_slide(&mut self, media: &mut Playback) {
         if media.still {
+            self.ui.picture.refresh_native(media);
             self.loader.time_slide(media);
             self.playing &= self.loader.interval != 0;
             self.audio.pause();

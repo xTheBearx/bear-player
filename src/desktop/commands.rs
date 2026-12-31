@@ -2,6 +2,7 @@
 
 use super::*;
 mod guard;
+mod routing;
 
 impl Player {
     pub(super) fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
@@ -19,7 +20,7 @@ impl Player {
             self.ui.pending_playlist = None;
         }
 
-        self.dispatch(a, c, old, page)?;
+        self.dispatch(a, c, (old, page))?;
         // The sound can be paused or moved while it is compared.
         if old == Some(Menu::Sound) && matches!(a, Action::Key(_) | Action::Skip(_)) {
             self.ui.menu = old
@@ -28,148 +29,6 @@ impl Player {
             self.ui.focus = None
         }
         Ok(())
-    }
-
-    fn dispatch(
-        &mut self,
-        a: Action,
-        c: &mut WindowCanvas,
-        old: Option<Menu>,
-        page: usize,
-    ) -> Result<(), String> {
-        use Action as A;
-        match a {
-            A::Menu(m) => self.open_menu(m, old),
-            A::Playlist(_) | A::Scan | A::Keep | A::Slide(_) | A::Line | A::Beside(_) => {
-                self.menu_action(a, old, page)
-            }
-            A::Tab(_)
-            | A::CloseTab(_)
-            | A::Sort(_)
-            | A::Watch
-            | A::Filter(_)
-            | A::Name(_)
-            | A::Store(_)
-            | A::Saved(_)
-            | A::Mark(_) => self.library_action(a),
-            A::AddAddress | A::Browse(_) | A::Back | A::Connect(_) | A::Buffer => {
-                self.network_action(a)
-            }
-            A::Sound(_) | A::Channels(_) | A::Device(_) | A::Audio(_) => self.audio_action(a, page),
-            A::Adjust(_) | A::Card | A::Decode => self.video_action(a, page),
-            A::Key(K::F5 | K::F6)
-            | A::Style(_)
-            | A::Second(_)
-            | A::Jump(_)
-            | A::Sync(_)
-            | A::Subtitle(_) => self.caption_action(a),
-            A::Key(K::Y | K::U | K::F) => self.window_action(a, c)?,
-            A::Key(_) => self.play_key(a),
-            A::Group(_)
-            | A::FileType(_)
-            | A::ResetSelection
-            | A::ApplyDefaults
-            | A::CheckUpdate
-            | A::InstallUpdate => self.settings_action(a, old),
-            A::SelectLook(_)
-            | A::Accent(_)
-            | A::Size(_)
-            | A::SkipMissing
-            | A::Remember(_)
-            | A::Forget => self.history_action(a),
-            A::View(_) | A::ToggleQueue | A::Details | A::Copy => self.view_action(a, c),
-            A::Drop(i) if i == self.idx => self.action(A::Remove, c)?,
-            A::Drop(_)
-            | A::Dialog(_)
-            | A::Recent(_)
-            | A::DiscButton(_)
-            | A::Chapter(_)
-            | A::Skip(_)
-            | A::Track(_)
-            | A::Reload
-            | A::Repair(_)
-            | A::Clear
-            | A::Remove => self.queue_action(a),
-            A::Seek | A::Interval | A::Hide | A::Volume => (),
-        }
-        Ok(())
-    }
-
-    fn open_menu(&mut self, m: Menu, old: Option<Menu>) {
-        if m == Menu::Devices && old != Some(m) {
-            self.refresh_devices();
-        }
-        if m == Menu::Defaults {
-            self.ui.defaults.selected.clear();
-            self.ui.defaults.group = 0;
-        }
-        if m == Menu::Disc {
-            self.ui.disc_revision = self.ui.disc_revision.wrapping_add(1);
-            (self.ui.disc, self.ui.disc_picture) = self
-                .list
-                .get(self.idx)
-                .map(|p| self.ui.navigation.presentation(p, self.pos))
-                .unwrap_or_default();
-        }
-        if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {
-            self.discover()
-        }
-        if m == Menu::Bookmark {
-            self.ui.lib.input.clear();
-        }
-        self.ui.append = false;
-        if m == Menu::Search {
-            self.ui.offset = 0;
-            self.ui.facts = false;
-            if self.ui.full {
-                self.ui.over = Some(false)
-            } else {
-                self.ui.collapsed = false
-            }
-        }
-
-        if old != Some(m) {
-            self.ui.menu = Some(m)
-        }
-    }
-
-    fn menu_action(&mut self, a: Action, old: Option<Menu>, page: usize) {
-        match a {
-            Action::Playlist(choice) if old == Some(Menu::Playlist) => {
-                if let Some(batch) = self.ui.pending_playlist.take() {
-                    self.finish_playlist(batch, choice);
-                }
-            }
-            Action::Scan => {
-                let enabled = !crate::antivirus::enabled();
-                crate::antivirus::set(enabled);
-                // The next track may already have been buffered under the
-                // previous setting. Reopen it under the new scan policy.
-                self.next.cancel();
-                self.ui.capture.clear_preview();
-                if let Some(path) = self.list.get(self.idx) {
-                    self.loader.reopen_pending(path);
-                }
-                self.msg = if enabled {
-                    "Scan before playback is on for this session"
-                } else {
-                    "Scan before playback is off for this session"
-                }
-                .into();
-                self.ui.page = page;
-                self.ui.menu = old
-            }
-            Action::Keep | Action::Slide(_) | Action::Line | Action::Beside(_) => {
-                if let Action::Beside(side) = a {
-                    self.ui.beside.open = Some(side)
-                }
-                self.ui.menu = old;
-                self.ui.page = page
-            }
-            Action::Playlist(_) => (),
-
-            _ => unreachable!("wrong menu_action action"),
-        }
     }
 
     fn library_action(&mut self, a: Action) {

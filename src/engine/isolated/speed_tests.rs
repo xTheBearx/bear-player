@@ -7,13 +7,7 @@ use super::*;
 #[ignore = "requires BEAR_TEST_WORKER, and a film by BEAR_FILM to measure"]
 fn pictures_per_second() {
     let path = PathBuf::from(std::env::var_os("BEAR_FILM").unwrap());
-    let job = Request {
-        slide: 5.,
-        cancel: Arc::default(),
-        path: path.clone(),
-        track: 0,
-        reply: mpsc::channel().0,
-    };
+    let job = Request::preview(&path);
     for card in [Card::Nothing, Card::Any] {
         for worker in [false, true] {
             let mut m = if worker {

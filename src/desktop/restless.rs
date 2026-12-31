@@ -2,6 +2,7 @@
 // chooses at random, loses the mouse button to another program and comes back.
 // The window has to answer all the time, and the film has to go on.
 use super::*;
+pub(super) mod focus;
 use sdl2::{
     event::WindowEvent,
     keyboard::{Mod, Scancode},
@@ -445,12 +446,7 @@ fn restless() {
         std::process::exit(4)
     }));
     let work = std::thread::spawn(move || {
-        while BEAT.lock().unwrap().is_none() {
-            std::thread::sleep(Duration::from_millis(10))
-        }
-        hand.until("The film does not open", |b| b.ready);
-        hand.rest(300);
-        hand.known(&film);
+        hand.exercise_focus(&film);
         let (start, mut rounds) = (Instant::now(), 0);
         while hand.fault.is_none() && start.elapsed() < Duration::from_secs(seconds) {
             hand.trail.clear();

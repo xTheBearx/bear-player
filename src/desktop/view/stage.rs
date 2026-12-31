@@ -56,7 +56,7 @@ pub(super) fn stage(
             }
         }
     }
-    Ok(())
+    transitions::draw(surface, c, p)
 }
 
 fn audio(
@@ -202,42 +202,51 @@ fn video(
         p.ui.picture
             .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
     let area = p.ui.picture.area((w, h), ratio);
-    let (a, b) = area.size();
     let place = p.ui.picture.place(m.w, m.h);
-    // Software renderers otherwise convert the entire source texture
-    // before shrinking it to the viewport. Sample only visible pixels.
-    let (source_w, source_h) = (width, height);
-    let shrink = width > 2 * a as usize && height > 2 * b as usize && c.info().name == "software";
-    let (width, height) = if shrink {
-        (a as usize, b as usize)
-    } else {
-        (width, height)
-    };
+    #[cfg(target_os = "linux")]
+    if direct::show_shared(surface, c, p, (area, place)) {
+        inspect(c, f, p, m, zoom::units(area));
+        return Ok(());
+    }
+    let source = (width, height);
     let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
     let program = m.planes.filter(|p| p.basic().is_none());
 
     let image = Image {
         data,
-        source: (source_w, source_h),
-        target: (width, height),
+        source,
+        target: texture_size(c, area, source),
         area,
         place,
         key,
     };
+    let native = deep::show(surface, c, p, area);
     if let Some(planes) = program {
         image.program(surface, c, planes);
         if surface.failed {
             // draw_film will retry this frame through SDL.
             return Ok(());
         }
-    } else {
+    } else if !native {
         image.sdl(surface, c, p)?;
     }
-    surface.remember(&p.list[p.idx], area, place, program.is_some());
+    surface.remember(&p.list[p.idx], area, place, native || program.is_some());
+    navigator::draw(surface, c, p, (area, (w, h)))?;
     inspect(c, f, p, m, zoom::units(area));
 
     comparison(surface, c, f, p, m, (half, units), inside)?;
     Ok(())
+}
+
+// Software rendering otherwise converts the entire source texture first.
+type Size = (usize, usize);
+fn texture_size(c: &WindowCanvas, area: Rect, size: Size) -> Size {
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    if size.0 > 2 * w && size.1 > 2 * h && c.info().name == "software" {
+        (w, h)
+    } else {
+        size
+    }
 }
 
 impl Image<'_> {
@@ -364,32 +373,8 @@ fn comparison(
     let (w, h) = (zoom::at(half), inside.1);
     let reference = p.ui.compare.reference.as_ref();
     if let Some(r) = reference {
+        reference::draw(surface, c, p, (w, h, inside.0 - w))?;
         fill(c, rect(half - 1, 0, 2, units), GRAY);
-        if p.ui.compare.ready
-            && let Some(pixels) = r.frames.first()
-        {
-            let scale = (w as f64 / r.w as f64).min(h as f64 / r.h as f64);
-            let rw = (r.w as f64 * scale).round().max(1.) as i32;
-            let rh = (r.h as f64 * scale).round().max(1.) as i32;
-            if surface.second.as_ref().is_none_or(|t| {
-                let q = t.query();
-                q.width != r.w as u32 || q.height != r.h as u32
-            }) {
-                surface.second = Some(
-                    surface
-                        .creator
-                        .create_texture_streaming(PixelFormatEnum::RGB24, r.w as u32, r.h as u32)
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-            let tex = surface.second.as_mut().unwrap();
-            upload(tex, pixels, r.w * 3)?;
-            c.copy(
-                &*tex,
-                None,
-                rect(w + (inside.0 - w - rw) / 2, (h - rh) / 2, rw, rh),
-            )?;
-        }
         for (x, title, i) in [
             (0, filename(&p.list[p.idx]), m.shown),
             (half, p.ui.compare.title.clone(), r.shown),

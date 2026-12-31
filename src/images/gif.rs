@@ -1,10 +1,11 @@
 //! Composite GIF rectangles and dispose colour and opacity together.
 
 use super::{LIMIT, Media, Photo, blocks, lzw, table, take, word};
+use crate::{Timeline, index, photos::Animation};
 
-pub(super) struct Canvas<'a> {
-    global: &'a [u8],
-    background: &'a [u8],
+struct Canvas {
+    global: Vec<u8>,
+    background: [u8; 3],
     rgb: Vec<u8>,
     alpha: Vec<u8>,
     control: Control,
@@ -17,18 +18,18 @@ struct Control {
     delay: usize,
 }
 
-struct Tile<'a> {
+struct Tile {
     x: usize,
     y: usize,
     cols: usize,
     rows: usize,
     interlaced: bool,
-    palette: &'a [u8],
+    palette: Vec<u8>,
     values: Vec<u8>,
 }
 
-impl<'a> Tile<'a> {
-    fn read(b: &mut &'a [u8], m: &Media, global: &'a [u8]) -> Option<Self> {
+impl Tile {
+    fn read(b: &mut &[u8], m: &Media, global: &[u8]) -> Option<Self> {
         let d = take(b, 9)?;
         let (x, y) = (word(d, 0)?, word(d, 2)?);
         let (cols, rows) = (word(d, 4)?, word(d, 6)?);
@@ -43,7 +44,7 @@ impl<'a> Tile<'a> {
             cols,
             rows,
             interlaced: d[8] & 64 != 0,
-            palette: if local.is_empty() { global } else { local },
+            palette: if local.is_empty() { global } else { local }.to_vec(),
             values: lzw(&blocks(b)?, bits, cols * rows)?,
         })
     }
@@ -60,8 +61,8 @@ impl<'a> Tile<'a> {
     }
 }
 
-impl<'a> Canvas<'a> {
-    pub(super) fn new(m: &mut Media, b: &mut &'a [u8]) -> Option<Self> {
+impl Canvas {
+    fn new(m: &mut Media, b: &mut &[u8]) -> Option<Self> {
         let header = take(b, 13)?;
         if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
             return None;
@@ -71,18 +72,19 @@ impl<'a> Canvas<'a> {
         let bg = header[11] as usize * 3;
         let background = global.get(bg..bg + 3).unwrap_or(&[0, 0, 0]);
         Some(Self {
-            global,
-            background,
+            global: global.to_vec(),
+            background: background.try_into().ok()?,
             rgb: background.repeat(m.w * m.h),
             alpha: vec![255; m.w * m.h],
             control: Control::default(),
         })
     }
 
-    pub(super) fn extension(&mut self, b: &mut &[u8]) -> Option<()> {
+    fn extension(&mut self, b: &mut &[u8]) -> Option<()> {
         let kind = take(b, 1)?[0];
-        let ext = blocks(b)?;
         if kind == 0xf9 {
+            let len = take(b, 1)?[0] as usize;
+            let ext = take(b, len)?;
             let flags = *ext.first()?;
             self.control = Control {
                 disposal: (flags >> 2) & 7,
@@ -91,38 +93,37 @@ impl<'a> Canvas<'a> {
                 } else {
                     None
                 },
-                delay: word(&ext, 1)?,
+                delay: word(ext, 1)?,
             };
         }
-        Some(())
+        // Application and comment blocks need no allocation.
+        skip_blocks(b)
     }
 
-    pub fn frame(&mut self, m: &mut Media, b: &mut &'a [u8]) -> Option<f64> {
+    fn draw(&mut self, m: &mut Media, b: &mut &[u8], save: bool) -> Option<()> {
         let count = m.frames.len() + 1;
-        if count * m.w * m.h * 4 > LIMIT || count > 100_000 {
+        if m.w * m.h * 4 > LIMIT / count || count > 100_000 {
             return None;
         }
-        let tile = Tile::read(b, m, self.global)?;
+        let tile = Tile::read(b, m, &self.global)?;
         let control = std::mem::take(&mut self.control);
         let clear = control.transparent.is_some();
-        if count == 1 && clear {
+        if count == 1 && m.origin == 0 && clear {
             self.alpha.fill(0);
             self.rgb.fill(0);
         }
         let restore = control.disposal == 3;
         let saved = restore.then(|| (self.rgb.clone(), self.alpha.clone()));
         self.paint(m.w, &tile, control.transparent)?;
-        self.capture(m);
+        if save {
+            self.capture(m);
+        }
         if let Some(old) = saved {
             (self.rgb, self.alpha) = old;
         } else if control.disposal == 2 {
             self.clear(m.w, &tile, clear);
         }
-        Some(if control.delay == 0 {
-            0.1
-        } else {
-            control.delay as f64 / 100.
-        })
+        Some(())
     }
 
     fn paint(&mut self, w: usize, tile: &Tile, skip: Option<u8>) -> Option<()> {
@@ -160,7 +161,7 @@ impl<'a> Canvas<'a> {
         let color = if transparent {
             &[0, 0, 0]
         } else {
-            self.background
+            &self.background
         };
         for row in tile.y..tile.y + tile.rows {
             let first = row * w + tile.x;
@@ -170,4 +171,102 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+}
+
+impl Canvas {
+    /// Walk the sub-block structure without decompressing the image data.
+    fn timing(&mut self, mut b: &[u8]) -> Option<Vec<f64>> {
+        let mut delays = vec![];
+        loop {
+            index::active()?;
+            match take(&mut b, 1)?[0] {
+                0x3b => break,
+                0x21 => self.extension(&mut b)?,
+                0x2c if delays.len() < 100_000 => {
+                    let d = take(&mut b, 9)?;
+                    table(&mut b, d[8])?;
+                    take(&mut b, 1)?;
+                    skip_blocks(&mut b)?;
+                    let control = std::mem::take(&mut self.control);
+                    let delay = control.delay as f64 / 100.;
+                    delays.push(if delay == 0. { 0.1 } else { delay });
+                }
+                _ => return None,
+            }
+        }
+        self.control = Control::default();
+        Some(delays)
+    }
+
+    fn next(&mut self, m: &mut Media, b: &mut &[u8], save: bool) -> Option<()> {
+        loop {
+            index::active()?;
+            match take(b, 1)?[0] {
+                0x21 => self.extension(b)?,
+                0x2c => return self.draw(m, b, save),
+                _ => return None,
+            }
+        }
+    }
+}
+
+fn skip_blocks(b: &mut &[u8]) -> Option<()> {
+    loop {
+        let len = take(b, 1)?[0] as usize;
+        if len == 0 {
+            return Some(());
+        }
+        take(b, len)?;
+    }
+}
+
+pub(crate) fn decode(bytes: &[u8], playback: bool) -> Option<Media> {
+    let mut m = Media::default();
+    let mut b = bytes;
+    let mut canvas = Canvas::new(&mut m, &mut b)?;
+    let delays = canvas.timing(b)?;
+    let size = (m.w as u32, m.h as u32);
+    if Animation::needed(size, 8, delays.len(), playback)? {
+        return play(b, canvas, m, delays);
+    }
+    let mut times = vec![];
+    let mut elapsed = 0.;
+    for &delay in &delays {
+        times.push(elapsed);
+        canvas.next(&mut m, &mut b, true)?;
+        elapsed += delay;
+    }
+    let tail = if delays.len() == 1 {
+        5.
+    } else {
+        *delays.last()?
+    };
+    m.timeline = Timeline::ordered(times, tail)?.0;
+    Some(m)
+}
+
+fn play(b: &[u8], mut c: Canvas, m: Media, delays: Vec<f64>) -> Option<Media> {
+    let (w, h) = (m.w, m.h);
+    let blocks = b.to_vec();
+    let (mut at, mut cursor) = (0, 0);
+    Animation::start(delays.into_iter(), move |i| {
+        let mut m = Media::default();
+        m.dimensions(w, h, 10.)?;
+        if i < cursor {
+            for pixel in c.rgb.as_chunks_mut::<3>().0 {
+                *pixel = c.background;
+            }
+            c.alpha.fill(255);
+            c.control = Control::default();
+            (at, cursor) = (0, 0);
+        }
+        let mut b = &blocks[at..];
+        while cursor <= i {
+            m.origin = cursor;
+            c.next(&mut m, &mut b, cursor == i)?;
+            at = blocks.len() - b.len();
+            cursor += 1;
+        }
+        Some(m)
+    })
 }

@@ -12,15 +12,9 @@ fn worker_starts_by_a_part() {
     let film = whole.timeline.clone();
     let (fps, end) = (whole.fps, whole.duration());
     let report = Mutex::default();
-    let job = Request {
-        slide: 5.,
-        cancel: Arc::default(),
-        path: path.clone(),
-        track: 0,
-        reply: mpsc::channel().0,
-    };
+    let job = Request::preview(&path);
     let mut m = load(&job, &report, true).unwrap();
-    assert!(m.facts.is_some(), "not opened by a part");
+    assert!(m.metadata.facts.is_some(), "not opened by a part");
     assert!((m.duration() - end).abs() < 0.2);
     let first = report.into_inner().unwrap().unwrap();
     assert_eq!(first.get("Video", "Pictures"), None);
@@ -71,6 +65,6 @@ fn worker_starts_by_a_part() {
     assert_eq!(m.timeline.duration(0, fps), film.duration(0, fps));
     // Readers of single pictures leave the rest alone.
     let mut m = load(&job, &Mutex::default(), false).unwrap();
-    assert!(m.facts.is_none());
+    assert!(m.metadata.facts.is_none());
     play(&mut m, end * 0.6, 3);
 }

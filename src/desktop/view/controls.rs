@@ -261,13 +261,13 @@ impl Bar<'_> {
             left + (width as f64 * part.clamp(0., 1.)) as i32
         };
         let x = place(p.pos);
+        p.ui.analysis
+            .bars(self.c, rect(left, y, width, 1), theme.edge);
         fill(self.c, rect(left, y - 1, width, 3), theme.outline);
         if x > left {
             fill(self.c, rect(left, y - 1, x - left, 3), theme.accent)
         }
-        if duration > 0.
-            && let Some(m) = &p.media
-        {
+        if let Some(m) = p.media.as_ref().filter(|_| duration > 0.) {
             // Parts of the file that are not there.
             for &(a, z) in &m.missing {
                 let (a, z) = (place(a), place(z).max(place(a) + 2));

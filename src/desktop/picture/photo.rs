@@ -2,6 +2,7 @@
 
 use super::*;
 
+type Size = (i32, i32);
 const MAXIMUM: i32 = 800;
 const STEP: i32 = 25;
 
@@ -43,6 +44,7 @@ impl Background {
 pub(super) struct View {
     pub(super) active: bool,
     steps: i32,
+    native: Option<[i32; 2]>,
     // Fractions of the magnified image, independent of DPI and window size.
     offset: [f64; 2],
     held: Option<(i32, i32)>,
@@ -59,6 +61,7 @@ impl View {
 
     pub(super) fn reset(&mut self) {
         self.steps = 0;
+        self.native = None;
         self.offset = [0.; 2];
         self.held = None;
     }
@@ -80,6 +83,7 @@ impl View {
     }
 
     pub(super) fn zoom(&mut self, value: i32) {
+        self.native = None;
         self.steps = (value.clamp(100, MAXIMUM) - 100) / STEP;
         if self.steps == 0 {
             self.reset();
@@ -87,6 +91,9 @@ impl View {
     }
 
     fn lengths(self, (w, h): (i32, i32), ratio: f64) -> [i32; 2] {
+        if let Some(size) = self.native {
+            return size;
+        }
         let width = w.min((h as f64 * ratio).round() as i32);
         let height = h.min((w as f64 / ratio).round() as i32);
         [width, height].map(|n| (n.max(1) * self.scale() + 50) / 100)
@@ -152,7 +159,7 @@ impl Picture {
     }
 
     pub(in crate::desktop) fn grab_photo(&mut self, x: i32, y: i32) {
-        if self.photo.steps > 0 {
+        if self.photo.steps > 0 || self.photo.native.is_some() {
             self.photo.held = Some((x, y));
         }
     }
@@ -166,6 +173,10 @@ impl Player {
     pub(in crate::desktop) fn zoom_key(&mut self, key: K) -> bool {
         if !self.ui.picture.photo.active || self.media.is_none() {
             return false;
+        }
+        if key == K::Num1 || key == K::Kp1 {
+            self.actual_pixels();
+            return true;
         }
         let current = self.ui.picture.photo.scale();
         let value = match key {
@@ -200,8 +211,12 @@ impl Player {
             return false;
         };
         let ratio = picture.ratio(m);
-        let size = (film.width() as i32, film.height() as i32);
-        let delta = [x - left, y - top];
+        let halves = if self.ui.compare.active() { 2 } else { 1 };
+        let size = (
+            zoom::at(film.width() as i32) / halves,
+            zoom::at(film.height() as i32),
+        );
+        let delta = [zoom::at(x - left), zoom::at(y - top)];
         picture.photo.move_by(delta, size, ratio);
         picture.photo.held = Some((x, y));
         if delta != [0, 0] {
@@ -266,4 +281,81 @@ mod tests {
         p.photo.active = false;
         assert_eq!((p.zoom(), p.zoom_limit()), (175, 200));
     }
+}
+
+impl Picture {
+    pub(in crate::desktop) fn fit(&mut self) {
+        self.photo.reset();
+    }
+
+    pub(in crate::desktop) fn detail(&self, m: &Playback) -> Picture {
+        let mut copy = Picture {
+            photo: self.photo,
+            ..Picture::default()
+        };
+        copy.reveal(0, m, &m.frames[0]);
+        copy
+    }
+
+    pub(in crate::desktop) fn refresh_native(&mut self, m: &Playback) {
+        if self.native() && m.pages.1 > 1 {
+            let (w, h) = self.window(m.w, m.h);
+            self.photo.reset();
+            self.photo.native = Some([w as i32, h as i32]);
+            if self.turns % 2 == 1 {
+                self.rotate_native();
+            }
+        }
+    }
+
+    pub(in crate::desktop) fn native(&self) -> bool {
+        self.photo.native.is_some()
+    }
+
+    pub(super) fn rotate_native(&mut self) {
+        if let Some(size) = &mut self.photo.native {
+            size.swap(0, 1);
+        }
+    }
+
+    pub(in crate::desktop) fn side_area(&self, wh: Size, m: &Playback) -> Rect {
+        let mut v = self.photo;
+        if v.native.is_some() {
+            v.native = Some([m.w as i32, m.h as i32]);
+        }
+        v.area(wh, m.w as f64 / m.h as f64)
+    }
+}
+
+impl Player {
+    pub(in crate::desktop) fn actual_pixels(&mut self) {
+        let Some(m) = &self.media else { return };
+        if !self.is_photo() {
+            return;
+        }
+        let pic = &mut self.ui.picture;
+        pic.photo.reset();
+        let full = m
+            .photo_source
+            .filter(|_| m.pages.1 == 1 && pic.aligned() && !pic.toned());
+        let (w, h) = full.unwrap_or_else(|| pic.window(m.w, m.h));
+        pic.photo.native = Some([w as i32, h as i32]);
+        if pic.turns % 2 == 1 {
+            pic.rotate_native();
+        }
+        if m.photo_source.is_some() && full.is_none() {
+            self.msg = "Actual pixels of reduced preview".into();
+        }
+    }
+}
+
+#[test]
+fn actual_pixels_do_not_follow_fit_or_interface_scale() {
+    let mut v = View::new(true);
+    v.native = Some([3000, 1800]);
+    for (w, h) in [(200, 150), (4000, 3900)] {
+        assert_eq!(v.area((w, h), 5. / 3.).size(), (3000, 1800));
+    }
+    v.zoom(100);
+    assert_eq!(v.area((200, 150), 5. / 3.).size(), (200, 120));
 }

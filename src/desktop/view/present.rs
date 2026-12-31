@@ -1,7 +1,10 @@
 //! Compose the frame and publish the hit targets for the next input pass.
 
 use super::menus;
+#[path = "toolbar.rs"]
+mod toolbar;
 use super::*;
+use toolbar::transport;
 
 #[derive(Default)]
 struct Targets {
@@ -9,6 +12,19 @@ struct Targets {
     titles: Vec<(Rect, Menu)>,
     scroll: usize,
     track: (i32, i32, i32),
+}
+
+fn fallback(surface: &mut Surface, p: &mut Player) {
+    surface.uploaded = None;
+    surface.program = None;
+    #[cfg(target_os = "linux")]
+    if p.retry_pixels() {
+        return;
+    }
+    p.ui.card = bear_player::Card::Fixed;
+    if let Some(m) = &mut p.media {
+        m.keep_planes(p.ui.card)
+    }
 }
 
 struct Frame {
@@ -59,27 +75,18 @@ impl Frame {
         p: &mut Player,
         theme: Theme,
     ) -> Result<(), String> {
-        let Self {
-            size: (w, h),
-            top,
-            side,
-            vh,
-            ..
-        } = *self;
+        let (w, h) = self.size;
+        let (top, side, vh) = (self.top, self.side, self.vh);
         let ui = &p.ui;
         let full = ui.full;
         let film = rect(0, top, w - side, vh);
         c.set_viewport(zoom::area(film));
         let bar = floating_bar(w, h);
         let lift = if full && !ui.hidden { h - bar.y() } else { 0 };
+        transitions::prepare(surface, p);
         stage(surface, c, f, p, (w - side, vh), lift, theme)?;
         if std::mem::take(&mut surface.failed) {
-            // The program does not work here. SDL can still do its part.
-            p.ui.card = bear_player::Card::Fixed;
-            surface.program = None;
-            if let Some(m) = &mut p.media {
-                m.keep_planes(p.ui.card)
-            }
+            fallback(surface, p);
             stage(surface, c, f, p, (w - side, vh), lift, theme)?
         }
         c.set_viewport(None);
@@ -128,14 +135,15 @@ impl Frame {
         places: &mut Vec<(Menu, i32)>,
         titles: &mut Vec<(Rect, Menu)>,
     ) {
-        let (w, _) = self.size;
-        let (f, theme, ui, show) = (b.f, b.theme, &p.ui, self.show);
+        let (w, show) = (self.size.0, self.show);
+        let (f, theme, ui) = (b.f, b.theme, &p.ui);
         fill(b.c, rect(0, 0, w, 56), theme.chrome);
         look::line(b.c, (0, 27), (w, 27), theme.edge);
         look::line(b.c, (0, 55), (w, 55), theme.edge);
         let mut x = 4;
         let open = ui.menu.map(home);
         for (menu, name) in TITLES {
+            let name = p.menu_title(menu, name);
             let r = rect(x, 1, measure(f, name, TEXT) + 18, 26);
             places.push((menu, x));
             titles.push((r, menu));
@@ -153,28 +161,7 @@ impl Frame {
             let n = measure(f, &name, TEXT).min(w - x - 40);
             label(b.c, f, &name, (w - n - 12, 18), TEXT, theme.name, n + 4)
         }
-        let views = [
-            (Some(Icon::Split), "Split", Action::View(Layout::Split)),
-            (Some(Icon::Cinema), "Cinema", Action::View(Layout::Cinema)),
-            (
-                Some(Icon::Compact),
-                "Compact",
-                Action::View(Layout::Compact),
-            ),
-        ];
-        b.switch((6, 29, 25), &views, None, &ui.pills[0]);
-        let n = measure(f, "Details", TEXT) + 40;
-        b.tab(
-            w - n,
-            28,
-            Icon::Details,
-            "Details",
-            Action::Details,
-            ui.facts,
-        );
-        let n = n + measure(f, "Queue", TEXT) + 40;
-        let queue = show && !ui.facts;
-        b.tab(w - n, 28, Icon::Queue, "Queue", Action::ToggleQueue, queue);
+        toolbar::views(b, ui, w, show);
     }
 
     fn side_panel(&self, b: &mut Bar, p: &Player) -> usize {
@@ -216,7 +203,13 @@ impl Frame {
             && w >= 260
             && h >= 300
         {
-            let x = (ui.mouse.0 - 112).clamp(8, w - 232);
+            let mut x = (ui.mouse.0 - 112).clamp(8, w - 232);
+            if let Some(sides) = &tile.sides
+                && w >= 520
+            {
+                x = x.clamp(144, w - 368);
+                neighbours(b.c, sides, x, floor)?;
+            }
             let creator = b.c.texture_creator();
             let mut tex = creator
                 .create_texture_streaming(PixelFormatEnum::RGB24, 224, 126)
@@ -226,70 +219,12 @@ impl Frame {
             look::frame(b.c, rect(x - 4, floor - 161, 232, 158), theme.edge);
             let place = rect(x, floor - 157, 224, 126);
             b.c.copy(&tex, None, zoom::area(place))?;
-            label(
-                b.c,
-                f,
-                &clock(tile.time),
-                (x + 92, floor - 13),
-                TEXT,
-                theme.ink,
-                144,
-            );
+            let at = (x + 92, floor - 13);
+            label(b.c, f, &clock(tile.time), at, TEXT, theme.ink, 144);
         }
 
         Ok(())
     }
-}
-
-fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> (i32, i32, i32) {
-    let theme = b.theme;
-    fill(b.c, rect(0, bottom, w, 112), theme.chrome);
-    look::line(b.c, (0, bottom), (w, bottom), theme.edge);
-    look::line(b.c, (0, bottom + 84), (w, bottom + 84), theme.edge);
-    let y = bottom + if p.is_still() { 61 } else { 54 };
-    let x = transport_buttons(b, p, y);
-    let full = rect(w - 46, y - 16, 32, 32);
-    b.flat(full, Icon::Full, Action::Key(K::F), false);
-    if p.is_still() {
-        b.still_controls(x, bottom, w, p)
-    } else {
-        let track = (20, w - 40, bottom);
-        b.position(track, p);
-        b.captions(rect(x, y - 16, 32, 32), p);
-        let (now, end) = time(p);
-        let text = format!("{now} / {end}");
-        let at = (x + 44, y + 5);
-        label(b.c, b.f, &text, at, 14., theme.ink, w - 244 - x);
-        b.volume(w - 190, y, 92, p);
-        track
-    }
-}
-
-fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
-    let (f, theme, ui) = (b.f, b.theme, &p.ui);
-    let mut x = 14;
-    let play = if p.playing { Icon::Pause } else { Icon::Play };
-    for (icon, key, active) in [
-        (Icon::Previous, K::P, false),
-        (play, K::Space, false),
-        (Icon::Next, K::N, false),
-        (Icon::Stop, K::S, false),
-        (Icon::Shuffle, K::X, ui.shuffle),
-        (Icon::Repeat, K::R, p.repeat || ui.repeat_all),
-    ] {
-        let size = if key == K::Space { 40 } else { 32 };
-        if key == K::X {
-            look::line(b.c, (x + 5, y - 12), (x + 5, y + 12), theme.edge);
-            x += 12
-        }
-        let r = rect(x, y - size / 2, size, size);
-        b.flat(r, icon, Action::Key(key), active);
-        if key == K::R && p.repeat {
-            label(b.c, f, "1", (x + 25, y + 12), 10., theme.on_chip, 8)
-        }
-        x += size + 2
-    }
-    x
 }
 
 fn summary(p: &Player) -> Vec<String> {
@@ -345,6 +280,19 @@ fn update_indicators(p: &mut Player) -> bool {
     menu_changed
 }
 
+fn palette(ui: &Desktop) -> Theme {
+    if ui.full && ui.history.look != Look::Contrast {
+        look::floating(ui.history.accent)
+    } else {
+        ui.history.look.theme(ui.history.accent)
+    }
+}
+
+fn hide_controls(ui: &Desktop) -> bool {
+    let modal = matches!(ui.menu, Some(Menu::Playlist | Menu::Preferences(_)));
+    ui.hidden && !modal
+}
+
 pub(in crate::desktop) fn present(
     surface: &mut Surface,
     c: &mut WindowCanvas,
@@ -360,15 +308,15 @@ pub(in crate::desktop) fn present(
     let menu_changed = update_indicators(p);
     let ui = &p.ui;
     let full = ui.full;
-    // Controls over a picture are dark in either look.
-    let theme = if full {
-        look::floating(ui.history.accent)
-    } else {
-        ui.history.look.theme(ui.history.accent)
-    };
+    let theme = palette(ui);
 
     let frame = Frame::layout(ui, (w, h));
     frame.draw_film(surface, c, f, p, theme)?;
+    if p.ui.gallery.active() {
+        p.gallery_draw(c, f);
+        c.present();
+        return Ok(());
+    }
     let ui = &p.ui;
     let mut b = Bar {
         c,
@@ -380,8 +328,7 @@ pub(in crate::desktop) fn present(
         mouse: ui.mouse,
         theme,
     };
-    // A question about a playlist has to be seen.
-    if ui.hidden && ui.menu != Some(Menu::Playlist) {
+    if hide_controls(ui) {
         b.changed_volume(w, p);
         p.ui.buttons.clear();
         p.ui.titles.clear();
@@ -413,15 +360,9 @@ pub(in crate::desktop) fn present(
             // The controls below stay in use.
             b.buttons.push((rect(0, 0, w, floor), Hide));
             b.sound(x, below, h, p);
-            p.ui.scroll = scroll;
-            p.ui.offset = b.offset;
-            p.ui.track = track;
-            (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
-            b.c.present();
-            return Ok(());
         }
         Some(menu) => {
-            if menu == Menu::Playlist {
+            if matches!(menu, Menu::Playlist | Menu::Preferences(_)) {
                 titles.clear()
             }
             let items = menus::rows(menu, p, &b, frame.show);
@@ -458,12 +399,15 @@ impl Popup {
     fn position(&self, b: &Bar, ui: &Desktop, items: &[Row]) -> (i32, i32, i32) {
         let menu = self.menu;
         let (w, h) = self.size;
-        let below = self.below;
-        let places = &self.places;
+        let (below, places) = (self.below, &self.places);
         let home = home(menu);
         let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
         let tallness = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
         let tallness = tallness.sum::<i32>() + 8;
+        if matches!(menu, M::Preferences(_)) {
+            let wide = (w - 20).min(438);
+            return ((w - wide) / 2, ((h - tallness) / 2).max(8), wide);
+        }
         let own = queue::owns(menu, ui);
         let [left, top, wide] = queue::place(menu, b.head, (w, h), tallness);
         let (x, y) = match home {
@@ -540,8 +484,17 @@ impl Popup {
     }
 }
 
+fn focused(ui: &Desktop, items: &[Row]) -> Option<usize> {
+    if let Some(Menu::Preferences(page)) = ui.menu {
+        return Some(ui.preferences.focus(page) + 1);
+    }
+    let focus = ui.focus?;
+    items
+        .iter()
+        .position(|v| matches!(v.1, Action::Slide(d) if d == focus))
+}
+
 fn page_range(ui: &Desktop, items: &[Row], room: i32) -> (usize, usize) {
-    use Action::Slide;
     // How many rows from there on have a place.
     let fit = |from: usize| {
         let mut left = room;
@@ -556,10 +509,7 @@ fn page_range(ui: &Desktop, items: &[Row], room: i32) -> (usize, usize) {
         page -= 1
     }
     if ui.reveal
-        && let Some(focus) = ui.focus
-        && let Some(i) = items
-            .iter()
-            .position(|v| matches!(v.1, Slide(d) if d == focus))
+        && let Some(i) = focused(ui, items)
     {
         page = page.min(i);
         while page + fit(page) <= i {
@@ -673,4 +623,39 @@ fn compact_panel_stays_below_the_film_unless_fullscreen() {
         (layout.top, layout.bottom, layout.vh, layout.side),
         (0, 600, 600, 0)
     );
+}
+
+fn neighbours(
+    c: &mut WindowCanvas,
+    sides: &[Vec<u8>; 2],
+    x: i32,
+    floor: i32,
+) -> Result<(), String> {
+    let creator = c.texture_creator();
+    let mut tex = creator
+        .create_texture_streaming(PixelFormatEnum::RGB24, 128, 72)
+        .map_err(|e| e.to_string())?;
+    for (data, left) in sides.iter().zip([x - 134, x + 230]) {
+        upload(&mut tex, data, 128 * 3)?;
+        let y = floor - 130;
+        fill(c, rect(left - 2, y - 2, 132, 76), PANEL);
+        c.copy(&tex, None, zoom::area(rect(left, y, 128, 72)))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_playback_controls_do_not_hide_preferences_or_confirmation() {
+    let mut ui = Desktop {
+        full: true,
+        hidden: true,
+        ..Desktop::default()
+    };
+    assert!(hide_controls(&ui));
+    ui.menu = Some(Menu::Preferences(preferences::Page::Main));
+    assert!(!hide_controls(&ui));
+    ui.menu = Some(Menu::Playlist);
+    assert!(!hide_controls(&ui));
+    ui.history.look = Look::Contrast;
+    assert_eq!(palette(&ui).ink, Color::WHITE);
 }

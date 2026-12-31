@@ -8,6 +8,7 @@ use std::{
 pub struct Tile {
     pub data: Vec<u8>,
     pub time: f64,
+    pub sides: Option<[Vec<u8>; 2]>,
 }
 
 /// Preview and contact-sheet readers follow the same policy as playback.
@@ -188,6 +189,24 @@ impl Capture {
         self.requested = None;
     }
 }
+type Export = Box<dyn FnOnce(&Path) -> Result<String, String> + Send>;
+
+fn export_job(p: &Player, m: &Playback, contact: bool) -> Export {
+    if contact {
+        return Box::new(sheet);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(frame) = m.direct.clone() {
+        let (w, h) = (m.w, m.h);
+        return Box::new(move |path| {
+            let rgb = frame.rgb().ok_or("Cannot read GPU frame")?;
+            Snapshot::video(w, h, rgb).save(path, "frame")
+        });
+    }
+    let snapshot = Snapshot::frame(p, m);
+    Box::new(move |path| snapshot.save(path, "frame"))
+}
+
 impl Player {
     pub(super) fn export(&mut self, contact: bool) {
         if self.ui.capture.export.is_some() {
@@ -201,14 +220,10 @@ impl Player {
         let path = self.list[self.idx].clone();
         let (tx, rx) = mpsc::channel();
         self.ui.capture.export = Some(rx);
-        let snapshot = (!contact).then(|| Snapshot::frame(self, m));
+        let job = export_job(self, m, contact);
         self.msg = "Saving PNG…".into();
         std::thread::spawn(move || {
-            let result = match snapshot {
-                Some(frame) => frame.save(&path, "frame"),
-                None => sheet(&path),
-            };
-            let _ = tx.send(result);
+            let _ = tx.send(job(&path));
         });
     }
 
@@ -301,17 +316,40 @@ impl Player {
         {
             return;
         }
+        self.request_strip(index, t, w);
+    }
+
+    fn request_strip(&mut self, index: usize, t: f64, w: i32) {
+        let cap = &mut self.ui.capture;
         let path = self.list[self.idx].clone();
         let (tx, rx) = mpsc::channel();
         cap.preview = Some(Pending { index, result: rx });
         std::thread::spawn(move || {
-            let result = Preview::open(&path)
-                .and_then(|mut media| tile(&mut media, t, 224, 126))
-                .map(|data| Tile { time: t, data });
+            let result = Preview::open(&path).and_then(|mut media| {
+                let data = tile(&mut media, t, 224, 126)?;
+                let sides = if w >= 520 {
+                    neighbours(&mut media, t)
+                } else {
+                    None
+                };
+                Ok(Tile {
+                    time: t,
+                    data,
+                    sides,
+                })
+            });
             let _ = tx.send(result);
         });
     }
 }
+fn neighbours(m: &mut Preview, t: f64) -> Option<[Vec<u8>; 2]> {
+    let delta = (m.duration() / 120.).clamp(0.1, 3.);
+    let end = (m.duration() - 0.001).max(0.);
+    let before = tile(m, (t - delta).max(0.), 128, 72).ok()?;
+    let after = tile(m, (t + delta).min(end), 128, 72).ok()?;
+    Some([before, after])
+}
+
 #[test]
 fn isolated_previews_require_a_single_local_file() {
     assert!(local_preview(Path::new("clip.mkv")));
@@ -346,4 +384,23 @@ fn contact_and_preview() {
             .any(|p| p.unwrap().metadata().unwrap().len() > 2000000)
     );
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Directory thumbnails always use the isolated reader, including when
+/// compatibility mode allows direct decoding for explicitly opened files.
+pub(super) fn thumbnail(path: &Path) -> Result<Vec<u8>, String> {
+    let ext = extension(path);
+    if !local_preview(path) || !associations::image_extension(&ext) {
+        return Err("Expected a local image".into());
+    }
+    #[cfg(test)]
+    if !engine::isolated::enabled() {
+        return Err("No test worker".into());
+    }
+    let media = engine::for_preview(path)?;
+    if !media.video || media.live {
+        return Err("Expected an image".into());
+    }
+    let mut preview = Preview::Isolated(Box::new(media));
+    tile(&mut preview, 0., 160, 90)
 }

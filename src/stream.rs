@@ -338,7 +338,7 @@ impl Media {
     pub fn playback(path: &Path) -> Result<Self, String> {
         // Photo containers also look like MP4, AVI or elementary video.
         if crate::photos::probe(path) {
-            return Self::open_whole(path);
+            return crate::photos::playback(path);
         }
         if let Some(mut s) = Stream::probe(path) {
             let mut m = Self::default();
@@ -364,12 +364,16 @@ impl Media {
             .is_some_and(|s| matches!(s.layout, Layout::Y4(_)))
     }
     pub fn is_streaming(&self) -> bool {
-        self.stream.is_some() || self.movie.is_some()
+        let timed = self.stream.is_some() || self.movie.is_some();
+        timed || self.photos.animation.is_some()
     }
     pub fn origin(&self) -> usize {
         self.origin
     }
     pub fn prepare(&mut self, index: usize) -> Result<(), String> {
+        if self.photos.animation.is_some() {
+            return self.prepare_animation(index);
+        }
         if self.movie.is_some() {
             if !self.frames.is_empty() {
                 return self.movie_update(index, true);

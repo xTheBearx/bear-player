@@ -29,14 +29,13 @@ impl Decoder {
             return Some(Ticket::known(Shot::default()));
         };
         let (w, h) = (f.planes[0].w, f.planes[0].h);
-        if m.w == 0 {
-            (m.w, m.h) = (w, h)
-        }
-        let mut m = m.apart();
+        let mut m = m.surface_target((w, h));
         let surface = f.surface.get()?.clone();
-        deliver(surface, crew, wanted, Shot::default(), move |sheet| {
+        let (signal, chroma) = signal(&m, &f.sequence);
+        let offer = m.offer((w, h), signal, !grain.apply);
+        let request = (wanted, Shot::default(), offer);
+        deliver(surface, crew, request, move |sheet| {
             let s = &f.sequence;
-            let (signal, chroma) = signal(&m, s);
             if grain.apply {
                 let mut planes = sheet.planes(w, h);
                 grain::apply(&grain, s, &mut planes, w, h);

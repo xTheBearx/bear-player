@@ -12,6 +12,7 @@ wma-trace = []
 own-sdl = ["sdl2/bundled", "sdl2/static-link"]
 
 [dependencies]
+moxcms = "0.8.2"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

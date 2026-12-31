@@ -73,7 +73,7 @@ enum Start {
         // the single inherited Windows handle, never a path from this message.
         name: String,
         slide: f64,
-        track: usize,
+        choice: photo::Choice,
         // Whether to read the rest of a film that starts by a part.
         rest: bool,
     },
@@ -454,7 +454,7 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
     let Start::Media {
         name,
         slide,
-        track,
+        choice,
         rest,
     } = read_json(input, 4096)?
     else {
@@ -465,13 +465,10 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
         return Err(bad());
     }
     bear_player::system::set_decoder_input(path.to_owned(), file)?;
-    let mut opened = Media::playback_soon(path, track);
-    let details = bear_player::details(path, opened.as_mut().ok());
+    let (opened, details) = choice.open(path);
     let mut m = match opened {
         Ok(m) => m,
-        Err(err) => {
-            return opening_failed(out, details, err);
-        }
+        Err(err) => return opening_failed(out, details, err),
     };
     let still = slide_time(&mut m, path, slide);
     let meta = Description::new(&m, still);
@@ -725,16 +722,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
     let file = crate::antivirus::checked_file(path, &job.cancel)?;
     let mut session = Session::start(&file)?;
     drop(file);
-    let init = Start::Media {
-        name: path
-            .file_name()
-            .ok_or("No file name")?
-            .to_string_lossy()
-            .into_owned(),
-        slide: job.slide,
-        track: job.track,
-        rest: more,
-    };
+    let init = photo::begin(job, path, more)?;
     let (mut tell, mut layout) = (None, None);
     let (mut state, commands, stop) = session.request(OPEN, &job.cancel, |w, r| {
         write_json(w, &init, 4096)?;
@@ -754,7 +742,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         if open.soon {
             let (tx, facts) = mpsc::channel();
             tell = Some(tx);
-            state.facts = Some(facts)
+            state.metadata.facts = Some(facts)
         }
         state.art = open.art.map(|size| read_art(r, size)).transpose()?;
         Ok(Ok((state, commands, stop)))

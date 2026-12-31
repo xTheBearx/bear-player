@@ -7,11 +7,31 @@ use dials::{Dial, Side};
 use files::Dialog as D;
 
 mod help;
+mod lists;
 mod repair;
 pub(super) type Row = (String, Action, bool);
 
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
     let mut items = vec![];
+    match menu {
+        M::Preferences(page) => items = p.preference_rows(page),
+        M::Photograph => items = p.photo_info_rows(),
+        M::View => view_rows(b, p, show, &mut items),
+        M::Devices | M::Audio => audio_rows(menu, p, &mut items),
+        M::Style | M::Secondary | M::Find | M::Align | M::Subtitles => {
+            caption_rows(menu, p, &mut items)
+        }
+        M::Chapters | M::Disc => disc_rows(menu, p, &mut items),
+        M::Video if p.is_photo() => items = p.image_rows(),
+        M::Video => video_rows(p, &mut items),
+        M::Size | M::Color => appearance_rows(menu, p, &mut items),
+        M::Sound | M::Defaults => return items,
+        _ => source_rows(menu, p, &mut items, b.f),
+    }
+    with_back_link(menu, p.ui.full, items)
+}
+
+fn source_rows(menu: M, p: &Player, items: &mut Vec<Row>, font: &Font) {
     match menu {
         M::Main
         | M::Tabs
@@ -21,23 +41,19 @@ pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
         | M::Marks
         | M::Search
         | M::Name
-        | M::Bookmark => library_rows(menu, p, &mut items),
-        M::Playlist | M::Network | M::Servers => network_rows(menu, p, &mut items),
-        M::Hevc(_) | M::Files => file(menu, p, &mut items, b.f),
-        Help | Guide | About | Updates => help::rows(menu, p, &mut items),
-        M::View => view_rows(b, p, show, &mut items),
-        M::Play => play_rows(p, &mut items),
-        M::Recent | M::Continue => recent_rows(menu, p, &mut items),
-        M::Devices | M::Audio => audio_rows(menu, p, &mut items),
-        M::Style | M::Secondary | M::Find | M::Align | M::Subtitles => {
-            caption_rows(menu, p, &mut items)
+        | M::Bookmark
+        | M::Recent
+        | M::Continue
+        | M::Play => {
+            lists::rows(menu, p, items);
         }
-        M::Chapters | M::Disc => disc_rows(menu, p, &mut items),
-        M::Video => video_rows(p, &mut items),
-        M::Size | M::Color => appearance_rows(menu, p, &mut items),
-        M::Sound | M::Defaults => return items,
+        M::Playlist | M::Network | M::Servers => network_rows(menu, p, items),
+        M::Hevc(_) | M::Files => file(menu, p, items, font),
+        Help | Guide | About | Updates | M::Diagnostics => {
+            help::rows(menu, p, items);
+        }
+        _ => unreachable!("expected source or help menu"),
     }
-    with_back_link(menu, p.ui.full, items)
 }
 
 fn with_back_link(menu: M, full: bool, mut items: Vec<Row>) -> Vec<Row> {
@@ -45,75 +61,6 @@ fn with_back_link(menu: M, full: bool, mut items: Vec<Row>) -> Vec<Row> {
         items.insert(0, ("‹ Menu".into(), Menu(M::Main), false))
     }
     items
-}
-
-fn library_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
-    let ui = &p.ui;
-    let mut item = |s: &str, a| items.push((s.into(), a, false));
-    match menu {
-        M::Main => {
-            for (menu, name) in TITLES {
-                item(&format!("{name}    ›"), Menu(menu))
-            }
-        }
-        M::Tabs => {
-            let shown = ui.lib.place();
-            for (i, (name, n)) in ui.lib.tabs(p.list.len()).into_iter().enumerate() {
-                let row = format!("{name}    {}", queue::files(n));
-                items.push((row, Tab(Some(i)), i == shown))
-            }
-            items.push((String::new(), Keep, false));
-            items.push(("New queue    Ctrl+T".into(), Tab(None), false));
-        }
-        M::AddTo => {
-            item("Files…    Ctrl+A", Dialog(D::Add));
-            item("Folder…", Dialog(D::AddFolder));
-            item("Network address…", AddAddress);
-        }
-        M::Library => {
-            item("Sort and filter    ›", Beside(Side::Sort));
-            item("Save as playlist…    Ctrl+S", Dialog(D::Save));
-            item("Saved playlists    ›", Beside(Side::Saved));
-            item("Bookmarks    ›", Beside(Side::Marks));
-            items.push((
-                "Watch this folder for new files".into(),
-                Watch,
-                ui.watch.root.is_some(),
-            ));
-            items.push((String::new(), Keep, false));
-            items.push(("Remove the playing file    Delete".into(), Remove, false));
-            items.push(("Remove all files".into(), Clear, false));
-        }
-        M::Saved => {
-            if ui.lib.saved.is_empty() {
-                item("No saved playlists", Hide)
-            }
-            for (i, p) in ui.lib.saved.iter().enumerate() {
-                item(&filename(p), Saved(i))
-            }
-        }
-        M::Marks => {
-            if ui.lib.marks.is_empty() {
-                item("No bookmarks", Hide)
-            }
-            for (i, (name, _, t)) in ui.lib.marks.iter().enumerate() {
-                item(&format!("{}  {}", clock(*t), name), Mark(i))
-            }
-        }
-        M::Search => {
-            item(&format!("Filter   {}_", ui.lib.query), Hide);
-            item("Enter to apply · Escape to clear", Hide);
-        }
-        M::Name | M::Bookmark => {
-            item(
-                &format!("Name    {}_", ui.lib.input),
-                Store(menu == M::Bookmark),
-            );
-            item("Save    Enter", Store(menu == M::Bookmark));
-        }
-
-        _ => unreachable!("not a library menu"),
-    }
 }
 
 fn network_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
@@ -249,94 +196,8 @@ fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
     let top = b.c.window().is_always_on_top();
     items.push(("Always on top    U".into(), Key(K::U), top));
     items.push(help::statistics(p));
-}
-
-fn play_rows(p: &Player, items: &mut Vec<Row>) {
-    let ui = &p.ui;
-    let mut item = |s: &str, a| items.push((s.into(), a, false));
-    item(
-        if p.playing {
-            "Pause    Space"
-        } else {
-            "Play    Space"
-        },
-        Key(K::Space),
-    );
-    item("Stop    S", Key(K::S));
-    item("Next    N", Key(K::N));
-    item("Previous    P", Key(K::P));
-    item("Chapters…    J", Menu(M::Chapters));
-    item("Next picture    .", Key(K::Period));
-    item("Previous picture    ,", Key(K::Comma));
-    item("Faster    =", Key(K::Equals));
-    item("Slower    -", Key(K::Minus));
-    if !p.media.as_ref().is_some_and(|m| m.live) {
-        item("Loop from here    [", Key(K::LeftBracket));
-        item("Loop until here    ]", Key(K::RightBracket));
-    }
-    item("Clear loop    \\", Key(K::Backslash));
-    items.push(("Shuffle    X".into(), Key(K::X), ui.shuffle));
-    let repeat = if p.repeat {
-        "one"
-    } else if ui.repeat_all {
-        "all"
-    } else {
-        "off"
-    };
-    items.push((
-        format!("Repeat    {repeat}    R"),
-        Key(K::R),
-        p.repeat || ui.repeat_all,
-    ));
-    items.push(("Skip missing parts".into(), SkipMissing, ui.history.skip));
-}
-
-fn recent_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
-    let ui = &p.ui;
-    let mut item = |s: &str, a| items.push((s.into(), a, false));
-    match menu {
-        M::Continue => {
-            for (i, (path, time)) in ui.history.recent.iter().enumerate().filter(|v| v.1.1 > 0.) {
-                item(
-                    &format!("{}    {}", filename(path), clock(*time)),
-                    Recent(i),
-                );
-            }
-            if !ui.history.recent.iter().any(|v| v.1 > 0.) {
-                item("No unfinished tracks", Hide)
-            }
-        }
-        M::Recent => {
-            let keep = ui.history.keep;
-            items.push((
-                "Remember recently played files".into(),
-                Remember(!keep),
-                keep,
-            ));
-            if keep {
-                for (i, (name, time)) in ui.history.recent.iter().enumerate() {
-                    items.push((
-                        format!("{}    {}", filename(name), clock(*time)),
-                        Recent(i),
-                        false,
-                    ))
-                }
-                items.push(("Continue watching…".into(), Menu(M::Continue), false));
-                items.push(("Clear the list".into(), Forget, false))
-            } else {
-                items.push(("No list is kept while this is off".into(), Hide, false));
-                if ui.history.leftover {
-                    items.push((
-                        "Delete the list of an earlier version".into(),
-                        Forget,
-                        false,
-                    ))
-                }
-            }
-        }
-
-        _ => unreachable!("not a recent menu"),
-    }
+    let prefs = Menu(M::Preferences(preferences::Page::Main));
+    items.push(("Preferences…    Ctrl+,".into(), prefs, false));
 }
 
 fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
@@ -421,19 +282,27 @@ fn caption_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
                 );
             }
         }
-        M::Subtitles => {
-            item("Appearance…", Menu(M::Style));
-            item("Second track…", Menu(M::Secondary));
-            item("Find text…    F4", Menu(M::Find));
-            item("Sync cue to current time…", Menu(M::Align));
-            item("Load subtitles…", Dialog(D::Subtitle));
-            item(if p.cc { "Turn off" } else { "Turn on" }, Key(K::C));
-            for (i, (name, _)) in ui.captions.iter().enumerate() {
-                items.push((name.clone(), Subtitle(i), p.cc && ui.caption == i))
-            }
-        }
-
+        M::Subtitles => subtitles(p, items),
         _ => unreachable!("not a caption menu"),
+    }
+}
+
+fn subtitles(p: &Player, items: &mut Vec<Row>) {
+    let ui = &p.ui;
+    let mut item = |s: &str, a| items.push((s.into(), a, false));
+    item("Appearance…", Menu(M::Style));
+    item("Second track…", Menu(M::Secondary));
+    item("Find text…    F4", Menu(M::Find));
+    item("Sync cue to current time…", Menu(M::Align));
+    item(
+        "Estimate delay from audio",
+        Analyze(analysis::Change::Align),
+    );
+    item("Undo estimated delay", Analyze(analysis::Change::Undo));
+    item("Load subtitles…", Dialog(D::Subtitle));
+    item(if p.cc { "Turn off" } else { "Turn on" }, Key(K::C));
+    for (i, (name, _)) in ui.captions.iter().enumerate() {
+        items.push((name.clone(), Subtitle(i), p.cc && ui.caption == i))
     }
 }
 

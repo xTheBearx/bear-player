@@ -7,6 +7,7 @@ pub(super) enum Look {
     #[default]
     Dark,
     Light,
+    Contrast,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Theme {
@@ -66,14 +67,18 @@ fn mix(a: Color, b: Color, f: f32) -> Color {
     Color::RGB(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b))
 }
 impl Look {
-    pub const ALL: [Self; 2] = [Self::Light, Self::Dark];
+    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::Contrast];
     pub fn name(self) -> &'static str {
         match self {
             Self::Light => "Light",
+            Self::Contrast => "High contrast",
             Self::Dark => "Dark",
         }
     }
     pub fn theme(self, custom: Option<usize>) -> Theme {
+        if self == Self::Contrast {
+            return contrast();
+        }
         let light = self == Self::Light;
         let c = |a, b| rgb(if light { a } else { b });
         let own = custom.and_then(|i| COLORS.get(i)).copied();
@@ -83,6 +88,7 @@ impl Look {
             None => c(0x2a6dc9, 0x4a90d9),
         };
         let panel = c(0xffffff, 0x252526);
+        let plate = |f, default| own.map_or(default, |_| mix(panel, accent, f));
         let ink = c(0x1b1b1b, 0xd6d6d6);
         Theme {
             window: c(0xf0f0f0, 0x1f1f1f),
@@ -94,14 +100,8 @@ impl Look {
             muted: c(0x5f5f5f, 0x9a9a9a),
             faint: c(0xababab, 0x5e5e5e),
             accent,
-            selection: match own {
-                Some(_) => mix(panel, accent, 0.25),
-                None => c(0xcce4f7, 0x094771),
-            },
-            chip: match own {
-                Some(_) => mix(panel, accent, 0.15),
-                None => c(0xe3eefa, 0x1d2b3a),
-            },
+            selection: plate(0.25, c(0xcce4f7, 0x094771)),
+            chip: plate(0.15, c(0xe3eefa, 0x1d2b3a)),
             on_chip: match own {
                 Some(_) => mix(accent, ink, 0.4),
                 None => c(0x0c3b70, 0xb9d7f5),
@@ -408,5 +408,33 @@ fn corners(c: &mut WindowCanvas, icon: Icon, (x, y): (i32, i32), color: Color) {
             line(c, (x + 7 * sx, y + 3 * sy), (x + 3 * sx, y + 3 * sy), color);
             line(c, (x + 3 * sx, y + 7 * sy), (x + 3 * sx, y + 3 * sy), color)
         }
+    }
+}
+
+fn contrast() -> Theme {
+    let (white, black) = (Color::WHITE, Color::BLACK);
+    let cyan = rgb(0x55ffff);
+    let gold = rgb(0xffe566);
+    Theme {
+        window: black,
+        panel: black,
+        chrome: black,
+        button: black,
+        hover: rgb(0x393939),
+        ink: white,
+        muted: white,
+        faint: rgb(0xbfbfbf),
+        accent: cyan,
+        selection: rgb(0x143f73),
+        chip: rgb(0x143f73),
+        on_chip: white,
+        edge: white,
+        outline: white,
+        name: gold,
+        warn: gold,
+        level: cyan,
+        lock: gold,
+        lock_fill: black,
+        on_lock: gold,
     }
 }

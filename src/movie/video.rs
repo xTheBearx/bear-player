@@ -174,7 +174,7 @@ impl View {
         self.flights.clear();
         self.pending.clear();
         let old = self.card.take();
-        if m.hardware && self.refusals < REFUSALS && !self.resting {
+        if m.hardware.enabled && self.refusals < REFUSALS && !self.resting {
             self.card = old.or_else(Session::new);
             if self.card.is_none() {
                 self.refusals = REFUSALS
@@ -334,8 +334,9 @@ impl View {
         index: usize,
     ) -> Option<()> {
         if self.shown == Some(index) && !m.frames.is_empty() {
-            return Some(());
+            return m.repeat_picture();
         }
+        let last = m.previous_picture();
         // Pictures shown in order let the threads work ahead.
         let on = self.shown.is_some_and(|s| s + 1 == index);
         if self.recovery != m.recovery {
@@ -350,19 +351,11 @@ impl View {
             self.hurry(m, input, t, index, on);
             return Some(());
         }
-        let mut last = std::mem::take(&mut m.frames).pop().map(|pixels| {
-            Pixels::Ready(Drawn {
-                pixels,
-                native: m.native,
-            })
-        });
-        if !on {
-            last = None
-        }
+        let mut last = last.filter(|_| on);
         if self.failed.contains(&index)
-            && let Some(Pixels::Ready(d)) = last
+            && let Some(previous) = last.take()
         {
-            m.frames = vec![d.pixels];
+            m.frames = vec![previous.draw()?.pixels];
             self.shown = Some(index);
             return Some(());
         }
@@ -423,7 +416,8 @@ impl View {
 
     fn restart_if_needed(&mut self, m: &mut Media, t: &Track, index: usize) -> usize {
         let key = self.key(index);
-        let wish = m.hardware && self.refusals < REFUSALS && !self.resting;
+        let available = self.refusals < REFUSALS && !self.resting;
+        let wish = m.hardware.enabled && available;
         if !self.started
             || wish != self.card.is_some()
             || self.shown.is_some_and(|s| index < s)
@@ -454,14 +448,14 @@ impl View {
                 m.info = shot.info;
                 search.last = Some(pixels)
             } else {
-                let d = pixels.draw()?;
-                m.native = d.native;
                 if rank == index {
-                    m.frames = vec![d.pixels];
+                    m.show_picture(pixels)?;
                     m.info = shot.info;
                     self.shown = Some(index);
                     return Some(true);
                 }
+                let d = pixels.draw()?;
+                m.native = d.native;
                 if search.absent && search.last.is_none() {
                     search.last = Some(Pixels::Ready(Drawn {
                         pixels: d.pixels.clone(),

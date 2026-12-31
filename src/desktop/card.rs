@@ -3,6 +3,9 @@
 // leaves the state of the card as it was. Without support for it the
 // processor converts, see `Playback::keep_planes`.
 use super::*;
+mod deep;
+#[cfg(target_os = "linux")]
+mod direct;
 use bear_player::{Planes, Recipe};
 use picture::Place;
 use sdl2::sys;
@@ -83,7 +86,9 @@ vec3 stored(vec3 x) {
 vec3 shown(vec2 at) {
     vec2 tint = min(at * size.xy, size.zw);
     vec4 s = vec4(SAMPLE(plane_a, at).r, SAMPLE(plane_b, tint).r, SAMPLE(plane_c, tint).r, 1.);
+    if (kind.w < -0.5) s.z = SAMPLE(plane_b, tint).g;
     vec3 v = clamp(vec3(dot(s, red), dot(s, green), dot(s, blue)), 0., 1.);
+    if (kind.w > 0.5) v = SAMPLE(plane_a, at).rgb;
     vec3 hlg = linear_hlg(v);
     hlg *= 1000. * pow(max(dot(hlg, luma.xyz), 0.0000001), 0.2);
     vec3 light = mix(linear_pq(v), hlg, kind.y);
@@ -125,8 +130,10 @@ fn values(r: &Recipe, planes: Planes, w: usize, h: usize) -> [[f32; 4]; 6] {
 /// The planes of a picture and how to show them.
 struct Loaded {
     size: (usize, usize),
-    planes: Planes,
+    planes: Option<Planes>,
     values: [[f32; 4]; 6],
+    #[cfg(target_os = "linux")]
+    direct: Option<bear_player::DirectFrame>,
 }
 pub(super) struct Card {
     device: Device,
@@ -170,12 +177,14 @@ impl Card {
         let same = self
             .loaded
             .as_ref()
-            .is_some_and(|l| (l.size, l.planes) == ((w, h), planes));
+            .is_some_and(|l| (l.size, l.planes) == ((w, h), Some(planes)));
         self.device.load(picture, &list, planes.sample(), same)?;
         self.loaded = Some(Loaded {
             size: (w, h),
-            planes,
+            planes: Some(planes),
             values: values(&planes.recipe(), planes, w, h),
+            #[cfg(target_os = "linux")]
+            direct: None,
         });
         Ok(())
     }

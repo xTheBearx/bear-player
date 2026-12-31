@@ -215,6 +215,53 @@ The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 
 
 Set BEAR_SOAK to the same dense test movie and use the same SDL settings as the sustained test. Run `cargo test --release --locked --bin bear-player endurance -- --ignored --nocapture`. The two-hour test loops the movie, checks displayed frame order at each wrap and reports stalls and Linux resident memory every minute. Set BEAR_ENDURANCE_SECONDS to run a shorter smoke test.
 
+### Focus, device changes and mixed queues
+
+Use the SDL dummy drivers in a clean settings directory. This stress run
+injects menu clicks and 1,000 pairs of SDL focus events. It also sends
+display, renderer, foreground and audio events every 50 cycles. The
+watchdog treats an event-loop pause above 1.5 seconds as a failure.
+
+```sh
+export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+python3 tests/restless.py --seeds 1 --seconds 0 --focus 1000
+cargo test --locked --release --bin bear-player mixed_media_stress -- \
+    --ignored --nocapture
+```
+
+The second command uses a generated film, animation, photo and WAV. It
+runs for eight hours by default. Set `BEAR_MIXED_SECONDS=60` for a smoke
+test. It replaces outstanding opens and seeks, reconnects audio, checks
+which item reached the renderer and reports Linux resident memory. It
+fails if RSS grows by 128 MiB after warmup. This checks the parent only.
+
+Also run the following checks on Windows and Linux desktops before a
+hardware release. Keep playback running, open a menu and Alt+Tab away.
+Return with the mouse button released. Repeat with a second display at a
+different scale. Suspend and wake, unplug and reconnect the active audio
+device, and check the time, menu response, picture and sound after each
+step. Repeat with a paused file. Record the driver and renderer separately
+from the path-free diagnostics report.
+
+### Large photographs and graphics
+
+```sh
+cargo test --release --locked --test photos measure_phone_previews -- \
+    --ignored --nocapture --test-threads=1
+cargo test --release --locked --lib color::parallel::tests::measure_4k -- \
+    --ignored --nocapture
+SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengl \
+    LIBGL_ALWAYS_SOFTWARE=1 cargo test --locked --bin bear-player \
+    native_photo_texture_survives_reset -- --ignored --nocapture
+```
+
+The first command generates 48, 100 and 200 MP JPEGs and checks the
+preview and a native region. Retained pixel bytes exclude decoder
+workspace and compressed input. The second measures BT.601 conversion,
+one part of total playback latency. The third needs an SDL OpenGL
+renderer. Software GL exercises upload and renderer recreation. Physical
+display depth, HDR signaling and GPU throughput require separate checks.
+
 ### Resolution and file-size checks
 
 Use dummy SDL drivers and run `cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture` to exercise 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps. Each short raw Y4M source has 12 different frames. The test verifies presentation order and pixel values while reporting actual speed. A successful order check does not imply real-time performance.
@@ -466,6 +513,18 @@ Use `--portable` to store settings, the recent list if it is on, and seek indexe
 
 F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
 
+The heartbeat stores twelve action categories and the current SDL phase.
+A separate observer checks every 500 ms and overwrites `last-stall.txt`
+after a three-second interruption. Sleep and debug pauses can trigger
+it. The observer never reads filenames, error details or key contents.
+Opening and seeking timings end at the first decoded frame ready to draw.
+
+The recovery writer holds an exclusive lock per settings directory. An
+opted-in window checkpoints the active local queue every ten seconds.
+`recovery.json` contains a clean marker or the outstanding checkpoint.
+Leave an unclaimed checkpoint intact until the user makes a choice.
+`--private` disables the writer, diagnostic file and preference storage.
+
 ### Controls
 
 | Action | Keys |
@@ -504,6 +563,11 @@ In the menus for video and sound, Tab goes from slider to slider and the arrow k
 
 ### Custom controls
 
+The Preferences panel stores optional toolbar buttons and extra shortcut
+aliases in `preferences.json`. It preserves the separate text bindings.
+Keep the shortcut editor and default shortcut routing in sync. Check
+keyboard-only navigation, reserved keys and duplicate bindings.
+
 Copy [bindings.txt](packaging/bindings.txt) into the same directory as settings.txt and restart the player. Map an SDL key name with an optional Ctrl+ prefix or WheelUp / WheelDown to a command. Escape stays available for closing menus. Menus keep normal wheel scrolling. Private mode skips the file.
 
 Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `details`, `reload`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
@@ -538,6 +602,43 @@ Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or
 The renderer uses AVC video usability information, MP4 nclx/nclc or Matroska Colour metadata for 4:2:0 video. It supports full and limited range, BT.601, BT.709 and BT.2020 non-constant luminance. Untagged content keeps the limited-range BT.601 fallback. AVC metadata takes precedence. MPEG-2 sequence display information and full-range Y4M tags are also recognized.
 
 PQ and HLG are mapped to 8-bit SDR for the desktop, thumbnails and captures. Conversion keeps the original AVC sample depth through the matrix and applies a highlight knee in linear light. The HLG reference display is 1,000 cd/m². This is a fixed rendering policy. Dynamic metadata, display profiling and native HDR output are unsupported.
+
+### High-precision stills
+
+An embedded RGB ICC profile takes precedence over HEIF color tags.
+Supported RGB profiles convert to sRGB in the worker. The detector
+recognizes BT.2020 PQ and HLG for deep HEIF and AVIF stills. The normal
+RGB preview uses SDR tone mapping. Native samples remain available for
+export. OpenGL and Direct3D 11 can upload opaque RGBA16 directly.
+The shader also maps HDR to SDR under ordinary desktop settings.
+
+On a non-Windows OpenGL desktop already configured for PQ output,
+`BEAR_HDR10=1` requests ten bits per RGB channel. Only a confirmed
+ten-bit framebuffer and a PQ-tagged image enable passthrough. This
+experimental switch does not configure the compositor, its color space
+or monitor metadata. Leave it unset on SDR desktops. HLG uses the
+tone mapper. Frame caching avoids repeat uploads on redraw.
+
+### Direct video surfaces on Linux
+
+The experimental `BEAR_DMABUF=1` setting allows the in-process decoder to
+share eligible progressive 8-bit NV12 surfaces with OpenGL via EGL.
+Only use compatibility mode with trusted media. Isolated workers keep
+their existing file and device restrictions. They never pass handles.
+
+VA-API synchronizes the surface on the decoder thread. PRIME exports
+supply separate Y and UV planes. The renderer holds the surface until
+its last redraw, including during seeks. At most two pending images in
+the playback queue can hold extra leases. Other frames, transformed
+video and unsupported formats use the ordinary readback path. If import
+fails, the player disables sharing for that file and retries at the same
+time. Saving a screenshot reads back a frame on a separate thread.
+
+For hardware validation use an EGL-backed SDL OpenGL window on the
+decoding GPU. Compare a trusted H.264 clip with sharing off and on,
+including paused seeks, screenshots and output resets. Verify that
+turning off GPU conversion and running without EGL both preserve playback.
+The default path and Windows hardware video still use host memory.
 
 ### Compare and inspect
 
@@ -756,6 +857,40 @@ Ctrl+B records a named bookmark for a local file or a seekable network address. 
 For audio, the player looks for compatible embedded JPEG/PNG images near the beginning of ID3 or FLAC data, then common cover and folder image filenames. For video, hover over the timeline for thumbnails.
 
 The desktop holds local and saved playlist imports with network addresses outside the queue until the user makes a choice. On Windows this also covers UNC shares on a different host from the playlist. Approval applies to the entries already read. Reopening the playlist starts a new review. Explicitly supplied URLs and network manifests have separate handling.
+
+### Image playback
+
+Keep eager decoding for small sequences. Above 8 MiB of decoded animation
+data the playback API uses a timing index and a movable frame window.
+A backward jump may reconstruct the canvas from earlier frames. The
+ordinary decoder queue and per-frame limits continue to apply.
+
+The large-photo path first returns a reduced preview. Actual pixels
+requests one visible region up to 4096 × 4096 after panning settles.
+The loader drops late results. JPEG can select blocks, non-interlaced PNG
+can stream rows, and HEIF grids can decode regions. Progressive JPEG
+coefficients and formats that require a complete raster can still
+exceed the working limit. Rotation and tone effects use preview pixels.
+
+The adjacent-image worker starts after 120 ms of idle viewing. It
+serializes speculative opens and checks file stamps on handoff. Each
+neighbor must fit the 12 MiB encoded and 32 MiB retained pixel limits.
+Scanning or private mode disables this speculative work.
+
+### Timeline analysis and A–B export
+
+Analyze local media only after a user request. Peak values cover 20 ms
+of stereo samples. Keep audio through the last sample in each window
+and treat missing samples as unknown. The scan caps input at 12 hours.
+The subtitle estimator votes on audio onsets within two seconds of cues
+and rejects ambiguous matches. Gap ranges belong to one file and audio
+track. Reset them on a normal open, gapless promotion or track change.
+
+Export to an adjacent temporary file and publish without overwriting.
+Canonical PCM WAV and compatible Y4M sources allow direct sample or
+frame copies. Other formats go through the isolated decoder and produce
+PCM16 WAV or uncompressed constant-rate RGB AVI with optional stereo
+audio. The export limit is 512 MiB, with at most 120,000 AVI frames.
 
 ### Slideshows
 

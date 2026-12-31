@@ -11,6 +11,10 @@ mod output;
 mod transition;
 #[path = "main/transport.rs"]
 mod transport;
+#[path = "main/video.rs"]
+mod video;
+#[path = "main/window.rs"]
+mod window;
 use bear_player::font::Font;
 use bear_player::{Card, Media, text::*};
 use engine::Playback;
@@ -104,7 +108,6 @@ impl Player {
         self.seek(self.pos);
         self.msg = "The sound device stopped".into()
     }
-    /// Let the time go on. Whatever fails, the program goes on as well.
     fn go_on(&mut self, dt: f64) {
         if self.ui.rescue.opening {
             self.poll_open();
@@ -123,11 +126,15 @@ impl Player {
             self.rescue(e)
         }
     }
-    /// The decoder gave up. Open the file again behind the place, further
-    /// away each time, and stop only if that does not help either.
     fn rescue(&mut self, error: String) {
         self.audio.clear();
         self.audio.pause();
+        if self.restart_decoder(&error) {
+            return;
+        }
+        self.pass_damage(error)
+    }
+    fn pass_damage(&mut self, error: String) {
         let last = &mut self.ui.rescue;
         if self.pos > last.place + 10. || self.pos < last.from {
             last.tries = 0
@@ -154,11 +161,12 @@ impl Player {
         self.playing = false;
         self.media = None;
         self.loader.cancel();
-        self.msg = error
+        self.msg = self.ui.health.failure(&error)
     }
     /// Go on behind parts of the file that are missing, unless they have
     /// arrived in the meantime.
     fn pass_gaps(&mut self) {
+        self.skip_gap();
         let pos = self.pos;
         let Some(m) = &self.media else { return };
         let end = m.duration();
@@ -194,6 +202,7 @@ impl Player {
             self.msg = "Live radio cannot seek".into();
             return;
         }
+        self.ui.health.seeking();
         self.next.cancel();
         self.sound.reset(self.audio.spec().freq as f32);
         self.stretch = Default::default();
@@ -238,7 +247,8 @@ impl Player {
         self.stopped = false;
         self.playing = true;
         self.loader.clear_details();
-        self.loader.open(self.list[self.idx].clone(), 0, restore);
+        self.ui.health.opening();
+        self.open_preloaded(restore);
     }
     fn poll_open(&mut self) {
         self.learn();
@@ -262,7 +272,10 @@ impl Player {
                 }
             }
             Err(e) => {
-                self.msg = e;
+                self.msg = self.ui.health.failure(&e);
+                if self.ui.rescue.opening {
+                    self.media = None;
+                }
                 if self.media.is_none() {
                     self.playing = false
                 }
@@ -295,26 +308,6 @@ impl Player {
             assert!(start.elapsed() < Duration::from_secs(15), "worker timeout");
             std::thread::sleep(Duration::from_millis(1));
         }
-    }
-    fn prepare_video(&mut self) -> Result<(), String> {
-        let card = self.ui.history.card.then_some(self.ui.card);
-        self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
-        let plain = !self.ui.picture.toned() && !self.ui.compare.active();
-        let card = card.filter(|_| plain);
-        if let Some(m) = self.media.as_mut()
-            && m.poll(self.pos)?
-            && !m.frames.is_empty()
-        {
-            let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
-            m.keep_planes(card.unwrap_or_default());
-            m.decode_on_card(self.ui.history.decode);
-            let i = m.timeline.frame(self.pos, m.fps);
-
-            let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
-            self.ui.adaptive.update(i, m.first_field, m.w, m.h, raw);
-            self.ui.picture.reveal(i, m, self.ui.adaptive.pixels(raw));
-        }
-        Ok(())
     }
 }
 fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
@@ -436,14 +429,7 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
     let video = ctx.video()?;
-    let (w, h) = desktop::zoom::first(&video);
-    let mut window = video
-        .window("Bear Player", w, h)
-        .position_centered()
-        .resizable()
-        .allow_highdpi()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut window = window::create(&video)?;
     // Windows takes the icon of the program file, which has more sizes.
     #[cfg(not(windows))]
     if let Some((mut rgba, n)) = desktop::icon()

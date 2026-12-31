@@ -19,18 +19,8 @@ fn compressed_files_match_the_local_decoder() {
         fs::write(&path, fixtures::fixture(name)).unwrap();
         let mut reference = Media::playback(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
         let report = Mutex::default();
-        let mut worker = load(
-            &Request {
-                slide: 5.,
-                cancel: Arc::default(),
-                path: path.clone(),
-                track: 0,
-                reply: mpsc::channel().0,
-            },
-            &report,
-            true,
-        )
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let open = load(&Request::preview(&path), &report, true);
+        let mut worker = open.unwrap_or_else(|e| panic!("{name}: {e}"));
         let details = report.into_inner().unwrap().unwrap();
         assert_eq!(details.get("File", "Folder"), dir.path().to_str());
         let start = Instant::now();
@@ -146,8 +136,7 @@ fn worker_deadline_and_cancellation() {
     }
 }
 
-#[path = "../../../tests/photos/mod.rs"]
-mod photos;
+use crate::engine::test_photos as photos;
 
 fn check_frame(m: &mut Playback, source: &Media, index: usize) {
     let t = source.timeline.start(index, source.fps);
@@ -202,4 +191,50 @@ fn images_keep_precision_alpha_and_animation_in_the_worker() {
             check_frame(&mut worker, &reference, index);
         }
     }
+}
+
+#[test]
+#[ignore = "requires BEAR_TEST_WORKER pointing at the desktop executable"]
+fn worker_seeks_a_streamed_animation_and_opens_an_icon_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("animation.gif");
+    let mut gif = photos::fixture("clear.gif");
+    gif[6..8].copy_from_slice(&1024u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&700u16.to_le_bytes());
+    fs::write(&path, gif).unwrap();
+    let reference = Media::open(&path).unwrap();
+    let mut worker = for_preview(&path).unwrap();
+    assert!(!worker.still);
+    assert!(worker.is_streaming());
+    for i in [0, 2, 1, 0] {
+        check_frame(&mut worker, &reference, i);
+    }
+    drop(worker);
+
+    let icon = dir.path().join("sizes.ico");
+    fs::write(&icon, photos::fixture("sizes.ico")).unwrap();
+    let mut request = Request::preview(&icon);
+    request.page = Some(0);
+    let mut worker = load(&request, &Mutex::default(), false).unwrap();
+    assert!(worker.still);
+    assert_eq!(worker.pages, (0, 2));
+    let reference = Media::playback_page(&icon, 0).unwrap();
+    check_frame(&mut worker, &reference, 0);
+}
+
+#[test]
+#[ignore = "requires BEAR_TEST_WORKER pointing at the desktop executable"]
+fn worker_region_keeps_original_dimensions_and_deep_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.avif");
+    fs::write(&path, photos::fixture("bars.avif")).unwrap();
+    let rect = [8, 4, 12, 18];
+    let mut request = Request::preview(&path);
+    request.region = Some(rect);
+    let mut worker = load(&request, &Mutex::default(), false).unwrap();
+    assert!(worker.still);
+    assert_eq!((worker.w, worker.h), (12, 18));
+    assert_eq!(worker.photo_source, Some((64, 32)));
+    let reference = Media::playback_region(&path, rect).unwrap();
+    check_frame(&mut worker, &reference, 0);
 }

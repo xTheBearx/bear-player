@@ -7,6 +7,7 @@ pub(crate) struct Compare {
     pub reference: Option<Playback>,
     pub title: String,
     pub ready: bool,
+    pub revision: u64,
 }
 impl Compare {
     pub fn active(&self) -> bool {
@@ -20,6 +21,7 @@ impl Compare {
     }
     pub fn open(&mut self, path: PathBuf) {
         self.close();
+        self.revision = self.revision.wrapping_add(1);
         self.title = filename(&path);
         self.loader.open(path, 0, false)
     }
@@ -27,7 +29,9 @@ impl Compare {
         t.min((m.duration() - 0.000001).max(0.))
     }
     pub fn seek(&mut self, t: f64) {
-        if let Some(m) = &mut self.reference {
+        if let Some(m) = &mut self.reference
+            && !m.still
+        {
             m.seek(Self::time(m, t));
             self.ready = false
         }

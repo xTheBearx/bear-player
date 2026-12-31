@@ -1,6 +1,6 @@
 //! Decoded pictures held as planes of 16 bit samples, and their delivery.
 use super::Media;
-use super::color::{Chroma, Signal};
+use super::color::{Chroma, Signal, TAG, parallel};
 use super::pool::{Rows, Shelf, Writer};
 use std::sync::Arc;
 
@@ -101,12 +101,12 @@ pub(crate) fn show<D: AsRef<[u16]>>(
     if m.w == 0 {
         (m.w, m.h) = (first.w, first.h);
     }
-    let scale = (first.w, first.h) != (m.w, m.h) && !super::containers::native();
-    let factors = match chroma {
-        Chroma::Rgb => (1, 1),
-        _ => chroma.factors().unwrap_or((1, 1)),
-    };
-    let mut out = Vec::with_capacity(m.w * m.h * 3 * if depth == 8 { 1 } else { 2 });
+    let source = (first.w, first.h);
+    let scale = source != (m.w, m.h) && !super::containers::native();
+    let factors = chroma.factors().unwrap_or((1, 1));
+    let size = if scale { (m.w, m.h) } else { source };
+    let mut out = packed(chroma, depth, size);
+    let mut tail = out.as_mut_slice();
     for (i, p) in planes.iter().enumerate() {
         let scaled;
         let mut p = Plane {
@@ -126,16 +126,60 @@ pub(crate) fn show<D: AsRef<[u16]>>(
                 h,
             };
         }
-        for row in p.data.chunks(p.stride).take(p.h) {
-            if depth == 8 {
-                out.extend(row[..p.w].iter().map(|&v| v as u8));
+        tail = p.write(tail, depth)?;
+    }
+    tail.is_empty().then_some(())?;
+    m.picture_owned(out, depth, chroma, signal)
+}
+
+/// Allocate exactly the decoded planes, plus room for the renderer tag.
+pub(crate) fn packed(c: Chroma, depth: usize, size: (usize, usize)) -> Vec<u8> {
+    let (w, h) = size;
+    let size = c.samples(w, h) * if depth == 8 { 1 } else { 2 };
+    let mut out = vec![0; size + TAG];
+    out.truncate(size);
+    out
+}
+
+type Tail<'a> = Option<&'a mut [u8]>;
+
+impl Plane<&[u16]> {
+    /// Pack only visible samples. The start of a plane may be cropped.
+    pub(crate) fn write<'a>(&self, out: &'a mut [u8], bits: usize) -> Tail<'a> {
+        if self.w == 0 || self.h == 0 || self.w > self.stride {
+            return None;
+        }
+        let last = self.stride.checked_mul(self.h - 1)?;
+        self.data.get(last..)?.get(..self.w)?;
+        let bytes = if bits == 8 { 1 } else { 2 };
+        let pitch = self.w.checked_mul(bytes)?;
+        let len = pitch.checked_mul(self.h)?;
+        let (dest, tail) = out.split_at_mut_checked(len)?;
+        let jobs = parallel::workers(self.w * self.h);
+        parallel::bands(dest, pitch, jobs, |first, block| {
+            self.pack(first, block, pitch);
+        });
+        Some(tail)
+    }
+
+    fn pack(&self, first: usize, block: &mut [u8], pitch: usize) {
+        for (i, row) in block.chunks_exact_mut(pitch).enumerate() {
+            let from = (first + i) * self.stride;
+            let src = &self.data[from..][..self.w];
+            if pitch == self.w {
+                for (byte, word) in row.iter_mut().zip(src) {
+                    *byte = *word as u8;
+                }
             } else {
-                out.extend(row[..p.w].iter().flat_map(|v| v.to_le_bytes()));
+                let words = row.as_chunks_mut::<2>().0;
+                for (pair, word) in words.iter_mut().zip(src) {
+                    *pair = word.to_le_bytes();
+                }
             }
         }
     }
-    m.picture(&out, depth, chroma, signal)
 }
+
 /// Bilinear scaling between sample centres.
 fn resize<D: AsRef<[u16]>>(p: &Plane<D>, w: usize, h: usize) -> Vec<u16> {
     // Position and weight, in 1/256 samples, of the two nearest samples.
@@ -174,4 +218,28 @@ mod tests {
         assert_eq!(&big[..3], [10, 10, 10]);
         assert_eq!(&big[5..8], [200, 200, 200]);
     }
+}
+
+#[test]
+fn packing_keeps_visible_samples_and_leaves_room_for_a_tag() {
+    let original = [31, 511, 0, 0, 2, 513];
+    let cropped = Plane {
+        data: &original[..],
+        w: 2,
+        h: 2,
+        stride: 4,
+    };
+    let mut words = packed(Chroma::Mono, 10, (2, 2));
+    assert!(cropped.write(&mut words, 10).unwrap().is_empty());
+    assert_eq!(words, [31, 0, 255, 1, 2, 0, 1, 2]);
+    assert!(words.capacity() >= words.len() + TAG);
+    let mut bytes = [9; 5];
+    assert_eq!(cropped.write(&mut bytes, 8).unwrap(), [9]);
+    assert_eq!(bytes, [31, 255, 2, 1, 9]);
+    assert!(cropped.write(&mut bytes[..3], 8).is_none());
+    let truncated = Plane {
+        data: &original[..5],
+        ..cropped
+    };
+    assert!(truncated.write(&mut bytes, 8).is_none());
 }

@@ -60,6 +60,11 @@ fn summary(codec: String, channels: String, m: Option<&Media>) -> Vec<String> {
     items
 }
 
+fn photo_count(media: &Media) -> usize {
+    let (starts, _) = media.timeline.display_times();
+    starts.len().max(media.frames.len())
+}
+
 fn picture_rows(s: &mut Section, media: &Media, kind: &str) {
     s.row("Picture size", format!("{} × {}", media.w, media.h));
     if kind == "Video" {
@@ -67,8 +72,16 @@ fn picture_rows(s: &mut Section, media: &Media, kind: &str) {
     }
     if let Some(photo) = &media.photo {
         s.row("Samples", format!("{} bit RGB", photo.depth));
-        if media.frames.len() > 1 {
-            s.row("Frames", media.frames.len().to_string());
+        if let Some((w, h)) = media.photo_source() {
+            s.row("Source size", format!("{w} × {h}"));
+        }
+        let (index, pages) = media.photo_pages();
+        if pages > 1 {
+            s.row("Page", format!("{} of {pages}", index + 1));
+        }
+        let frames = photo_count(media);
+        if frames > 1 {
+            s.row("Frames", frames.to_string());
             s.row("Duration", clock(media.duration()));
         }
     } else if let Some((depth, chroma, _)) = media.native {
@@ -109,7 +122,7 @@ impl<'a> Standalone<'a> {
         m: Option<&Media>,
     ) -> (&'static str, String) {
         if let Some(media) = m.filter(|m| m.photo.is_some()) {
-            return self.picture(body, media.frames.len());
+            return self.picture(body, photo_count(media));
         }
         let riff = body.starts_with(b"RIFF") || body.starts_with(b"RF64");
         match body {

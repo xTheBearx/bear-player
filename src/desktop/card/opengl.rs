@@ -1,5 +1,7 @@
 // OpenGL 2 or later.
 use super::*;
+#[cfg(target_os = "linux")]
+mod dma;
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 macro_rules! functions {
     ($($name:ident: $symbol:literal ($($t:ty),*) $(-> $r:ty)?;)*) => {
@@ -49,6 +51,7 @@ functions! {
     viewport: c"glViewport"(c_int, c_int, c_int, c_int);
     begin: c"glBegin"(c_uint);
     end: c"glEnd"();
+    flush: c"glFlush"();
     coordinate: c"glTexCoord2f"(f32, f32);
     vertex: c"glVertex2f"(f32, f32);
     create_shader: c"glCreateShader"(c_uint) -> c_uint;
@@ -68,21 +71,77 @@ functions! {
 const TEXTURE_2D: c_uint = 0x0de1;
 const TEXTURE0: c_uint = 0x84c0;
 const RED: c_uint = 0x1903;
+fn texture_format(sample: usize) -> (i32, u32, u32, usize) {
+    match sample {
+        1 => (0x8229, 0x1401, RED, 8),
+        8 => (0x805b, 0x1403, 0x1908, 16), // RGBA16, unsigned short
+        _ => (0x822a, 0x1403, RED, 16),
+    }
+}
+
+fn extension(name: &std::ffi::CStr) -> bool {
+    // SAFETY: SDL made this renderer’s context current.
+    let supported = unsafe { sys::SDL_GL_ExtensionSupported(name.as_ptr()) };
+    supported == sys::SDL_bool::SDL_TRUE
+}
+
+fn clear_errors(mut next: impl FnMut() -> u32) -> Result<(), String> {
+    // A lost or reset device may keep reporting errors indefinitely.
+    for _ in 0..16 {
+        match next() {
+            0 => return Ok(()),
+            0x0507 => break, // GL_CONTEXT_LOST
+            _ => (),
+        }
+    }
+    Err("OpenGL context unavailable".into())
+}
+
 pub struct Device {
     f: Functions,
     program: c_uint,
     places: [c_int; 6],
     textures: [c_uint; 3],
     count: usize,
+    #[cfg(target_os = "linux")]
+    dma: Option<dma::Importer>,
+}
+impl Functions {
+    fn clear_errors(&self) -> Result<(), String> {
+        // SAFETY: the card's OpenGL context is current.
+        clear_errors(|| unsafe { (self.error)() })
+    }
+
+    fn parameters(&self) {
+        // SAFETY: a GL_TEXTURE_2D object is bound on the current context.
+        unsafe {
+            for (name, value) in [
+                (0x2800, 0x2601),
+                (0x2801, 0x2601),
+                (0x2802, 0x812f),
+                (0x2803, 0x812f),
+            ] {
+                (self.tex_parameter)(TEXTURE_2D, name, value)
+            }
+        }
+    }
 }
 impl Device {
+    fn bind_planes(&self) {
+        let f = &self.f;
+        // SAFETY: all names belong to the current context.
+        unsafe {
+            for i in (0..3).rev() {
+                (f.active_texture)(TEXTURE0 + i as c_uint);
+                // Without colours their weights are zero.
+                let texture = self.textures[if i < self.count { i } else { 0 }];
+                (f.bind_texture)(TEXTURE_2D, texture)
+            }
+        }
+    }
+
     pub fn new(_: &WindowCanvas) -> Result<Self, String> {
-        // Planes of one value came with these.
-        // SAFETY: the renderer has made its context current.
-        let known = |name: &std::ffi::CStr| unsafe {
-            sys::SDL_GL_ExtensionSupported(name.as_ptr()) == sys::SDL_bool::SDL_TRUE
-        };
-        if !known(c"GL_ARB_texture_rg") {
+        if !extension(c"GL_ARB_texture_rg") {
             return Err("Planes are not supported".into());
         }
         let f = Functions::load()?;
@@ -101,7 +160,7 @@ impl Device {
         // SAFETY: the functions belong to the current context, and all
         // pointers are valid during the calls.
         unsafe {
-            while (f.error)() != 0 {}
+            f.clear_errors()?;
             let program = (f.create_program)();
             for (kind, text) in [(0x8b31, vertex), (0x8b30, fragment.as_str())] {
                 let shader = (f.create_shader)(kind);
@@ -138,6 +197,8 @@ impl Device {
                 places,
                 textures,
                 count: 0,
+                #[cfg(target_os = "linux")]
+                dma: None,
             })
         }
     }
@@ -149,11 +210,11 @@ impl Device {
         same: bool,
     ) -> Result<(), String> {
         let f = &self.f;
-        let (inside, kind) = if sample == 1 {
-            (0x8229, 0x1401)
-        } else {
-            (0x822a, 0x1403)
-        };
+        let (inside, kind, layout, required) = texture_format(sample);
+        // A two-plane upload uses shared read-only storage. Always
+        // redefine it before the first subsequent CPU upload.
+        f.clear_errors()?;
+        let same = same && self.count != 2;
         self.count = list.len();
         let mut good = true;
         // SAFETY: as above. The planes lie within the picture, which the
@@ -165,28 +226,21 @@ impl Device {
                 (f.pixel_store)(name, value)
             }
             (f.active_texture)(TEXTURE0);
-            while (f.error)() != 0 {}
             for (&(at, w, h), &texture) in list.iter().zip(&self.textures) {
                 let data = picture[at..][..w * h * sample].as_ptr().cast();
                 let (w, h) = (w as c_int, h as c_int);
                 (f.bind_texture)(TEXTURE_2D, texture);
+                let gl = TEXTURE_2D;
                 if same {
-                    (f.tex_sub_image)(TEXTURE_2D, 0, 0, 0, w, h, RED, kind, data);
+                    (f.tex_sub_image)(gl, 0, 0, 0, w, h, layout, kind, data);
                     continue;
                 }
-                for (name, value) in [
-                    (0x2800, 0x2601),
-                    (0x2801, 0x2601),
-                    (0x2802, 0x812f),
-                    (0x2803, 0x812f),
-                ] {
-                    (f.tex_parameter)(TEXTURE_2D, name, value)
-                }
-                (f.tex_image)(TEXTURE_2D, 0, inside, w, h, 0, RED, kind, data);
+                f.parameters();
+                (f.tex_image)(gl, 0, inside, w, h, 0, layout, kind, data);
                 // Some cards keep fewer bits than asked for.
                 let mut bits = 0;
                 (f.level)(TEXTURE_2D, 0, 0x805c, &mut bits);
-                good &= bits as usize >= 8 * sample
+                good &= bits as usize >= required
             }
             good &= (f.error)() == 0;
             (f.pop_client)();
@@ -204,7 +258,7 @@ impl Device {
         let f = &self.f;
         // SAFETY: as above.
         unsafe {
-            while (f.error)() != 0 {}
+            f.clear_errors()?;
             let mut before = 0;
             (f.get)(0x8b8d, &mut before);
             (f.push)(0xfffff);
@@ -216,18 +270,18 @@ impl Device {
             for (place, value) in self.places.iter().zip(values) {
                 (f.set_vector)(*place, 1, value.as_ptr())
             }
-            for i in (0..3).rev() {
-                (f.active_texture)(TEXTURE0 + i as c_uint);
-                // Without colours their weights are zero.
-                let texture = self.textures[if i < self.count { i } else { 0 }];
-                (f.bind_texture)(TEXTURE_2D, texture)
-            }
+            self.bind_planes();
             (f.begin)(5);
             for [x, y, u, v] in corners {
                 (f.coordinate)(u, v);
-                (f.vertex)(2. * x / width as f32 - 1., 1. - 2. * y / height as f32)
+                let x = 2. * x / width as f32 - 1.;
+                (f.vertex)(x, 1. - 2. * y / height as f32)
             }
             (f.end)();
+            if self.count == 2 {
+                // Submit reads for implicit DMA-BUF synchronization.
+                (f.flush)();
+            }
             (f.use_program)(before as c_uint);
             (f.pop)();
             match (f.error)() {
@@ -245,4 +299,20 @@ impl Drop for Device {
             (self.f.delete_program)(self.program)
         }
     }
+}
+
+#[test]
+fn stop_draining_gl_errors_on_reset_or_persistent_failure() {
+    let mut count = 0;
+    assert!(
+        clear_errors(|| {
+            count += 1;
+            0x0507
+        })
+        .is_err()
+    );
+    assert_eq!(count, 1);
+    assert!(clear_errors(|| 0x0502).is_err());
+    let mut errors = [0x0502, 0].into_iter();
+    clear_errors(|| errors.next().unwrap()).unwrap();
 }

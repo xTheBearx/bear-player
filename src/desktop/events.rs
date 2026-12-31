@@ -4,47 +4,8 @@ use super::*;
 
 use sdl2::keyboard::Mod;
 
-fn startup(p: &mut Player) -> bool {
-    let private = std::env::args_os().any(|s| s == "--private");
-    let portable = std::env::args_os().any(|s| s == "--portable");
-    if !private {
-        let old;
-        (p.ui.history, old) = History::read(portable);
-        // The default device stays if it does not take that many.
-        let channels = p.ui.history.channels;
-        if channels != p.audio.wanted() {
-            let _ = p.audio.switch(None, channels);
-        }
-        if old {
-            p.msg = "Recently played files are no longer kept unless you turn that on under Recent"
-                .into();
-            p.store()
-        }
-        if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
-            let _ = bear_player::set_index_directory(dir.join("indexes"));
-            if let Ok(text) = fs::read_to_string(dir.join("bindings.txt")) {
-                match bindings::Bindings::parse(&text) {
-                    Ok(keys) => p.ui.bindings = keys,
-                    Err(e) => p.msg = e,
-                }
-            }
-        }
-    }
-    let args = std::env::args_os()
-        .skip(1)
-        .filter(|s| {
-            s != "--private" && s != "--portable" && s != "--scan" && s != "--compatibility"
-        })
-        // Those of a test are not for the player.
-        .filter(|_| !cfg!(test))
-        .map(PathBuf::from)
-        .collect::<Vec<_>>();
-    if !args.is_empty() {
-        p.ingest(args, true)
-    }
-
-    private
-}
+mod lifecycle;
+use lifecycle::{finish_cycle, mode, startup};
 
 fn paste(ctx: &sdl2::Sdl) -> Result<Option<String>, String> {
     let text = ctx.video()?.clipboard().clipboard_text().ok();
@@ -55,6 +16,12 @@ fn paste(ctx: &sdl2::Sdl) -> Result<Option<String>, String> {
 fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
     p.ui.fit.update(c, p.ui.history.size, p.ui.pip.is_some());
     let (w, h) = zoom::size(c).unwrap_or((1100, 680));
+    p.session_tick();
+    p.gallery_tick();
+    p.segment_tick();
+    p.analysis_tick();
+    p.tile_tick();
+    p.warm_images();
     p.poll_sidecars();
     p.refresh_folder();
     p.ui.servers.poll();
@@ -100,6 +67,7 @@ impl Timing {
                 && p.ui.menu.is_none()
                 && p.ui.drag.is_none()
                 && !p.ui.scrub;
+        p.ui.hidden &= !p.ui.gallery.active();
         ctx.mouse().show_cursor(!p.ui.hidden || p.ui.pip.is_some());
         p.go_on((now - self.last).as_secs_f64().min(0.1));
         if self.checkpoint.elapsed() > Duration::from_secs(15) && p.playing {
@@ -137,6 +105,10 @@ impl Timing {
             }
         }
 
+        lifecycle::observe(p, &e);
+        if let Some(change) = lifecycle::notify(p, &e, &mut self.last) {
+            return Ok(change);
+        }
         let action = match e {
             Event::KeyDown {
                 keycode: Some(k),
@@ -155,18 +127,6 @@ impl Timing {
                 p.remember();
                 return Ok(Outcome::Exit);
             }
-            Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => {
-                return Ok(Outcome::Redraw);
-            }
-            Event::AudioDeviceAdded {
-                iscapture: false, ..
-            } => {
-                p.revive();
-                return Ok(Outcome::OutputsChanged);
-            }
-            Event::AudioDeviceRemoved {
-                iscapture: false, ..
-            } => return Ok(Outcome::OutputsChanged),
             Event::DropFile { filename, .. } => {
                 p.ingest(vec![filename.into()], false);
                 return Ok(Outcome::Handled);
@@ -246,6 +206,9 @@ fn key(
     typing: bool,
 ) -> Result<Input, String> {
     let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+    if p.gallery_key(k) || p.preference_key(k, keymod) {
+        return Ok(Input::Consumed);
+    }
     let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     let menu = p.ui.menu;
     let action = match menu {
@@ -265,24 +228,25 @@ fn key(
         Some(menu @ (Menu::Name | Menu::Search | Menu::Bookmark)) => {
             return Ok(library_key(p, k, menu));
         }
-        _ if typing && k != K::Escape => {
-            if k == K::Backspace {
-                p.ui.sub.query.pop();
-                p.ui.page = 0;
-            }
-            if k == K::Return {
-                p.ui.buttons
-                    .iter()
-                    .find_map(|(_, a)| matches!(a, Action::Jump(_) | Action::Sync(_)).then_some(*a))
-                    .unwrap_or(Action::Hide)
-            } else {
-                return Ok(Input::Consumed);
-            }
-        }
+        _ if typing && k != K::Escape => return Ok(find(p, k)),
         _ if !ctrl && p.dial_key(k, shift) => return Ok(Input::Consumed),
         _ => return shortcut(p, c, k, keymod, ctx),
     };
     Ok(Input::Action(action))
+}
+
+fn find(p: &mut Player, key: K) -> Input {
+    if key == K::Backspace {
+        p.ui.sub.query.pop();
+        p.ui.page = 0;
+    }
+    if key != K::Return {
+        return Input::Consumed;
+    }
+    let jump = |a: &Action| matches!(a, Action::Jump(_) | Action::Sync(_));
+    let mut buttons = p.ui.buttons.iter();
+    let action = buttons.find_map(|(_, a)| jump(a).then_some(*a));
+    Input::Action(action.unwrap_or(Action::Hide))
 }
 
 fn shortcut(
@@ -303,6 +267,10 @@ fn shortcut(
     }
     match k {
         K::Escape => Ok(escape(p, c)),
+        K::Comma if only => {
+            let menu = Menu::Preferences(preferences::Page::Main);
+            Ok(Input::Action(Action::Menu(menu)))
+        }
         K::Q if only => {
             p.remember();
             Ok(Input::Exit)
@@ -378,6 +346,9 @@ fn library_key(p: &mut Player, k: K, menu: Menu) -> Input {
 }
 
 fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
+    if p.ui.gallery.active() {
+        return p.gallery_mouse(&e);
+    }
     match e {
         Event::MouseWheel { y, .. } => {
             let held = c.window().subsystem().sdl().keyboard().mod_state();
@@ -489,31 +460,23 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let mut drawn = false;
     let mut controls = integration::Controls::start(private);
     let mut awake = awake::Awake::default();
-    loop {
+    'window: loop {
         let cycle = Instant::now();
         #[cfg(test)]
         restless::beat(&mut p);
+        p.ui.health.pulse("background tasks");
         if !controls.tick(&mut p, &mut c) {
-            return Ok(());
+            break;
         }
         awake.update(p.need(), &video);
 
         if !poll(&mut p, &mut c) {
-            return Ok(());
+            break;
         }
-        let typing = typing(p.ui.menu);
-        if typing && !input.is_active() {
-            input.start()
-        } else if !typing && input.is_active() {
-            input.stop()
-        }
-        let full = p.ui.pip.is_none() && c.window().fullscreen_state() != FullscreenType::Off;
-        if full != p.ui.full {
-            p.ui.full = full;
-            p.ui.over = None
-        }
+        let typing = mode(&mut p, &c, &input);
         p.point(cycle);
         p.listen(cycle);
+        p.ui.health.pulse("drawing");
         if let Err(e) = view::present(&mut surface, &mut c, &f, &mut p) {
             // Windows takes the card away for a while when it locks the
             // screen or another program fills it. Begin anew until it is back.
@@ -524,7 +487,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         } else {
             drawn = true
         }
+        p.ui.health.pulse("events");
         let list = modal::collect(&mut events, &mut || {
+            p.ui.health.pulse("window move");
             let now = Instant::now();
             p.go_on((now - timing.last).as_secs_f64().min(0.1));
             timing.last = now;
@@ -532,24 +497,30 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 surface = view::Surface::new(&creator)
             }
         });
+        #[cfg(test)]
+        let list = restless::focus::inject(list);
         let mut outputs_changed = false;
         for e in list.into_iter().map(zoom::event) {
             match timing.handle(&mut p, &mut c, e, &ctx, typing)? {
                 Outcome::Handled => (),
-                Outcome::Exit => return Ok(()),
+                Outcome::Exit => break 'window,
                 Outcome::OutputsChanged => outputs_changed = true,
-                Outcome::Redraw => surface = view::Surface::new(&creator),
+                Outcome::Redraw => {
+                    p.reset_display(&c);
+                    surface = view::Surface::new(&creator)
+                }
             }
         }
         if outputs_changed && p.ui.menu == Some(Menu::Devices) {
             p.refresh_devices();
         }
 
+        p.ui.health.pulse("playback");
         timing.advance(&mut p, &ctx);
-        if !p.ui.behind {
-            pace(cycle)
-        }
+        finish_cycle(&p, cycle);
     }
+    p.session_close();
+    Ok(())
 }
 
 #[test]

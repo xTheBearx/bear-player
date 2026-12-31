@@ -48,8 +48,8 @@ fn radio_video(
                 info: media.info.clone(),
                 field: media.first_field,
                 planes: planes(&pixels, size)?,
-                photo: None,
                 pixels,
+                ..Image::default()
             }),
             None => None,
         };
@@ -195,11 +195,35 @@ impl Segment {
         frame: usize,
         wish: &Mutex<Wish>,
     ) -> Result<Image, String> {
-        let Wish { card, decode, .. } = *wish.lock().unwrap();
-        media.keep_planes(card);
-        media.decode_on_card(decode);
+        let settings = wish.lock().unwrap();
+        media.keep_planes(settings.card);
+        media.decode_on_card(settings.decode);
+        #[cfg(target_os = "linux")]
+        let slot = settings.reserve(self.live);
+        drop(settings);
+
+        #[cfg(target_os = "linux")]
+        if let Some(slot) = slot {
+            let direct = media.prepare_direct(frame)?;
+            wish.lock().unwrap().device = media.decoding_device();
+            if direct.is_some() {
+                return Ok(Image {
+                    index: self.base + frame,
+                    info: media.info.clone(),
+                    field: media.first_field,
+                    direct,
+                    _slot: Some(slot),
+                    ..Image::default()
+                });
+            }
+            return self.pixels(media, frame);
+        }
         media.prepare(frame)?;
         wish.lock().unwrap().device = media.decoding_device();
+        self.pixels(media, frame)
+    }
+
+    fn pixels(&self, media: &mut Media, frame: usize) -> Result<Image, String> {
         let index = frame.saturating_sub(media.origin()).min(
             media
                 .frames
@@ -213,6 +237,10 @@ impl Segment {
             field: media.first_field,
             planes: planes(&media.frames[index], self.size)?,
             photo: photo_frame(media, index)?,
+            #[cfg(target_os = "linux")]
+            direct: None,
+            #[cfg(target_os = "linux")]
+            _slot: None,
             // Fixed-stride Y4M can always reload the same frame on a seek.
             pixels: if media.is_streaming()
                 && media.frames.len() == 1

@@ -1,8 +1,21 @@
 # <img src="packaging/icon.png" width="48" alt=""> Bear Player
 
-Bear Player is a free media player for Windows and Linux. Drag in a movie, a music folder or a playlist to start playing. You can also watch a video while it downloads, adjust subtitles as you watch and recover footage from damaged recordings.
+Bear Player is a free media player for Windows and Linux. Drag in a movie,
+a music folder or a playlist to start playing. Browse photos, adjust captions
+while you watch, save a clip or recover footage from a damaged recording.
 
-[Download Bear Player](https://github.com/xTheBearx/bear-player/releases/latest) · [Protections](#protection-against-harmful-media-files) · [Play a file](#playback) · [Keyboard shortcuts](#controls) · [Subtitles](#captions) · [Repair a recording](#repair-a-recording)
+[Download Bear Player][download] · [Protections][protection]
+· [Play a file](#playback) · [Keyboard shortcuts](#controls)
+· [Preferences](#preferences) · [View photos](#viewing-photos)
+· [Captions](#captions) · [Save a clip](#save-a-clip)
+· [Repair a recording](#repair-a-recording)
+
+[download]: https://github.com/xTheBearx/bear-player/releases/latest
+[protection]: #protection-against-harmful-media-files
+
+This guide includes features added after version 0.6.6. Some commands may
+be missing from older installers. Check **Help → About Bear Player** for
+your version if the Help menu is available.
 
 ## Installation and updates
 
@@ -46,7 +59,11 @@ On Windows you can also download `bear-player.exe` and run it without installing
 | Shared playlists and bookmarks | Saved playlists can include full file paths. A saved web address can include private information after the `?`. Check these details before sharing. |
 | Updates | Bear Player checks for updates only when you ask. |
 
-For a private session, start Bear Player with `--private`. It skips saved settings, history, bookmarks and seek indexes. Your operating system can still remember files opened through its file picker. Changes you make to default apps still apply.
+For a private session, start Bear Player with `--private`. It skips saved
+settings, history, bookmarks, seek indexes and session recovery. It also
+skips saving window delay reports. Files you explicitly save remain on disk.
+Your operating system can still remember files opened through its file picker.
+Changes you make to default apps still apply.
 
 <details>
 <summary>Windows publisher warning and certificate fingerprint</summary>
@@ -57,15 +74,55 @@ Bear Player uses a self-signed certificate, so Windows may show an unknown publi
 
 </details>
 
+### Recover an interrupted queue
+
+Turn on **Recent → Recover interrupted sessions** to save the active queue
+and playback position about every 10 seconds. This is off by default and
+works independently of **Remember recently played files**. One window at
+a time can use recovery in the same settings folder.
+
+After a crash, open **Recent** and choose **Restore interrupted queue** or
+**Discard interrupted queue**. Nothing reopens until you choose Restore.
+If you already have a queue open, the recovered files get a new tab.
+An unanswered recovery offer stays available until you decide.
+
+Recovery stores local paths in `recovery.json` beside your settings. It
+excludes web addresses and network share names. For queues over 4,096 items
+or 1 MiB of path names, only the current local item is kept. A normal exit
+clears the current checkpoint. Turning recovery off removes the saved queue.
+
 ## Playback
 
-1. Drag a file onto the window, or press **Ctrl+O** to open files. **Ctrl+D** opens a folder in name order without including subfolders.
-2. Press **Space** to pause or resume. Hover over the timeline for a preview of a local video, then click or drag to jump to a different point, even while paused. The last frame stays on screen until the new one is ready.
-3. Double-click the picture for fullscreen, even while you're working in another program. Move the mouse to bring the controls back. Press **Esc** to leave fullscreen.
+1. Drag a file onto the window, or press **Ctrl+O** to open files. **Ctrl+D**
+   opens a folder in name order without including subfolders.
+2. Press **Space** to pause or resume. Hover over a local video's timeline
+   to preview a scene. In a wide window you can also see nearby frames.
+   Click or drag to seek, even while paused. The last frame stays visible
+   until the new one is ready.
+3. Double-click the picture for fullscreen. Move the mouse to bring the
+   controls back. Press **Esc** to leave fullscreen.
 
-**Open** replaces the queue. To add more files without clearing it, drag them onto the window or press **Ctrl+A**.
+**Open** replaces the queue. To add more files without clearing it, drag
+them onto the window or press **Ctrl+A**.
 
-Press **F1** or choose **Help → How to use Bear Player** for a quick guide. **Help → Playback statistics** shows playback details, and **Help → About Bear Player** shows the installed version.
+Press **F1** or choose **Help → How to use Bear Player** for a quick guide.
+**Help → Playback statistics** (**F3**) shows details during playback.
+
+### If playback stalls
+
+If the decoder stops unexpectedly, Bear Player can retry near the same
+position. A repeat failure within ten seconds of that position stops the
+retry. Live streams are excluded.
+
+After a delay or display reset, choose **Help → Diagnostics…**. Check
+the time to the first frame, the last seek, dropped frames and decoder
+restarts. **Copy report** puts the report on your clipboard for you to
+share. It leaves out file names and addresses.
+
+If the window stops responding for three seconds, Bear Player records the
+last activity and up to 12 recent actions, such as opening a menu or losing
+focus. Outside private mode, the latest such note goes in `last-stall.txt`
+in the settings folder. No report is uploaded automatically.
 
 ### What can I play?
 
@@ -84,6 +141,7 @@ Files with the same extension can use different audio and video formats. If a fi
 | Action | Shortcut |
 |---|---|
 | Open the quick guide | **F1** |
+| Open preferences | **Ctrl+,** |
 | Play or pause / stop | **Space** / **S** |
 | Jump back or forward 5 seconds | **←** / **→** |
 | Jump back or forward 1 minute | **Ctrl+←** / **Ctrl+→** |
@@ -91,6 +149,7 @@ Files with the same extension can use different audio and video formats. If a fi
 | Mute or unmute | **M** |
 | Previous / next item | **P** / **N** |
 | Zoom in or out on an image | **Ctrl** + mouse wheel, **Ctrl++** or **Ctrl+−** |
+| Show actual pixels | **Ctrl+1** |
 | Fit and center an image | **Ctrl+0** |
 | Pan a zoomed image | Drag with the left mouse button |
 | Slower / faster | **−** / **+** |
@@ -103,7 +162,27 @@ Files with the same extension can use different audio and video formats. If a fi
 
 ### Desktop
 
-Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a full-width picture or **Compact** (**3**) for a small preview above the list. Switch layouts without losing your place. Use **View** to change the theme or accent color, and **View → Interface size** to make everything larger or smaller.
+Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**)
+for a full-width picture or **Compact** (**3**) for a small preview above
+the list. Switch layouts without losing your place. Use **View** to change
+the theme or accent color.
+
+### Preferences
+
+Choose **View → Preferences…** or press **Ctrl+,**. Use **Tab** or the
+up and down arrows to move, **Enter** to choose and **Esc** to go back.
+
+- **Appearance and text size** offers Light, Dark and High contrast.
+  **Interface size** follows the desktop by default. Select a fixed size
+  from 100% to 300% if you prefer.
+- **Playback** controls skipping missing parts and using the graphics card
+  for color conversion. Both options start enabled.
+- **Toolbar** lets you hide optional playback buttons. Play stays available.
+  Choose **Restore toolbar defaults** to show the buttons again.
+- **Keyboard shortcuts** lets you add a shortcut to a listed command.
+  Select the command and press an unused key, optionally with **Ctrl**.
+  Existing shortcuts stay in place. Select the command again and press
+  **Backspace** to remove the extra shortcut.
 
 ### Picture and chapters
 
@@ -113,9 +192,45 @@ Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** resto
 
 ### Audio
 
-Press **A** for audio options or **B** to cycle through available tracks. Choose **Audio → Output and channels** to switch speakers or headphones. Films with surround sound play each channel from its own speaker if the device has 5.1 or 7.1 speakers, and as a stereo mix otherwise. Stereo sound stays in front unless you choose 5.1 or 7.1 there, which spreads it over all speakers.
+Press **A** for audio options or **B** to cycle through available tracks.
+Choose **Audio → Output and channels** to switch speakers or headphones.
+Films with surround sound play each channel from its own speaker if the
+device has 5.1 or 7.1 speakers, and as a stereo mix otherwise. Stereo sound
+stays in front unless you choose 5.1 or 7.1 there, which spreads it over
+all speakers.
 
-Press **Ctrl+E** for the equalizer and night mode. If voices don't match the picture, adjust **Sound delay**. Double-click the slider to reset it.
+Press **Ctrl+E** for the equalizer and night mode. If voices don't match the
+picture, adjust **Sound delay**. Double-click the slider to reset it.
+
+### Find quiet or black sections
+
+Choose **Playback → Analyze waveform and black frames** for a seekable
+local audio or video file up to 12 hours long. This reads the file in the
+background and shows the sound level along the timeline. You can cancel
+the analysis or clear the waveform from the same menu.
+
+Once analysis finishes, choose **Playback → Skip** to cycle through
+**Off** (the default), **Silence** and **Black video**, as available.
+**Minimum gap** starts at 2 seconds and also offers 5 and 10 seconds.
+Skipping can miss quiet dialogue or a dark scene. It pauses while loop
+marks are set and leaves the end of the file alone. Changing the file or
+audio track clears the analysis.
+
+### Save a clip
+
+1. Open a seekable local audio or video file and choose the audio track.
+2. Press `[` at the start of the clip and `]` at the end. The marked
+   section repeats so you can check it.
+3. Choose **Playback → Export A–B segment**. The player saves a new file
+   beside the original. Choose **Cancel segment export** to stop a job
+   in progress. Press **Backslash** to clear the loop.
+
+Bear Player copies samples or whole frames directly for supported PCM WAV
+and 8-bit Y4M files. For other supported sources, audio saves as stereo
+16-bit WAV and video as uncompressed, constant-frame-rate AVI with stereo
+audio when present. These files can be large. Exports are limited to
+512 MiB, with a maximum of 120,000 frames for AVI. Shorten the loop if
+the clip is too large. Live streams and DVD titles are excluded.
 
 ## Captions
 
@@ -124,6 +239,13 @@ Put a subtitle file beside the video using the same base name, such as `movie.mk
 - Press **C** to show or hide subtitles. Use **Captions → Appearance…** to change their size, color or position. Choose **Second track…** to display a translation as well.
 - Press **G** to show captions earlier or **H** to show them later. If the timing drifts, pause at a spoken line, choose **Sync cue to current time** and select that line. Repeat near the end to correct the drift.
 - Press **F4** to search for a phrase. **F5** and **F6** jump to the previous or next line.
+
+To estimate the subtitle delay, select the matching audio and captions,
+then run **Playback → Analyze waveform and black frames**. Choose
+**Captions → Estimate delay from audio**. Bear Player looks for sound
+starting near the subtitle times. Check the result against speech and use
+**Captions → Undo estimated delay** if needed. If there's no clear match,
+use **Sync cue to current time**.
 
 ## Playlists and library
 
@@ -135,21 +257,81 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
 - **Bookmark a moment.** Press **Ctrl+B** to name a position. **Ctrl+L** opens the menu with bookmarks, saved playlists and sorting options.
 - **Shuffle or repeat.** Press **X** to shuffle. Press **R** to cycle through repeating one item, repeating the queue and turning repeat off.
 
+### Resume playback
+
+Choose **Playback → Resume profile** to change how Bear Player uses a
+remembered position during this session. **Default** continues at that
+position. **Movies** backs up 5 seconds and **Audiobooks** backs up 10.
+**Music** and **Photos** start at the beginning. Enable history under
+**Recent** to remember positions between sessions. Opening a bookmark or
+restoring an interrupted queue uses its own saved position.
+
 ### Viewing photos
 
-Drop a photo or a folder onto the window. Choose **Images** in the queue filter to find pictures in a mixed playlist. Bear Player uses the orientation stored by the camera. For a multipage TIFF it shows the first page. For an ICO file it picks one high-quality icon.
+Drop a photo or folder onto the window. Choose **Images** in the queue
+filter to find pictures in a mixed playlist. While a photo is open, the
+**Video** menu is called **Image**. Press **V** to open it.
 
-- **Look closer.** Hold **Ctrl** and scroll over a detail, or use **Video → Zoom**. You can zoom up to eight times the fitted size. Drag to move around the image. **Ctrl+0** or **Video → Fit image** brings the whole picture back into view. The next picture starts fitted and centered.
-- **Inspect transparency.** Choose **Video → Background** to cycle through checkerboard, black and white. The choice carries over to other images in the session.
-- **Save a frame.** Press **F8** to save the current image as a PNG. It keeps the file's orientation and transparency. Zoom, background and picture adjustments only affect the view. The display uses 8 bits per channel. Higher-precision images save as 16-bit PNGs.
+- **Browse folder thumbnails** shows local pictures from the same folder,
+  12 at a time. Click a picture or use the arrow keys and **Enter**.
+  Scroll or press **Page Up** or **Page Down** to change pages. **Esc**
+  returns to the current picture. Opening a picture outside the queue
+  adds it to the end. The browser checks up to 8,192 folder entries.
+  Thumbnails use the isolated decoder and respect the antivirus setting.
+- **Image information…** shows dimensions and bit depth, plus camera,
+  exposure, date and color details when available. The player reads the
+  camera orientation and converts supported embedded RGB profiles to sRGB.
+- **Previous entry** and **Next entry** switch TIFF pages or ICO sizes.
+  Bear Player starts with the first TIFF page or a high-resolution icon.
+- **Compare image…** (**F7**) opens another image alongside the first.
+  Press **F7** again to close the comparison.
+- **Background** cycles through checkerboard, black and white so you can
+  inspect transparency. The choice lasts for the session.
+
+#### Zoom and large pictures
+
+Hold **Ctrl** and scroll over a detail, or use **Image → Zoom** for up to
+eight times the fitted size. Drag to pan. A small overview helps you find
+your place. **Ctrl+1** selects **Actual pixels**. Press **Ctrl+0** or
+choose **Image → Fit image** to center the whole photo. The next photo
+starts fitted.
+
+Large pictures may open as a reduced preview. Check **Image information…**
+for the original size. In **Actual pixels**, supported single images load
+more detail after you stop dragging. If you have rotated, cropped or
+adjusted the picture, choose **Reset picture** and try **Ctrl+1** again.
+
+#### Color and saving
+
+Compatible graphics cards can use higher-precision samples for stills.
+Bear Player adapts supported HDR photos for ordinary screens. The colors
+and precision you see depend on the display and graphics settings.
+
+Press **F8** to save a PNG of the open image with orientation and
+transparency preserved. Zoom, background and picture adjustments affect
+only the view. Higher-precision images save as 16-bit PNGs. When you see
+**Reduced preview**, the PNG uses the preview dimensions.
 
 ### Slideshows
 
-Still images open in **Manual** mode by default. The picture stays on screen until you click **Previous** or **Next**, press **P** or **N**, or choose another file.
+Still images open in **Manual** mode by default. The picture stays on
+screen until you click **Previous** or **Next**, press **P** or **N**, or
+choose another file. Bear Player may prepare the neighboring local pictures
+in the queue for faster browsing. This stops in private mode and while
+**Scan before playback** is on.
 
-For a slideshow, drag **Auto-advance** to 1, 2, 3, 5, 10, 15 or 30 seconds. This slider replaces the timeline only for still images. Click **Play** or press **Space** in Manual mode to start at five seconds per picture. Press **Space** again to pause or resume.
+For a slideshow, drag **Auto-advance** to 1, 2, 3, 5, 10, 15 or 30 seconds.
+This slider replaces the timeline only for still images. Press **I** to
+cycle through the settings. In Manual mode, **Play** or **Space** starts
+a five-second slideshow. Press **Space** again to pause or resume.
 
-Press **I** to cycle through the settings. Double-click the slider or move it all the way left to return to **Manual**. Videos and animated images keep their own timing and timeline. To loop an animation, press **R** until repeat is set to one item.
+For a timed slideshow, open **Image** and choose **Transition · Fade**,
+**Dissolve** or **Random**. The default is **None**. Double-click the
+slider or move it all the way left to return to **Manual**.
+
+Videos and animated images keep their own timeline. Large supported
+animations load frames as needed, so seeking can take a moment. Press
+**R** until repeat is set to one item to loop an animation.
 
 ## Partly downloaded files
 

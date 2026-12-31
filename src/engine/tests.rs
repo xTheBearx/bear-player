@@ -178,6 +178,7 @@ pub fn exercise(p: &mut Player) {
     p.start(0, false);
     p.wait_ready();
     p.seek(5.);
+    retry_decoder(p);
     let run = |p: &mut Player, until: f64| {
         let start = Instant::now();
         while p.playing && p.pos < until {
@@ -194,7 +195,6 @@ pub fn exercise(p: &mut Player) {
     let fail = |p: &mut Player| {
         let m = p.media.as_mut().unwrap();
         m.seek(p.pos);
-        // Nothing has arrived since, so the failure is all there is.
         m.end = false;
         (m.shown, m.failure) = (None, Some("Broken".into()));
         m.queue.clear();
@@ -217,7 +217,7 @@ pub fn exercise(p: &mut Player) {
     }
     assert_eq!(
         (tries, p.msg.as_str(), p.media.is_some()),
-        (6, "Broken", false)
+        (6, "Decoder · Broken", false)
     );
     p.list.clear();
     p.start(0, false)
@@ -288,4 +288,18 @@ fn keeps_playing() {
         "{rounds} rounds of {end:.2} s, longest pause {worst:?} {}",
         p.msg
     )
+}
+
+fn retry_decoder(p: &mut Player) {
+    let error = "Decode worker stopped unexpectedly".to_owned();
+    p.rescue(error.clone());
+    assert_eq!(p.pos, 5.);
+    p.wait_ready();
+    p.go_on(0.);
+    assert!(p.playing && p.ui.rescue.retry == Some(5.));
+    p.rescue(error);
+    assert!(!p.playing && !p.loader.busy());
+    p.start(0, false);
+    p.wait_ready();
+    p.seek(5.);
 }

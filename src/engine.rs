@@ -1,20 +1,27 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
+#[cfg(target_os = "linux")]
+mod direct;
 pub(crate) mod isolated;
 mod metadata;
 mod pictures;
 mod producer;
 mod slides;
+mod startup;
+#[cfg(test)]
+#[path = "../tests/photos/mod.rs"]
+pub(crate) mod test_photos;
 pub use slides::SLIDE_SECONDS;
+pub(crate) use startup::{Ahead, Loader};
 #[cfg(test)]
 mod tests;
 use bear_player::{
     Card, Details, Facts, Planes,
     surround::{Full, Pcm, front},
 };
-pub(crate) use metadata::for_preview;
 use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
+pub(crate) use metadata::{for_export, for_preview};
 use producer::{planes, produce};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
@@ -26,112 +33,13 @@ use std::sync::{
 pub(crate) use tests::exercise;
 type OpenResult = Result<Playback, String>;
 struct Request {
+    page: Option<usize>,
+    region: Option<[usize; 4]>,
     slide: f64,
     cancel: Arc<AtomicBool>,
     path: PathBuf,
     track: usize,
     reply: Sender<OpenResult>,
-}
-#[derive(Default)]
-pub struct Loader {
-    pub interval: usize,
-    cancel: Option<Arc<AtomicBool>>,
-    queue: Option<Sender<Request>>,
-    pending: Option<(Receiver<OpenResult>, usize, bool)>,
-    /// What the last file is, whether it plays or not.
-    details: Option<Arc<Details>>,
-    report: Arc<Mutex<Option<Arc<Details>>>>,
-}
-impl Loader {
-    pub fn cancel(&mut self) {
-        if let Some(flag) = self.cancel.take() {
-            flag.store(true, Ordering::Relaxed);
-        }
-        self.pending = None
-    }
-    pub fn details(&self) -> Option<&Details> {
-        self.details.as_deref()
-    }
-    pub fn learn(&mut self, details: Details) {
-        self.details = Some(Arc::new(details))
-    }
-    pub fn adopt_details(&mut self, from: &mut Self) {
-        self.details = from.details.take();
-    }
-    pub fn clear_details(&mut self) {
-        self.details = None;
-    }
-    pub fn busy(&self) -> bool {
-        self.pending.is_some()
-    }
-    pub fn open(&mut self, path: PathBuf, track: usize, restore: bool) {
-        self.cancel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(cancel.clone());
-        let slide = self.seconds();
-        let report = self.report.clone();
-        let queue = self.queue.get_or_insert_with(|| {
-            let (tx, rx) = mpsc::channel::<Request>();
-            std::thread::spawn(move || {
-                while let Ok(mut job) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        job = newer
-                    }
-                    // A failed open must not show details from a cancelled job.
-                    *report.lock().unwrap() = None;
-                    let result = std::panic::catch_unwind(|| {
-                        if isolated::enabled() {
-                            return isolated::load(&job, &report, true);
-                        }
-                        if crate::antivirus::enabled() {
-                            if bear_player::network::remote(&job.path) {
-                                return Err("Scanning requires a complete local file".into());
-                            }
-                            crate::antivirus::checked_file(&job.path, &job.cancel)?;
-                        }
-                        let cancel = job.cancel.clone();
-                        let mut opened =
-                            bear_player::open_interruptible(&job.path, job.track, cancel);
-                        if !job.cancel.load(Ordering::Relaxed) {
-                            let facts = bear_player::details(&job.path, opened.as_mut().ok());
-                            *report.lock().unwrap() = Some(Arc::new(facts))
-                        }
-                        prepare(opened?, &job)
-                    })
-                    .map_err(|_| "Indexer failed".to_string())
-                    .and_then(|r| r);
-                    let _ = job.reply.send(result);
-                }
-            });
-            tx
-        });
-        let (reply, rx) = mpsc::channel();
-        let _ = queue.send(Request {
-            slide,
-            cancel,
-            path,
-            track,
-            reply,
-        });
-        self.pending = Some((rx, track, restore));
-    }
-    pub fn reopen_pending(&mut self, path: &std::path::Path) {
-        if let Some((_, track, restore)) = &self.pending {
-            self.open(path.to_owned(), *track, *restore);
-        }
-    }
-    pub fn poll(&mut self) -> Option<(OpenResult, usize, bool)> {
-        let (rx, track, restore) = self.pending.as_ref()?;
-        let result = match rx.try_recv() {
-            Ok(v) => v,
-            Err(TryRecvError::Empty) => return None,
-            Err(_) => Err("Indexer disconnected".into()),
-        };
-        let event = (result, *track, *restore);
-        self.details = self.report.lock().ok().and_then(|mut v| v.take());
-        self.cancel();
-        Some(event)
-    }
 }
 /// What a player wants of the graphics card, and what it got.
 #[derive(Default)]
@@ -139,10 +47,20 @@ struct Wish {
     /// The colours that it converts.
     card: Card,
     decode: bool,
+    #[cfg(target_os = "linux")]
+    direct: bool,
+    #[cfg(target_os = "linux")]
+    slots: Option<Arc<()>>,
     /// The one that decodes.
     device: Option<String>,
 }
+#[derive(Default)]
 struct Image {
+    #[cfg(target_os = "linux")]
+    direct: Option<bear_player::DirectFrame>,
+    // Released when the image leaves the queue or the seek is cancelled.
+    #[cfg(target_os = "linux")]
+    _slot: Option<Arc<()>>,
     info: Option<Arc<bear_player::FrameInfo>>,
     index: usize,
     field: Option<usize>,
@@ -217,6 +135,9 @@ impl Drop for Stop {
         self.0.store(true, Ordering::Relaxed)
     }
 }
+/// Player handle, decoder command queue and cancellation signal.
+type PlaybackChannel = (Playback, Receiver<Seek>, Arc<AtomicBool>);
+
 pub struct Playback {
     _stop: Stop,
     tx: Sender<Seek>,
@@ -236,6 +157,9 @@ pub struct Playback {
     pub video: bool,
     pub live: bool,
     pub still: bool,
+    pub photo_info: Vec<String>,
+    pub pages: (usize, usize),
+    pub photo_source: Option<(usize, usize)>,
     /// Per-frame source precision and optional opacity.
     pub photo: Option<bear_player::Photo>,
     pub art: Option<Art>,
@@ -252,6 +176,9 @@ pub struct Playback {
     pub fonts: Vec<Arc<Font>>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
+    /// A GPU picture leaves the display byte slot empty.
+    #[cfg(target_os = "linux")]
+    pub direct: Option<bear_player::DirectFrame>,
     /// The colours of the picture, unless it is RGB.
     pub planes: Option<Planes>,
     wish: Arc<Mutex<Wish>>,
@@ -268,15 +195,9 @@ pub struct Playback {
     pub decode_ms: f64,
     pub stalls: u64,
     pub waiting: bool,
-    /// What becomes known once all of the file has been read.
-    facts: Option<Receiver<Facts>>,
-    learned: bool,
+    metadata: metadata::Pending,
     /// The captions have changed since the player took them.
     pub fresh: bool,
-    /// Fonts that the file brought.
-    brought: usize,
-    #[cfg(test)]
-    streamed: bool,
 }
 /// Only data needed by the presentation side. No decoder state crosses IPC.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -292,6 +213,9 @@ struct Description {
     video: bool,
     still: bool,
     photo_depth: Option<u8>,
+    photo_info: Vec<String>,
+    pages: (usize, usize),
+    photo_source: Option<(usize, usize)>,
     streamed: bool,
     chapters: Vec<(f64, String)>,
     languages: Vec<String>,
@@ -316,6 +240,9 @@ impl Description {
             video: !m.frames.is_empty(),
             still,
             photo_depth: m.photo.as_ref().map(|p| p.depth),
+            photo_info: m.photo_info().to_vec(),
+            pages: m.photo_pages(),
+            photo_source: m.photo_source(),
             streamed: m.is_streaming(),
             chapters: m.chapters().to_vec(),
             languages: m.languages().to_vec(),
@@ -329,71 +256,69 @@ impl Description {
 }
 impl Playback {
     fn channel(
-        media: Description,
+        m: Description,
         timeline: bear_player::Timeline,
         fonts: Vec<Arc<Font>>,
-    ) -> (Self, Receiver<Seek>, Arc<AtomicBool>) {
-        let capacity = media.queue_capacity();
+    ) -> PlaybackChannel {
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
         let state = Self {
-            facts: None,
-            learned: false,
+            metadata: metadata::Pending::new(fonts.len(), m.streamed),
             fresh: false,
-            brought: fonts.len(),
             _stop: Stop(stop.clone()),
             tx,
             rx: mpsc::channel().1,
-            capacity,
+            capacity: m.queue_capacity(),
             origin: 0,
             queue: VecDeque::new(),
-            live: media.live,
-            duration: media.duration,
-            tracks: media.tracks,
-            captions: media.captions,
+            live: m.live,
+            duration: m.duration,
+            tracks: m.tracks,
+            captions: m.captions,
             shown: None,
             info: None,
             dropped: 0,
             recovered: 0,
             end: false,
             failure: None,
-            video: media.video,
-            still: media.still,
+            video: m.video,
+            still: m.still,
+            photo_info: m.photo_info,
+            pages: m.pages,
+            photo_source: m.photo_source,
             photo: None,
             art: None,
             replay: 0.,
             delay: 0,
-            audio: media.audio,
-            rate: media.rate,
-            w: media.w,
-            h: media.h,
-            fps: media.fps,
+            audio: m.audio,
+            rate: m.rate,
+            w: m.w,
+            h: m.h,
+            fps: m.fps,
             timeline,
-            chapters: media.chapters,
-            languages: media.languages,
+            chapters: m.chapters,
+            languages: m.languages,
             fonts,
             first_field: None,
             samples: Pcm::default(),
             wide: false,
             frames: vec![],
+            #[cfg(target_os = "linux")]
+            direct: None,
             planes: None,
             wish: Arc::default(),
-            missing: media.missing,
-            notice: media.notice,
-            turns: media.turns,
-            pixel: media.pixel,
+            missing: m.missing,
+            notice: m.notice,
+            turns: m.turns,
+            pixel: m.pixel,
             decode_ms: 0.,
             stalls: 0,
             waiting: true,
-            #[cfg(test)]
-            streamed: media.streamed,
         };
         (state, commands, stop)
     }
 
-    pub fn new(mut media: Media) -> OpenResult {
-        media.enable_recovery();
-        let size = (media.w, media.h);
+    fn local_channel(media: &mut Media) -> PlaybackChannel {
         let timeline = if media.is_hls_live() {
             Default::default()
         } else {
@@ -405,10 +330,21 @@ impl Playback {
             .filter_map(Font::from_bytes)
             .map(Arc::new)
             .collect();
-        let (mut state, commands, stop) =
-            Self::channel(Description::new(&media, false), timeline, fonts);
+        let desc = Description::new(media, false);
+        let channel = Self::channel(desc, timeline, fonts);
+        #[cfg(target_os = "linux")]
+        if channel.0.video && !channel.0.live && media.photo.is_none() {
+            channel.0.wish.lock().unwrap().slots = Some(Arc::default());
+        }
+        channel
+    }
+
+    pub fn new(mut media: Media) -> OpenResult {
+        media.enable_recovery();
+        let size = (media.w, media.h);
+        let (mut state, commands, stop) = Self::local_channel(&mut media);
         let soon = media.partly();
-        state.facts = media.read_rest(stop.clone());
+        state.metadata.facts = media.read_rest(stop.clone());
         let (video, audio, duration) = (state.video, state.audio, state.duration);
         let wish = state.wish.clone();
         let working = Working::new();
@@ -451,13 +387,14 @@ impl Playback {
     }
     /// What became known when all of the file had been read, once.
     pub fn learn(&mut self) -> Option<Facts> {
-        let mut facts = match self.facts.as_ref()?.try_recv() {
+        self.receive_extras();
+        let mut facts = match self.metadata.facts.as_ref()?.try_recv() {
             Err(TryRecvError::Empty) => return None,
             other => other.ok(),
         };
-        self.facts = None;
+        self.metadata.facts = None;
         if let Some(f) = &mut facts {
-            self.learned = true;
+            self.metadata.learned = true;
             self.duration = f.duration;
             self.tracks = f.tracks;
             self.captions = std::mem::take(&mut f.captions);
@@ -466,7 +403,7 @@ impl Playback {
             self.notice = f.notice.take();
             self.chapters.append(&mut f.chapters);
             self.sort_chapters();
-            if f.fonts.len() > self.brought {
+            if f.fonts.len() > self.metadata.brought {
                 let fonts = std::mem::take(&mut f.fonts).into_iter();
                 self.fonts = fonts.filter_map(Font::from_bytes).map(Arc::new).collect()
             }
@@ -485,7 +422,7 @@ impl Playback {
     }
     #[cfg(test)]
     pub fn is_streaming(&self) -> bool {
-        self.streamed
+        self.metadata.streamed
     }
     pub fn seek(&mut self, time: f64) {
         if self.live {
@@ -500,6 +437,10 @@ impl Playback {
         self.samples.clear();
         self.wide = false;
         self.frames.clear();
+        #[cfg(target_os = "linux")]
+        {
+            self.direct = None;
+        }
         self.planes = None;
         self.photo = None;
         self.shown = None;
@@ -607,8 +548,8 @@ impl Playback {
         {
             (self.timeline, self.fps) = (timeline, fps);
             // Those of the whole file are better.
-            if let Some(captions) = captions.filter(|_| !self.learned) {
-                self.captions = captions;
+            if let Some(new) = captions.filter(|_| !self.metadata.learned) {
+                self.captions = new;
                 self.fresh = true
             }
             let queued = self.queue.iter_mut().map(|image| &mut image.index);

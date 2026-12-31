@@ -111,7 +111,10 @@ impl Picture {
         self.reset_frame();
         match a {
             Adjustment::Background => self.photo.change_background(),
-            Adjustment::Rotate => self.turns = (self.turns + 1) % 4,
+            Adjustment::Rotate => {
+                self.turns = (self.turns + 1) % 4;
+                self.rotate_native();
+            }
             Adjustment::Mirror => self.mirror = !self.mirror,
             Adjustment::Crop => self.crop = (self.crop + 1) % RATIOS.len(),
             Adjustment::Zoom(v) => self.zoom = ((v - 100) / 25).clamp(0, 4) as usize,

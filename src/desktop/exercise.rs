@@ -76,6 +76,9 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     switch_tracks(p, &mut c);
     #[cfg(unix)]
     large_files(p, &dir);
+    gallery::exercise(p, &mut c, &font, &dir);
+    preferences::exercise(p, &dir);
+    session::exercise(p, &dir);
     fs::remove_dir_all(dir).unwrap()
 }
 

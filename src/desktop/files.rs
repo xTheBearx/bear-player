@@ -42,7 +42,7 @@ fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output>
         }
         Dialog::Compare => {
             "$d=New-Object System.Windows.Forms.OpenFileDialog; \
-                 $d.Title='Choose a video to compare with'"
+                 $d.Title='Choose an image or video to compare'"
         }
         Dialog::Subtitle => {
             "$d=New-Object System.Windows.Forms.OpenFileDialog; \
@@ -92,7 +92,7 @@ fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output>
             ]);
         }
         Dialog::Compare => {
-            z.arg("--title=Choose a video to compare with");
+            z.arg("--title=Choose an image or video to compare");
         }
         Dialog::Subtitle => {
             z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");

@@ -29,7 +29,12 @@ impl Playback {
             let bytes = im.photo.as_ref().map_or(0, extra);
             im.pixels.len() + bytes
         });
-        self.frames.iter().map(Vec::len).sum::<usize>()
+        #[cfg(target_os = "linux")]
+        let surfaces = self.surface_bytes();
+        #[cfg(not(target_os = "linux"))]
+        let surfaces = 0;
+        surfaces
+            + self.frames.iter().map(Vec::len).sum::<usize>()
             + self.photo.as_ref().map_or(0, extra)
             + queued.sum::<usize>()
             + self.samples.bytes()
@@ -50,6 +55,10 @@ impl Playback {
             self.first_field = image.field;
             self.planes = image.planes;
             self.photo = image.photo;
+            #[cfg(target_os = "linux")]
+            {
+                self.direct = image.direct;
+            }
             self.frames = vec![image.pixels];
         }
     }
@@ -91,16 +100,13 @@ mod tests {
         assert_eq!(d.queue_capacity(), 1);
         let (mut m, _, _) = Playback::channel(d, Default::default(), vec![]);
         m.queue.push_back(Image {
-            info: None,
-            index: 0,
-            field: None,
-            planes: None,
             photo: Some(Photo {
                 depth: 16,
                 alpha: vec![128],
                 rgba16: Arc::from([1, 2, 3, 0x8080]),
             }),
             pixels: vec![0; 3],
+            ..Image::default()
         });
         assert_eq!(m.bytes(), 12);
         m.show_through(0);

@@ -7,6 +7,11 @@ use std::os::fd::AsRawFd;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(target_os = "linux")]
+mod export;
+#[cfg(target_os = "linux")]
+use export::Planes;
+
 type Pointer = *mut c_void;
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -57,7 +62,11 @@ const _: () = assert!(size_of::<Image>() == 120 && size_of::<Wish>() == 24);
 macro_rules! functions {
     ($($name:ident = $symbol:literal ($($type:ty),*);)*) => {
         /// The library. All of these return zero for success.
-        struct Library { $($name: unsafe extern "C" fn(Pointer $(, $type)*) -> c_int,)* }
+        struct Library {
+            #[cfg(target_os = "linux")]
+            export: Option<export::Export>,
+            $($name: unsafe extern "C" fn(Pointer $(, $type)*) -> c_int,)*
+        }
         impl Library {
             /// # Safety
             /// The handle must be that of the library.
@@ -68,10 +77,14 @@ macro_rules! functions {
                     if $name.is_null() {
                         return None;
                     })*
-                    Some(Self { $($name: std::mem::transmute::<
-                        Pointer,
-                        unsafe extern "C" fn(Pointer $(, $type)*) -> c_int,
-                    >($name),)* })
+                    Some(Self {
+                        #[cfg(target_os = "linux")]
+                        export: export::load(library),
+                        $($name: std::mem::transmute::<
+                            Pointer,
+                            unsafe extern "C" fn(Pointer $(, $type)*) -> c_int,
+                        >($name),)*
+                    })
                 }
             }
         }
@@ -327,6 +340,10 @@ impl Drop for Decoder {
     }
 }
 impl Machine for Decoder {
+    #[cfg(target_os = "linux")]
+    fn export(&self, slot: usize, size: (usize, usize)) -> Option<Planes> {
+        export::surface(self, slot, size)
+    }
     fn name(&self, slot: usize) -> u32 {
         self.surfaces[slot]
     }

@@ -3,9 +3,15 @@
 use crate::{LIMIT, Media, images, index};
 use std::{io::Read, path::Path, sync::Arc};
 
+mod animation;
+pub(crate) use animation::Animation;
+mod colors;
 mod jpeg;
+mod pages;
 pub(super) use jpeg::deep_jpeg;
 mod raster;
+pub(crate) mod region;
+mod scanlines;
 mod series;
 mod xl;
 
@@ -20,18 +26,42 @@ pub struct Photo {
     pub rgba16: Arc<[u16]>,
 }
 
+#[derive(Default)]
+pub(crate) struct State {
+    more: Vec<Photo>,
+    pub(crate) animation: Option<Animation>,
+    pages: Option<(usize, usize)>,
+    pub(crate) source: Option<(usize, usize)>,
+    info: Vec<String>,
+}
+
 impl Media {
+    /// Short descriptions of this image's colour and capture metadata.
+    pub fn photo_info(&self) -> &[String] {
+        &self.photos.info
+    }
+
+    /// Page index and count, in directory order. The index starts at zero.
+    pub fn photo_pages(&self) -> (usize, usize) {
+        self.photos.pages.unwrap_or((0, 1))
+    }
+
+    /// Native upright size when playback renders a reduced preview.
+    pub fn photo_source(&self) -> Option<(usize, usize)> {
+        self.photos.source
+    }
+
     pub fn photo_at(&self, i: usize) -> Option<&Photo> {
         if i == 0 {
             self.photo.as_ref()
         } else {
-            self.more_photos.get(i - 1)
+            self.photos.more.get(i - 1)
         }
     }
 
     pub(crate) fn push_photo(&mut self, photo: Photo) {
         if self.photo.is_some() {
-            self.more_photos.push(photo);
+            self.photos.more.push(photo);
         } else {
             self.photo = Some(photo);
         }
@@ -103,23 +133,37 @@ fn other_header(b: &[u8], tga: bool) -> Option<Kind> {
     }
 }
 
-pub(super) fn decode(kind: Kind, b: &[u8]) -> Option<Media> {
-    use Kind::*;
-    index::active()?;
-    match kind {
-        Webp | Heif | Avif | Png | Tiff => series::decode(kind, b),
-        Kind::Jxl => xl::decode(b),
-        Kind::Ico | Kind::Tga => raster::decode(kind, b),
-        _ => legacy(kind, b),
-    }
+pub(super) fn playback(path: &Path) -> Result<Media, String> {
+    let bytes = Media::read_whole(path)?;
+    detect(&bytes, targa(path))
+        .and_then(|kind| open(kind, &bytes, true))
+        .ok_or_else(|| format!("Invalid image: {}", path.display()))
 }
 
-fn legacy(kind: Kind, b: &[u8]) -> Option<Media> {
+pub(super) fn decode(kind: Kind, b: &[u8]) -> Option<Media> {
+    open(kind, b, false)
+}
+
+fn open(kind: Kind, b: &[u8], playback: bool) -> Option<Media> {
+    use Kind::*;
+    index::active()?;
+    let mut m = match kind {
+        Webp | Heif | Avif | Png => series::decode(kind, b, playback),
+        Jxl => xl::decode(b, playback),
+        Ico | Tiff => pages::decode(kind, b, None, playback),
+        Tga => raster::decode(kind, b),
+        Gif => images::gif(b, playback),
+        _ => legacy(kind, b, playback),
+    }?;
+    colors::apply(&mut m, b);
+    Some(m)
+}
+
+fn legacy(kind: Kind, b: &[u8], playback: bool) -> Option<Media> {
     let mut m = Media::default();
     match kind {
-        Kind::Jpeg => images::jpeg(&mut m, b)?,
+        Kind::Jpeg => images::jpeg(&mut m, b, playback)?,
         Kind::Bmp => images::bmp(&mut m, b)?,
-        Kind::Gif => images::gif(&mut m, b)?,
         _ => return None,
     }
     if m.photo.is_none() {
@@ -142,7 +186,8 @@ fn budget(w: u32, h: u32, depth: u8, count: usize) -> Option<()> {
         return None;
     }
     let stride = if depth > 8 { 12 } else { 4 };
-    (w as usize * h as usize * stride * count <= LIMIT).then_some(())
+    let frame = w as usize * h as usize * stride;
+    (frame <= LIMIT / count).then_some(())
 }
 
 /// File details use the picture format even for RIFF and ISO containers.
