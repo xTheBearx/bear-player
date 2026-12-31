@@ -263,6 +263,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/isolation/linux.rs`](../src/isolation/linux.rs) | Linux decoder process. |
 | [`src/isolation/mod.rs`](../src/isolation/mod.rs) | A fresh copy of this executable per open file. |
 | [`src/isolation/windows.rs`](../src/isolation/windows.rs) | A fresh least-privilege AppContainer for each local decoder. |
+| [`src/isolation/windows_env.rs`](../src/isolation/windows_env.rs) | Build the Windows decoder's explicit UTF-16 environment block. |
 | [`src/jpeg/tests.rs`](../src/jpeg/tests.rs) | JPEG progressive scans and restart marker regressions. |
 | [`src/jpeg.rs`](../src/jpeg.rs) | ITU T.81 sequential and progressive DCT with Huffman codes, and the Motion JPEG arrangements of AVI and QuickTime. |
 | [`src/lib.rs`](../src/lib.rs) | Whoever reads files must not be able to overwrite memory. |

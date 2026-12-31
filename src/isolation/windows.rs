@@ -39,7 +39,6 @@ use windows_sys::Win32::{
     },
 };
 
-const INPUT: &str = "BEAR_DECODER_INPUT";
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
@@ -108,7 +107,7 @@ pub(super) fn input() -> io::Result<File> {
     if yes != 1 || USED.swap(true, Ordering::Relaxed) {
         return Err(io::Error::other("Missing or reused decoder container"));
     }
-    let n = std::env::var(INPUT)
+    let n = std::env::var(super::windows_env::INPUT)
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|v| *v != 0 && *v <= u32::MAX as usize)
@@ -300,13 +299,10 @@ fn environment(media: &File) -> io::Result<Vec<u16>> {
     if n == 0 || n >= root.len() {
         return Err(io::Error::last_os_error());
     }
-    // Do not copy PATH, credentials, user preferences or other parent variables.
-    let mut env: Vec<_> = format!("{INPUT}={}\0SystemRoot=", media.as_raw_handle() as usize)
-        .encode_utf16()
-        .collect();
-    env.extend_from_slice(&root[..n]);
-    env.extend([0, 0]);
-    Ok(env)
+    let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+    let local: Vec<_> = local.encode_wide().collect();
+    let handle = media.as_raw_handle() as usize;
+    super::windows_env::block(handle, &local, &root[..n])
 }
 
 struct Attributes(Vec<usize>);
@@ -474,7 +470,7 @@ pub(super) fn spawn(
             ))?;
         }
         // The executable path is supplied separately from the private switch.
-        // No shell, user strings, current working folder or parent environment.
+        // Use the private directory and a minimal environment.
         let cwd = wide(dir.path().join("code"));
         check(CreateProcessW(
             exe.as_ptr(),

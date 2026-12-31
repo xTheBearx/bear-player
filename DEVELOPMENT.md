@@ -87,6 +87,13 @@ The first test command compares decoded frames and audio against the in-process 
 
 On Linux with ClamAV installed, run `cargo test --locked --bin bear-player clamscan_checks_the_supplied_file -- --ignored`. This uses a temporary database and a harmless test marker. Set `BEAR_TEST_CLAMSCAN` to an absolute executable path for a nonstandard installation.
 
+The Windows launcher supplies only the read-only input handle number,
+`LOCALAPPDATA` for AppContainer profile setup and `SystemRoot`. It
+preserves the original UTF-16 paths. If the local profile path is missing,
+startup fails with a diagnostic. No fallback inherits the full environment.
+Run `cargo test --locked --bin bear-player windows_env` on any platform
+to check the exact environment block.
+
 On native Windows, run `cargo test --locked --bin bear-player windows_decoder_isolation` to check the AppContainer token, inherited file permissions, job limits and cleanup. Wine cannot verify these restrictions. On each platform, open a known good local recording with `--scan` and an up-to-date scanner to check the installed scanner separately.
 
 ### Partial files and recovery
@@ -365,7 +372,7 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 ## Tagged releases
 
 1. Set the version in [Cargo.toml](Cargo.toml), update the lockfile and check the version in [the Windows installer](packaging/windows.iss). Use `python3 packaging/notices.py` to refresh [THIRD-PARTY.txt](THIRD-PARTY.txt) after dependency changes.
-2. Run the [local checks](#verification) and publish a GitHub release for the matching tag, such as `v0.6.5`. The [Desktop](.github/workflows/build.yml) and [Large media](.github/workflows/large.yml) workflows start when the release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. Start [Two hour playback](.github/workflows/endurance.yml) manually from **Actions**.
+2. Run the [local checks](#verification) and publish a GitHub release for the matching tag, such as `v0.6.6`. The [Desktop](.github/workflows/build.yml) and [Large media](.github/workflows/large.yml) workflows start when the release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. Start [Two hour playback](.github/workflows/endurance.yml) manually from **Actions**.
 3. Check the release page for the installers, standalone Windows player, public certificate, signed update list, license and third-party notices. The build uploads the files after the release has been published.
 
 ### Signing and update verification

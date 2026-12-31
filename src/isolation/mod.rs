@@ -5,6 +5,8 @@ mod linux;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
+#[cfg(any(windows, test))]
+mod windows_env;
 
 use std::{
     fs::File,
