@@ -26,6 +26,12 @@ impl Worker<'_> {
             Plan::Affine { points, motion } => self.predict_affine(u, &points, &motion),
             Plan::Wedge { parts, line } => self.predict_wedge(u, &parts, line),
         }
+        self.apply_curve(u);
+        if u.unit.is(Unit::COMBINED) {
+            self.combine(u)
+        }
+    }
+    fn apply_curve(&mut self, u: &Cu) {
         if let Some(c) = self.curve {
             let p = &mut self.pic.planes[0];
             for row in p.data[u.y * p.stride + u.x..]
@@ -36,9 +42,6 @@ impl Worker<'_> {
                     *v = c.forward[*v as usize]
                 }
             }
-        }
-        if u.unit.is(Unit::COMBINED) {
-            self.combine(u)
         }
     }
     fn parts(&self) -> std::ops::Range<usize> {
@@ -65,9 +68,6 @@ impl Worker<'_> {
     }
     /// Write the predictions of one component that were read before.
     fn write(&mut self, u: &Cu, m: &Motion, c: usize, [x, y, w, h]: [usize; 4]) {
-        let depth = self.s.depth;
-        let shift = 14 - depth as u32;
-        let most = (1 << depth) - 1;
         let plane = &mut self.pic.planes[c];
         let out = &mut plane.data[y * plane.stride + x..];
         let stride = plane.stride;
@@ -77,49 +77,22 @@ impl Worker<'_> {
             Some(k) if !both || m.weight == 0 => Some(k),
             _ => None,
         };
-        let mut mix = Mix {
-            weights: [1; 2],
-            add: 1 << (shift - 1),
-            shift,
-            offset: 0,
-            most,
-        };
+        let mut mix = default_mix(self.s.depth);
         if let Some(k) = explicit {
-            let denom = k.denom[(c > 0) as usize] as u32;
-            let get = |l: usize| -> (i32, i32) {
-                let w = usize::try_from(m.refs[l])
-                    .ok()
-                    .and_then(|i| k.list[l].get(i));
-                w.map_or((1 << denom, 0), |w| {
-                    (w.scale[c], w.offset[c] << (depth - 8))
-                })
-            };
-            mix.shift += denom;
+            mix = explicit_mix(k, m, c, mix);
             if both {
-                let ((p, o), (q, n)) = (get(0), get(1));
-                mix.weights = [p, q];
-                mix.add = (o + n + 1) << mix.shift;
-                mix.shift += 1;
                 return weighted(out, stride, a, b, w, h, mix);
             }
-            let (p, o) = get((m.refs[0] < 0) as usize);
-            mix.weights = [p; 2];
-            mix.add = 1 << (mix.shift - 1);
-            mix.offset = o
         }
         if !both {
             return single(out, stride, if m.refs[0] >= 0 { a } else { b }, w, h, mix);
         }
-        if m.weight == 0 || u.unit.is(Unit::COMBINED) {
-            mix.add = 1 << shift;
-            mix.shift = shift + 1;
-            return average(out, stride, a, b, w, h, mix);
+        let (mix, plain) = dual_mix(mix, m, u.unit.is(Unit::COMBINED));
+        if plain {
+            average(out, stride, a, b, w, h, mix)
+        } else {
+            weighted(out, stride, a, b, w, h, mix)
         }
-        let q = WEIGHTS[m.weight as usize];
-        mix.weights = [8 - q, q];
-        mix.add = 1 << (shift + 2);
-        mix.shift = shift + 3;
-        weighted(out, stride, a, b, w, h, mix)
     }
     /// Predict all components of an area with one motion.
     fn predict_all(&mut self, u: &Cu, area: [usize; 4], m: &Motion) {
@@ -135,12 +108,7 @@ impl Worker<'_> {
     }
     /// Mix the prediction with one from neighbouring samples.
     fn combine(&mut self, u: &Cu) {
-        let (x, y) = (u.x as isize, u.y as isize);
-        let (w, h) = (u.w as isize, u.h as isize);
-        let near = [(x - 1, y + h - 1), (x + w - 1, y - 1)];
-        let intra =
-            |&(x, y): &(isize, isize)| self.neighbour(x, y, 0).is_some_and(|u| u.mode == INTRA);
-        let k = 1 + near.iter().filter(|p| intra(p)).count() as u32;
+        let k = self.intra_weight(u);
         for c in self.parts() {
             let [x, y, w, h] = self.scale(c, u.area());
             if w < 4 {
@@ -167,6 +135,14 @@ impl Worker<'_> {
             }
         }
     }
+    fn intra_weight(&self, u: &Cu) -> u32 {
+        let (x, y) = (u.x as isize, u.y as isize);
+        let (w, h) = (u.w as isize, u.h as isize);
+        let near = [(x - 1, y + h - 1), (x + w - 1, y - 1)];
+        let intra =
+            |&(x, y): &(isize, isize)| self.neighbour(x, y, 0).is_some_and(|u| u.mode == INTRA);
+        1 + near.iter().filter(|p| intra(p)).count() as u32
+    }
     /// Copy a block from the current picture. The format describes this with
     /// a buffer of a few tree blocks, in which positions wrap around.
     fn copy_samples(&mut self, u: &Cu, v: Vector) {
@@ -176,30 +152,33 @@ impl Worker<'_> {
             1
         };
         for c in 0..last {
-            let [x, y, w, h] = self.scale(c, u.area());
-            let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
-            let part = 64.min(1 << self.s.ctb);
-            let (across, down) = (part >> dx, part >> dy);
-            let from = [
-                (u.x as i32 + (v.x >> 4)) >> dx,
-                (u.y as i32 + (v.y >> 4)) >> dy,
-            ];
-            // Each part of the buffer may come from another tree block.
-            let mut j = 0;
-            while j < h as i32 {
-                let sy = from[1] + j;
-                let rows = (down - (sy & (down - 1))).min(h as i32 - j);
-                let mut i = 0;
-                while i < w as i32 {
-                    let sx = from[0] + i;
-                    let columns = (across - (sx & (across - 1))).min(w as i32 - i);
-                    let place = [x + i as usize, y + j as usize];
-                    let size = (columns as usize, rows as usize);
-                    self.copy_part(u, c, [sx << dx, sy << dy], place, size);
-                    i += columns
-                }
-                j += rows
+            self.copy_component(u, v, c);
+        }
+    }
+    fn copy_component(&mut self, u: &Cu, v: Vector, c: usize) {
+        let [x, y, w, h] = self.scale(c, u.area());
+        let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
+        let part = 64.min(1 << self.s.ctb);
+        let (across, down) = (part >> dx, part >> dy);
+        let from = [
+            (u.x as i32 + (v.x >> 4)) >> dx,
+            (u.y as i32 + (v.y >> 4)) >> dy,
+        ];
+        // Each part of the buffer may come from another tree block.
+        let mut j = 0;
+        while j < h as i32 {
+            let sy = from[1] + j;
+            let rows = (down - (sy & (down - 1))).min(h as i32 - j);
+            let mut i = 0;
+            while i < w as i32 {
+                let sx = from[0] + i;
+                let columns = (across - (sx & (across - 1))).min(w as i32 - i);
+                let place = [x + i as usize, y + j as usize];
+                let size = (columns as usize, rows as usize);
+                self.copy_part(u, c, [sx << dx, sy << dy], (place, size));
+                i += columns
             }
+            j += rows
         }
     }
     fn copy_part(
@@ -207,35 +186,12 @@ impl Worker<'_> {
         u: &Cu,
         c: usize,
         from: [i32; 2],
-        to: [usize; 2],
-        size: (usize, usize),
+        (to, size): ([usize; 2], (usize, usize)),
     ) {
-        let ctb = self.s.ctb;
-        let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
-        let wide = (256 * 128) >> ctb;
-        let part = 64.min(1 << ctb) - 1;
-        let right = ((u.x >> ctb) + 1) << ctb;
-        // The latest place in this row of tree blocks with this position.
-        let back = (right as i32 - 1 - from[0]).rem_euclid(wide as i32) as usize;
-        let row = (u.y >> ctb << ctb) + (from[1] & ((1 << ctb) - 1)) as usize;
-        let Some(mut x) = (right - 1).checked_sub(back) else {
+        let Some((x, row)) = self.source_block(u, from) else {
             return;
         };
-        if x >> ctb == u.x >> ctb {
-            // Before anything of this part is decoded the buffer still has
-            // samples from further back.
-            let (a, b) = (x & !part, row & !part);
-            let begun = (a, b) == (u.x & !part, u.y & !part)
-                || a < self.p.w
-                    && b < self.p.h
-                    && self.side.owner[0][self.side.cell(a, b)] != Side::NONE;
-            if !begun {
-                let Some(v) = x.checked_sub(wide) else {
-                    return;
-                };
-                x = v
-            }
-        }
+        let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
         let (x, y) = (x >> dx, row >> dy);
         let (w, h) = size;
         let p = &mut self.pic.planes[c];
@@ -249,6 +205,67 @@ impl Worker<'_> {
             p.data[(to[1] + k) * p.stride + to[0]..][..w].copy_from_slice(&line[..w])
         }
     }
+    fn source_block(&self, u: &Cu, from: [i32; 2]) -> Option<(usize, usize)> {
+        let ctb = self.s.ctb;
+        let wide = (256 * 128) >> ctb;
+        let part = 64.min(1 << ctb) - 1;
+        let right = ((u.x >> ctb) + 1) << ctb;
+        // The latest place in this row of tree blocks with this position.
+        let back = (right as i32 - 1 - from[0]).rem_euclid(wide as i32) as usize;
+        let row = (u.y >> ctb << ctb) + (from[1] & ((1 << ctb) - 1)) as usize;
+        let mut x = (right - 1).checked_sub(back)?;
+        if x >> ctb == u.x >> ctb {
+            // Before anything of this part is decoded the buffer still has
+            // samples from further back.
+            let (a, b) = (x & !part, row & !part);
+            let begun = (a, b) == (u.x & !part, u.y & !part)
+                || a < self.p.w
+                    && b < self.p.h
+                    && self.side.owner[0][self.side.cell(a, b)] != Side::NONE;
+            if !begun {
+                x = x.checked_sub(wide)?;
+            }
+        }
+        Some((x, row))
+    }
+}
+fn explicit_mix(k: &header::Weights, m: &Motion, c: usize, mut mix: Mix) -> Mix {
+    let depth = 14 - mix.shift;
+    let denom = k.denom[(c > 0) as usize] as u32;
+    let get = |l: usize| -> (i32, i32) {
+        let w = usize::try_from(m.refs[l])
+            .ok()
+            .and_then(|i| k.list[l].get(i));
+        w.map_or((1 << denom, 0), |w| {
+            (w.scale[c], w.offset[c] << (depth - 8))
+        })
+    };
+    mix.shift += denom;
+    if m.both() {
+        let ((p, o), (q, n)) = (get(0), get(1));
+        mix.weights = [p, q];
+        mix.add = (o + n + 1) << mix.shift;
+        mix.shift += 1;
+        return mix;
+    }
+    let (p, o) = get((m.refs[0] < 0) as usize);
+    mix.weights = [p; 2];
+    mix.add = 1 << (mix.shift - 1);
+    mix.offset = o;
+    mix
+}
+fn dual_mix(mut mix: Mix, m: &Motion, combined: bool) -> (Mix, bool) {
+    let shift = mix.shift;
+    if m.weight == 0 || combined {
+        mix.add = 1 << shift;
+        mix.shift = shift + 1;
+        return (mix, true);
+    }
+    let q = WEIGHTS[m.weight as usize];
+    mix.weights = [8 - q, q];
+    mix.add = 1 << (shift + 2);
+    mix.shift = shift + 3;
+    (mix, false)
 }
 vectorized! {
     /// Find the offset at which two predictions agree best, H.266 8.5.3, in
@@ -441,4 +458,28 @@ fn searching_finds_a_shift() {
     }
     let (v, sum) = search(&a, &b, 16, 16);
     assert_eq!(((v.x + 4) >> 4, v.y, sum), (1, 0, 0));
+}
+fn default_mix(depth: usize) -> Mix {
+    let shift = 14 - depth as u32;
+    let most = (1 << depth) - 1;
+    Mix {
+        weights: [1; 2],
+        add: 1 << (shift - 1),
+        shift,
+        offset: 0,
+        most,
+    }
+}
+#[test]
+fn combined_prediction_reverts_to_equal_weights() {
+    let mut m = Motion::INTRA;
+    m.weight = 4;
+    let (mix, plain) = dual_mix(default_mix(10), &m, false);
+    assert!(!plain);
+    assert_eq!(mix.weights, [10, -2]);
+    assert_eq!(mix.shift, 7);
+    let (mix, plain) = dual_mix(default_mix(10), &m, true);
+    assert!(plain);
+    assert_eq!(mix.shift, 5);
+    assert_eq!(mix.add, 16);
 }

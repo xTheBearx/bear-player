@@ -115,19 +115,16 @@ fn levels(step: i32) -> Choices<i32> {
 
 fn sizes(all: bool) -> Choices<[usize; 2]> {
     let mut sizes: Choices<[usize; 2]> = vec![];
-    if !all {
-        for (i, s) in SIZES.iter().enumerate() {
-            for step in [8, 16, 32, 64] {
-                let size = s.map(|v| v.next_multiple_of(step));
-                if sizes.iter().all(|s| s.1 != size) {
-                    sizes.push((i as f64 * 0.06 + (step as f64 / 16.).ceil() - 1., size))
-                }
+    if all {
+        // Rows of blocks give the height, or the end of the data does.
+        return (8..=512).map(|w| (0., [w * 8, 0])).collect();
+    }
+    for (i, s) in SIZES.iter().enumerate() {
+        for step in [8, 16, 32, 64] {
+            let size = s.map(|v| v.next_multiple_of(step));
+            if sizes.iter().all(|s| s.1 != size) {
+                sizes.push((i as f64 * 0.06 + (step as f64 / 16.).ceil() - 1., size))
             }
-        }
-    } else {
-        for w in 8..=512 {
-            // Rows of blocks give the height, or the end of the data does.
-            sizes.push((0., [w * 8, 0]))
         }
     }
     sizes
@@ -202,10 +199,13 @@ struct Trial<'a> {
 }
 
 impl Trial<'_> {
+    fn expired(&self) -> bool {
+        let late = self.begin.elapsed().as_secs() > guess::PATIENCE / 3;
+        self.search.late() || self.search.deep && late
+    }
     fn evaluate(&self, bench: &mut Bench, shape: Shape) -> Option<Vec<Plan>> {
         let all = self.search.deep;
-        let late = self.begin.elapsed().as_secs() > guess::PATIENCE / 3;
-        if self.search.late() || all && late {
+        if self.expired() {
             return None;
         }
         let p = shape.apply(self.plan);
@@ -258,6 +258,10 @@ pub(super) fn shapes(plan: &Plan, key: &Unit, head: &Head, search: &Search) -> O
         rows,
         begin: Instant::now(),
     };
+    test_batches(&trial, &tries)
+}
+
+fn test_batches(trial: &Trial<'_>, tries: &[(f64, Shape)]) -> Option<Vec<Plan>> {
     // Few plans at a time, as the first ones are the most probable.
     let mut found = vec![];
     let step = 4096;

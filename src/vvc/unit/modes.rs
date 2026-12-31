@@ -28,7 +28,7 @@ impl Worker<'_> {
         }
         self.angular_mode(u);
     }
-    fn angular_mode(&mut self, u: &mut Cu) {
+    fn prediction_line(&mut self, u: &mut Cu) {
         let (w, h) = (u.w, u.h);
         if self.s.mrl && u.y & ((1 << self.s.ctb) - 1) > 0 {
             u.line = self.c.unary(2, |i| MRL + i)
@@ -42,6 +42,9 @@ impl Worker<'_> {
                 Stripes::Rows
             }
         }
+    }
+    fn angular_mode(&mut self, u: &mut Cu) {
+        self.prediction_line(u);
         let known = u.line > 0 || self.c.bin(MPM);
         if known && u.line == 0 {
             let context = (u.stripes == Stripes::None) as usize;
@@ -55,6 +58,17 @@ impl Worker<'_> {
         } else {
             self.c.truncated(60)
         };
+        let mut list = self.angular_neighbors(u);
+        u.mode = if known {
+            list[code]
+        } else {
+            list.sort_unstable();
+            list.iter()
+                .fold(code as i32 + 1, |m, &v| m + (m >= v) as i32)
+        }
+    }
+    fn angular_neighbors(&self, u: &Cu) -> [i32; 5] {
+        let (w, h) = (u.w, u.h);
         let (x, y) = (u.x as isize, u.y as isize);
         let mode = |v: Option<Unit>| match v {
             Some(v) if v.mode == INTRA && !v.is(Unit::MATRIX) => v.intra as i32,
@@ -67,14 +81,7 @@ impl Worker<'_> {
                 .then(|| self.neighbour(x + w as isize - 1, y - 1, 0))
                 .flatten(),
         );
-        let mut list = probable(a, b);
-        u.mode = if known {
-            list[code]
-        } else {
-            list.sort_unstable();
-            list.iter()
-                .fold(code as i32 + 1, |m, &v| m + (m >= v) as i32)
-        }
+        probable(a, b)
     }
     /// Luma mode that chroma follows, from the middle of the unit.
     pub fn followed(&self, u: &Cu) -> i32 {
@@ -107,7 +114,15 @@ impl Worker<'_> {
         if self.state.linear && self.c.bin(CCLM) {
             u.chroma = LINEAR + self.c.index(2, CCLM_MODE) as i32;
             return;
-        } else if self.c.bin(CHROMA_MODE) {
+        }
+
+        self.explicit_chroma(u, luma, full);
+        if self.s.format == 2 {
+            u.chroma = STRETCHED[u.chroma as usize] as i32
+        }
+    }
+    fn explicit_chroma(&mut self, u: &mut Cu, luma: i32, full: bool) {
+        if self.c.bin(CHROMA_MODE) {
             let mode = [PLANAR, DOWN, ACROSS, DC][self.c.raw(2) as usize];
             // A matrix leaves no mode that these could repeat.
             let same = luma == mode && !(full && u.matrix.is_some());
@@ -117,9 +132,6 @@ impl Worker<'_> {
             if full && u.matrix.is_some() {
                 u.chroma_matrix = true
             }
-        }
-        if self.s.format == 2 {
-            u.chroma = STRETCHED[u.chroma as usize] as i32
         }
     }
     /// An inter unit may have a residual in one half or quarter only.
@@ -132,7 +144,7 @@ impl Worker<'_> {
         if !self.c.bin(SBT + (u.w * u.h <= 256) as usize) {
             return;
         }
-        let less = (quarter[0] || quarter[1]) && self.c.bin(SBT_QUAD);
+        let less = quarter.contains(&true) && self.c.bin(SBT_QUAD);
         let may = if less { quarter } else { whole };
         let across = if may[0] && may[1] {
             let context = match u.w.cmp(&u.h) {

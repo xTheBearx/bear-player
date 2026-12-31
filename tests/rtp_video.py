@@ -59,6 +59,30 @@ def interleave(conn, channel, payload):
     conn.sendall(struct.pack(">BBH", 36, channel, len(payload)) + payload)
 
 
+def _video_reply(conn, seq, params):
+    sdp = (
+        (
+            "v=0\r\nm=video 0 RTP/AVP 96\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=fmtp:96 packetization-mode=1;"
+            f"sprop-parameter-sets={params}\r\n"
+            "a=control:video\r\n"
+        )
+        if seq == 1
+        else ""
+    )
+    headers = (
+        "Session: sample\r\n"
+        "Transport: RTP/AVP/TCP;interleaved=0-1\r\n"
+        if seq == 2
+        else ""
+    )
+    conn.sendall(
+        f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{headers}"
+        f"Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode()
+    )
+
+
 def check_rtsp(test, packets, params):
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -74,27 +98,7 @@ def check_rtsp(test, packets, params):
                         data = conn.recv(2048)
                         assert data
                         request += data
-                    sdp = (
-                        (
-                            "v=0\r\nm=video 0 RTP/AVP 96\r\n"
-                            "a=rtpmap:96 H264/90000\r\n"
-                            "a=fmtp:96 packetization-mode=1;"
-                            f"sprop-parameter-sets={params}\r\n"
-                            "a=control:video\r\n"
-                        )
-                        if seq == 1
-                        else ""
-                    )
-                    headers = (
-                        "Session: sample\r\n"
-                        "Transport: RTP/AVP/TCP;interleaved=0-1\r\n"
-                        if seq == 2
-                        else ""
-                    )
-                    conn.sendall(
-                        f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{headers}"
-                        f"Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode()
-                    )
+                    _video_reply(conn, seq, params)
                 packets(partial(interleave, conn, 0))
 
         thread = threading.Thread(target=rtsp, daemon=True)
@@ -122,6 +126,83 @@ def check_reports(send, stream, offset):
         assert report[32:36] == bytes([129, 202, 0, 5])
 
 
+def _read_request(f, seq, verb):
+    first = f.readline()
+    assert first.startswith(verb.encode())
+    lines = []
+    while True:
+        line = f.readline()
+        assert line
+        if line == b"\r\n":
+            break
+        lines.append(line)
+    if seq > 2:
+        assert b"Session: both\r\n" in lines
+    return first
+
+
+def _dual_description(params, seq, first):
+    sdp = ""
+    headers = ""
+    if seq == 1:
+        sdp = (
+            "v=0\r\nm=audio 0 RTP/AVP 97\r\n"
+            "a=rtpmap:97 L16/8000/1\r\na=control:audio\r\n"
+            "m=video 0 RTP/AVP 96\r\n"
+            "a=rtpmap:96 H264/90000\r\n"
+            "a=fmtp:96 packetization-mode=1;"
+            f"sprop-parameter-sets={params}\r\n"
+            "a=control:video\r\n"
+        )
+    elif seq < 4:
+        assert (
+            b"/video " if seq == 2 else b"/audio "
+        ) in first
+        channels = "4-5" if seq == 2 else "6-7"
+        headers = (
+            "Transport: RTP/AVP/TCP;"
+            f"interleaved={channels}\r\n"
+            "Session: both\r\n"
+        )
+    return sdp, headers
+
+
+def _setup_tracks(conn, f, params):
+    for seq, verb in enumerate(
+        ["DESCRIBE", "SETUP", "SETUP", "PLAY"], 1
+    ):
+        first = _read_request(f, seq, verb)
+        sdp, headers = _dual_description(params, seq, first)
+        conn.sendall(
+            f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{headers}"
+            f"Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode()
+        )
+
+
+def _send_tracks(packets, send, offset):
+    def combined(v):
+        send(4, v)
+        if v[1] & 128:
+            tick = struct.unpack(">I", v[4:8])[0]
+            if tick < 0xFFFFFFF0:
+                i = (tick + 16) // 3600 - 1
+                send(
+                    6,
+                    struct.pack(
+                        ">BBHII", 128, 97, i, 260 + i * 320, 22
+                    )
+                    + struct.pack(">h", 4096 * (i + 1)) * 320,
+                )
+
+    packets(combined)
+    if offset < 0:
+        send(
+            6,
+            struct.pack(">BBHII", 128, 97, 6, 260 + 6 * 320, 22)
+            + struct.pack(">h", 28672) * 320,
+        )
+
+
 def check_combined(test, packets, params):
     # Independent tracks, sender reports and audio 20 ms early or late.
     for offset in [1, -1]:
@@ -135,72 +216,13 @@ def check_combined(test, packets, params):
                 with server.accept()[0] as conn:
                     conn.settimeout(10)
                     f = conn.makefile("rb")
-                    for seq, verb in enumerate(
-                        ["DESCRIBE", "SETUP", "SETUP", "PLAY"], 1
-                    ):
-                        first = f.readline()
-                        assert first.startswith(verb.encode())
-                        lines = []
-                        while True:
-                            line = f.readline()
-                            assert line
-                            if line == b"\r\n":
-                                break
-                            lines.append(line)
-                        if seq > 2:
-                            assert b"Session: both\r\n" in lines
-                        sdp = ""
-                        headers = ""
-                        if seq == 1:
-                            sdp = (
-                                "v=0\r\nm=audio 0 RTP/AVP 97\r\n"
-                                "a=rtpmap:97 L16/8000/1\r\na=control:audio\r\n"
-                                "m=video 0 RTP/AVP 96\r\n"
-                                "a=rtpmap:96 H264/90000\r\n"
-                                "a=fmtp:96 packetization-mode=1;"
-                                f"sprop-parameter-sets={params}\r\n"
-                                "a=control:video\r\n"
-                            )
-                        elif seq < 4:
-                            assert (
-                                b"/video " if seq == 2 else b"/audio "
-                            ) in first
-                            channels = "4-5" if seq == 2 else "6-7"
-                            headers = (
-                                "Transport: RTP/AVP/TCP;"
-                                f"interleaved={channels}\r\n"
-                                "Session: both\r\n"
-                            )
-                        conn.sendall(
-                            f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{headers}"
-                            f"Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode()
-                        )
+                    _setup_tracks(conn, f, params)
 
                     send = partial(interleave, conn)
 
                     check_reports(send, f, offset)
 
-                    def combined(v):
-                        send(4, v)
-                        if v[1] & 128:
-                            tick = struct.unpack(">I", v[4:8])[0]
-                            if tick < 0xFFFFFFF0:
-                                i = (tick + 16) // 3600 - 1
-                                send(
-                                    6,
-                                    struct.pack(
-                                        ">BBHII", 128, 97, i, 260 + i * 320, 22
-                                    )
-                                    + struct.pack(">h", 4096 * (i + 1)) * 320,
-                                )
-
-                    packets(combined)
-                    if offset < 0:
-                        send(
-                            6,
-                            struct.pack(">BBHII", 128, 97, 6, 260 + 6 * 320, 22)
-                            + struct.pack(">h", 28672) * 320,
-                        )
+                    _send_tracks(packets, send, offset)
                     verified.set()
 
             thread = threading.Thread(target=dual, daemon=True)

@@ -51,7 +51,7 @@ class SurveyTests(unittest.TestCase):
     def test_profile_write_failure_never_gets_a_passing_result(self):
         case = {"name": "video", "path": Path("clip.h264")}
         reply = CompletedProcess([], 0, b"{}", b"LLVM Profile Error: write")
-        with patch.object(compat, "run", return_value=reply) as run:
+        with patch.object(compat.sp, "run", return_value=reply) as run:
             result = compat.compare(case, Path("tmp"), "alternate survey")
         self.assertFalse(result["ok"])
         self.assertIn("LLVM Profile Error", result["error"])

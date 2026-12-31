@@ -20,8 +20,8 @@ fn layer_clock_matrices_and_partition_flags() {
     assert_eq!(s.size, [320, 240]);
     assert_eq!(s.aspect, (12, 11));
     assert_eq!(s.rate, [25, 1]);
-    assert!(s.ready && s.low_delay && s.resync && s.partitioned && !s.reversible);
-    let [intra, inter] = *s.matrices.unwrap();
+    assert!(s.ready && s.low_delay && s.tools.resync && s.tools.partitioned && !s.tools.reversible);
+    let [intra, inter] = *s.tools.matrices.unwrap();
     assert_eq!(intra[0], 7);
     assert!(intra[1..].iter().all(|&v| v == 9));
     assert_eq!(inter, INTER_MATRIX);
@@ -54,7 +54,10 @@ fn no_warp_points_yield_identity_without_consuming_data() {
         let mut b = Bits::new(&[]);
         let stream = Stream {
             size: [37, 81],
-            accuracy,
+            tools: Tools {
+                accuracy,
+                ..Tools::default()
+            },
             ..Stream::default()
         };
         let warp = stream.trajectory(&mut b).unwrap();
@@ -64,4 +67,19 @@ fn no_warp_points_yield_identity_without_consuming_data() {
         assert_eq!(warp.offset, [[0; 2]; 2]);
         assert_eq!(b.pos, 0);
     }
+}
+
+#[test]
+fn user_data_switches_from_divx_to_xvid_without_dropping_packed_state() {
+    let mut s = Stream::default();
+    let mut b = Bits::new(b"DivX501Build20020416p\x00\x00\x01");
+    s.user(&mut b);
+    s.find_bugs();
+    assert!(s.encoder.packed && s.bugs.direct_blocks && s.bugs.half_chroma);
+    assert_eq!(s.padding_score, 1 << 30);
+    s.user(&mut Bits::new(b"XviD12"));
+    s.find_bugs();
+    assert_eq!(s.encoder.divx, None);
+    assert!(s.encoder.packed && s.bugs.edge && s.bugs.wide_dc && !s.bugs.half_chroma);
+    assert!(matches!(s.read(&mut Bits::new(&[1])), Some(Header::Empty)));
 }

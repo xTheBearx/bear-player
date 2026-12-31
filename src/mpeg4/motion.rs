@@ -2,6 +2,7 @@
 //! blocks and global motion.
 use super::Bugs;
 use crate::simd::vectorized;
+mod fields;
 mod global;
 
 mod filters;
@@ -69,13 +70,8 @@ impl<'a> Plane<'a> {
             let start = first as usize * self.stride + x as usize;
             return (&self.data[start..], self.stride * step);
         }
-        for (i, row) in buffer
-            .as_chunks_mut::<SIDE>()
-            .0
-            .iter_mut()
-            .take(h)
-            .enumerate()
-        {
+        let rows = buffer.as_chunks_mut::<SIDE>().0;
+        for (i, row) in rows.iter_mut().take(h).enumerate() {
             let line = (first + (i * step) as isize).clamp(0, bottom as isize - 1) as usize;
             let line = &self.data[line * self.stride..][..right as usize];
             for (j, v) in row[..w].iter_mut().enumerate() {
@@ -145,7 +141,7 @@ impl Motion<'_> {
         };
         if self.quarter {
             let part = mv.map(|v| (v & 3) as usize);
-            quarter(t, src, stride, part, low, self.bugs.old_quarter);
+            quarter(t, (src, stride), part, (low, self.bugs.old_quarter));
             let v = mv.map(|v| self.coarse(v));
             let at = [0, 1].map(|i| self.at[i] * 8 + (v[i] >> 1));
             self.chroma(out, at, v.map(|v| v & 1 != 0), low);
@@ -164,86 +160,6 @@ impl Motion<'_> {
             v / 2
         };
         v >> 1 | v & 1
-    }
-    /// One vector for the lines of each field.
-    pub fn fields(&self, out: &mut Block, mv: [Vector; 2], select: [bool; 2]) {
-        let low = self.low as u16;
-        for f in 0..2 {
-            let [x, y] = mv[f];
-            let field = Some(select[f] as usize);
-            let mut b = [0; SIDE * SIDE];
-            let bits = 1 + self.quarter as i32;
-            let at = [self.at[0] * 16 + (x >> bits), self.at[1] * 8 + (y >> bits)];
-            let (src, stride) = self.planes[0].fetch(at, (17, 9), field, &mut b);
-            let (chroma, part) = if self.quarter {
-                let part = [x, y].map(|v| (v & 3) as usize);
-                for x in [0, 8] {
-                    let t = &mut Target {
-                        data: &mut out.y[16 * f + x..],
-                        stride: 32,
-                        w: 8,
-                        h: 8,
-                    };
-                    quarter(t, &src[x..], stride, part, low, self.bugs.old_quarter);
-                }
-                let v = [x / 2, y >> 1].map(|v| v >> 1 | v & 1);
-                (v.map(|v| v >> 1), v.map(|v| v & 1 != 0))
-            } else {
-                let t = &mut Target {
-                    data: &mut out.y[16 * f..],
-                    stride: 32,
-                    w: 16,
-                    h: 8,
-                };
-                half(t, src, stride, [x & 1 != 0, y & 1 != 0], low);
-                if self.bugs.half_chroma {
-                    let v = [x >> 1 | x & 1, y >> 1];
-                    (v.map(|v| v >> 1), v.map(|v| v & 1 != 0))
-                } else {
-                    ([x >> 2, y >> 2], [x & 3 != 0, y & 3 != 0])
-                }
-            };
-            let at = [self.at[0] * 8 + chroma[0], self.at[1] * 4 + chroma[1]];
-            for k in 0..2 {
-                let plane = &self.planes[k + 1];
-                let mut b = [0; SIDE * SIDE];
-                let (mut src, mut stride) = plane.fetch(at, (9, 5), field, &mut b);
-                let mut joined = [0; SIDE * 5];
-                if self.bugs.edge_overlap && k == 0 && select[f] && part[1] && self.outside(mv[f]) {
-                    for (i, row) in joined
-                        .as_chunks_mut::<SIDE>()
-                        .0
-                        .iter_mut()
-                        .take(4)
-                        .enumerate()
-                    {
-                        row[..9].copy_from_slice(&src[i * stride..][..9])
-                    }
-                    let mut b = [0; SIDE * SIDE];
-                    let first = [at[0], 2 * at[1]];
-                    let (row, _) = self.planes[2].fetch(first, (9, 1), None, &mut b);
-                    joined[4 * SIDE..][..9].copy_from_slice(&row[..9]);
-                    (src, stride) = (&joined, SIDE);
-                }
-                let t = &mut Target {
-                    data: &mut out.c[k][8 * f..],
-                    stride: 16,
-                    w: 8,
-                    h: 4,
-                };
-                half(t, src, stride, part, low);
-            }
-        }
-    }
-    /// Whether the luma block of a field vector leaves the picture. Some
-    /// versions of libavcodec then put the first line of the second chroma
-    /// plane over the last one of the first.
-    fn outside(&self, [x, y]: Vector) -> bool {
-        let [w, h] = self.planes[0].size;
-        let bits = 1 + self.quarter as i32;
-        let part = (1 << bits) - 1;
-        let [px, py] = [self.at[0] * 16 + (x >> bits), self.at[1] * 8 + (y >> bits)];
-        px < 0 || py < 0 || px >= w - (x & part) - 15 || py >= h / 2 - (y & part) - 7
     }
     /// A block of eight by eight whose vector does not leave the picture far.
     fn limited(&self, (x, y): (i32, i32), mv: Vector, out: &mut [u8], stride: usize) {
@@ -266,7 +182,12 @@ impl Motion<'_> {
         };
         if self.quarter {
             let part = part.map(|v| v as usize);
-            quarter(t, src, from, part, self.low as u16, self.bugs.old_quarter)
+            quarter(
+                t,
+                (src, from),
+                part,
+                (self.low as u16, self.bugs.old_quarter),
+            )
         } else {
             half(t, src, from, part.map(|v| v != 0), self.low as u16)
         }
@@ -307,9 +228,6 @@ impl Motion<'_> {
     /// Blocks weighted with the predictions for the vectors around them. The
     /// four by four vectors include those of the neighbours.
     pub fn overlapped(&self, out: &mut Block, mv: &[[Vector; 4]; 4]) {
-        // Eighths for the own vector, the vertical and the horizontal one.
-        const OWN: [[u8; 4]; 4] = [[4, 5, 5, 5], [5, 5, 5, 5], [5, 5, 6, 6], [5, 5, 6, 6]];
-        const VERTICAL: [[u8; 4]; 4] = [[2, 2, 2, 2], [1, 1, 2, 2], [1, 1, 1, 1], [1, 1, 1, 1]];
         let mut sum = [0; 2];
         for i in 0..4 {
             let (bx, by) = (i % 2, i / 2);
@@ -330,21 +248,29 @@ impl Motion<'_> {
             for (p, v) in p.iter_mut().zip(around) {
                 self.limited(at, v, p, 8)
             }
-            for y in 0..8 {
-                for x in 0..8 {
-                    let (u, v) = (x.min(7 - x), y.min(7 - y));
-                    let (a, b) = (OWN[v][u], VERTICAL[v][u]);
-                    let k = 8 * y + x;
-                    let s = |q: usize, w: u8| p[q][k] as u16 * w as u16;
-                    let value = s(0, a) + s(1 + y / 4, b) + s(3 + x / 4, 8 - a - b);
-                    out.y[(8 * by + y) * 16 + 8 * bx + x] = ((value + 4) >> 3) as u8
-                }
-            }
+
+            Self::overlap_samples(out, (bx, by), &p);
             for k in 0..2 {
                 sum[k] += own[k]
             }
         }
         self.sum_chroma(out, sum)
+    }
+
+    fn overlap_samples(out: &mut Block, (bx, by): (usize, usize), p: &[[u8; 64]; 5]) {
+        // Eighths for the own vector, the vertical and the horizontal one.
+        const OWN: [[u8; 4]; 4] = [[4, 5, 5, 5], [5, 5, 5, 5], [5, 5, 6, 6], [5, 5, 6, 6]];
+        const VERTICAL: [[u8; 4]; 4] = [[2, 2, 2, 2], [1, 1, 2, 2], [1, 1, 1, 1], [1, 1, 1, 1]];
+        for y in 0..8 {
+            for x in 0..8 {
+                let (u, v) = (x.min(7 - x), y.min(7 - y));
+                let (a, b) = (OWN[v][u], VERTICAL[v][u]);
+                let k = 8 * y + x;
+                let s = |q: usize, w: u8| p[q][k] as u16 * w as u16;
+                let value = s(0, a) + s(1 + y / 4, b) + s(3 + x / 4, 8 - a - b);
+                out.y[(8 * by + y) * 16 + 8 * bx + x] = ((value + 4) >> 3) as u8
+            }
+        }
     }
     /// The bicubic filter of Windows Media Video 8. `shift` adds a quarter
     /// sample to the right.

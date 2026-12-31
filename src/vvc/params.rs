@@ -237,8 +237,6 @@ fn decoding_buffer(r: &mut Bits, layers: usize, all: bool) -> Option<()> {
     }
     Some(())
 }
-/// Picture rate from timing parameters. The rest is only skipped.
-
 fn buffering(r: &mut Bits, on: bool) -> Option<(bool, usize)> {
     let (mut sub, mut count) = (false, 1);
     if on {
@@ -267,6 +265,7 @@ fn buffering_layer(r: &mut Bits, count: usize, sub: bool) -> Option<()> {
     }
     Some(())
 }
+/// Picture rate from timing parameters. The rest is only skipped.
 fn timing(r: &mut Bits, layers: usize) -> Option<Option<f64>> {
     let units = r.get(32)?;
     let scale = r.get(32)?;

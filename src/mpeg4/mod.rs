@@ -158,6 +158,25 @@ impl Default for Macroblock {
     }
 }
 
+/// Reference frames and packets retained across pictures.
+#[derive(Clone, Default)]
+struct Reorder {
+    last: Option<Arc<Frame>>,
+    next: Option<Arc<Frame>>,
+    spare: Vec<Frame>,
+    /// A B picture that shared the packet of the picture before it.
+    queue: Vec<u8>,
+}
+impl Stream {
+    fn for_flavour(flavour: Flavour) -> Self {
+        let mut stream = Stream::default();
+        if let Flavour::Mpeg4(tag) = flavour {
+            stream.tag = tag.map(|c| c.to_ascii_uppercase())
+        }
+
+        stream
+    }
+}
 #[derive(Clone)]
 pub(crate) struct Decoder {
     flavour: Flavour,
@@ -168,9 +187,8 @@ pub(crate) struct Decoder {
     /// Macroblocks in each direction.
     count: [usize; 2],
     now: Frame,
-    last: Option<Arc<Frame>>,
-    next: Option<Arc<Frame>>,
-    spare: Vec<Frame>,
+
+    order: Reorder,
     head: Vop,
     transform: Transform,
     quarter: bool,
@@ -192,8 +210,6 @@ pub(crate) struct Decoder {
     ahead: Box<[Prediction; 2]>,
     parts: Vec<layer::Part>,
     left: usize,
-    /// A B picture that shared the packet of the picture before it.
-    queue: Vec<u8>,
     /// Pictures decoded, and those of them that were complete and used about
     /// all of their data. Wrong settings or damage hardly ever do.
     pub pictures: [usize; 2],
@@ -204,34 +220,16 @@ const SLACK: usize = 64;
 
 impl Decoder {
     pub fn new(flavour: Flavour) -> Self {
-        let mut stream = Stream::default();
-        if let Flavour::Mpeg4(tag) = flavour {
-            stream.tag = tag.map(|c| c.to_ascii_uppercase())
-        }
         Self {
             flavour,
-            stream,
+            stream: Stream::for_flavour(flavour),
             modes: Default::default(),
             ms: Default::default(),
             size: [0; 2],
             count: [0; 2],
             now: Frame::new(0, 0),
-            last: None,
-            next: None,
-            spare: vec![],
-            head: Vop {
-                kind: Kind::I,
-                low: false,
-                dc_limit: 0,
-                top_first: false,
-                alternate: false,
-                quant: 1,
-                codes: [1; 2],
-                warp: Warp::default(),
-                times: [0; 2],
-                field_times: [0; 2],
-                time: 0,
-            },
+            order: Reorder::default(),
+            head: Vop::default(),
             transform: Transform::Common,
             quarter: false,
             quant: 1,
@@ -248,7 +246,6 @@ impl Decoder {
             ahead: Box::new([Prediction::EMPTY; 2]),
             parts: vec![],
             left: 0,
-            queue: vec![],
             pictures: [0; 2],
         }
     }
@@ -258,9 +255,9 @@ impl Decoder {
         self
     }
     pub fn reset(&mut self) {
-        self.last = None;
-        self.next = None;
-        self.queue.clear();
+        self.order.last = None;
+        self.order.next = None;
+        self.order.queue.clear();
         self.stream.reset()
     }
     /// Headers from the container.
@@ -297,17 +294,19 @@ impl Decoder {
         self.size = self.stream.size;
         self.decode(m, &mut b)
     }
+    fn starts_sequence(d: &[u8]) -> bool {
+        d.windows(4)
+            .find(|w| w[..3] == [0, 0, 1])
+            .is_some_and(|w| w[3] == 0xb0)
+    }
     /// A packet of an MPEG-4 stream, in which a B picture may come along with
     /// the reference that it needs. It then takes the place of the empty
     /// picture that follows.
     fn part_2(&mut self, m: &mut Media, data: &[u8]) -> Option<bool> {
-        let stored = std::mem::take(&mut self.queue);
+        let stored = std::mem::take(&mut self.order.queue);
         let packed = self.stream.encoder.packed;
-        let fresh = |d: &[u8]| {
-            let code = d.windows(4).find(|w| w[..3] == [0, 0, 1]);
-            code.is_some_and(|w| w[3] == 0xb0)
-        };
-        let use_stored = !stored.is_empty() && (packed && !fresh(data) || data.len() <= 19);
+        let use_stored =
+            !stored.is_empty() && (packed && !Self::starts_sequence(data) || data.len() <= 19);
         let source = if use_stored { &stored } else { data };
         let mut b = Bits::new(source);
         b.end += SLACK;
@@ -327,15 +326,18 @@ impl Decoder {
         };
         if self.stream.encoder.packed {
             let from = if use_stored { 0 } else { b.pos / 8 };
-            if let Some(rest) = data.get(from..)
-                && let Some(i) = rest.windows(4).position(|w| w == [0, 0, 1, 0xb6])
-                && rest.len() > 7
-                && rest.get(i + 4).is_some_and(|c| c & 0x40 == 0)
-            {
-                self.queue = rest.to_vec()
-            }
+            self.queue_packed(data, from);
         }
         shown
+    }
+    fn queue_packed(&mut self, data: &[u8], from: usize) {
+        if let Some(rest) = data.get(from..)
+            && let Some(i) = rest.windows(4).position(|w| w == [0, 0, 1, 0xb6])
+            && rest.len() > 7
+            && rest.get(i + 4).is_some_and(|c| c & 0x40 == 0)
+        {
+            self.order.queue = rest.to_vec()
+        }
     }
     /// Make room for pictures of the current size.
     fn resize(&mut self, m: &mut Media) -> Option<()> {
@@ -352,12 +354,17 @@ impl Decoder {
             };
             m.dimensions(w, h, fps)?
         }
+
+        self.resize_blocks();
+        Some(())
+    }
+    fn resize_blocks(&mut self) {
         let [mw, mh] = self.size.map(|v| v.div_ceil(16));
         if self.count != [mw, mh] || self.quants.is_empty() {
             self.count = [mw, mh];
-            self.last = None;
-            self.next = None;
-            self.spare.clear();
+            self.order.last = None;
+            self.order.next = None;
+            self.order.spare.clear();
             self.now = Frame::new(mw, mh);
             self.quants = vec![0; mw * mh];
             self.done = vec![false; mw * mh];
@@ -369,7 +376,6 @@ impl Decoder {
                 Memory::new(mw, mh),
             ];
         }
-        Some(())
     }
     /// Decode the picture that follows its header.
     fn decode(&mut self, m: &mut Media, b: &mut Bits) -> Option<bool> {
@@ -391,16 +397,8 @@ impl Decoder {
     ) -> Option<bool> {
         self.resize(m)?;
         let kind = self.head.kind;
-        if kind != Kind::B {
-            if kind != Kind::I && self.next.is_none() {
-                return None;
-            }
-            let old = std::mem::replace(&mut self.last, self.next.clone());
-            if !self.modes.disposable {
-                self.next = None
-            }
-            self.recycle(old)
-        } else if self.last.is_none() || self.next.is_none() {
+
+        if !self.prepare_references(kind)? {
             return Some(false);
         }
         self.now.intra = kind == Kind::I;
@@ -415,9 +413,26 @@ impl Decoder {
         self.show(m, &self.now)?;
         if kind != Kind::B && !self.modes.disposable {
             let [mw, mh] = self.count;
-            let fresh = self.spare.pop().unwrap_or_else(|| Frame::new(mw, mh));
-            self.next = Some(Arc::new(std::mem::replace(&mut self.now, fresh)));
+            let fresh = self.order.spare.pop().unwrap_or_else(|| Frame::new(mw, mh));
+            self.order.next = Some(Arc::new(std::mem::replace(&mut self.now, fresh)));
         }
+        Some(true)
+    }
+
+    fn prepare_references(&mut self, kind: Kind) -> Option<bool> {
+        if kind != Kind::B {
+            if kind != Kind::I && self.order.next.is_none() {
+                return None;
+            }
+            let old = std::mem::replace(&mut self.order.last, self.order.next.clone());
+            if !self.modes.disposable {
+                self.order.next = None
+            }
+            self.recycle(old)
+        } else if self.order.last.is_none() || self.order.next.is_none() {
+            return Some(false);
+        }
+
         Some(true)
     }
     /// Whether there was data for every macroblock and little is left. Streams
@@ -430,14 +445,14 @@ impl Decoder {
     }
     /// Show the last reference once more.
     pub fn show_last(&mut self, m: &mut Media) -> Option<()> {
-        let f = self.next.clone()?;
+        let f = self.order.next.clone()?;
         self.show(m, &f)
     }
     fn recycle(&mut self, old: Option<Arc<Frame>>) {
         if let Some(f) = old.and_then(|f| Arc::try_unwrap(f).ok())
-            && self.spare.len() < 2
+            && self.order.spare.len() < 2
         {
-            self.spare.push(f)
+            self.order.spare.push(f)
         }
     }
 }
@@ -457,19 +472,16 @@ fn add(out: &mut [u8], stride: usize, c: &Block) {
     }
 }
 }
-/// Smooth eight samples along an edge.
-fn deblock(p: &mut [u8], at: usize, stride: usize, down: bool, strength: i32) {
-    let (step, along) = if down { (stride, 1) } else { (1, stride) };
-    for i in 0..8 {
-        let at = at + i * along;
-        let v = [0, 1, 2, 3].map(|k| p[at + k * step - 2 * step] as i32);
-        let d = (v[0] - v[3] + 4 * (v[2] - v[1])) / 8;
-        let n = (2 * strength - d.abs()).min(d.abs()).max(0) * d.signum();
-        let most = n.abs() >> 1;
-        let e = ((v[0] - v[3]) / 4).clamp(-most, most);
-        let new = [v[0] - e, v[1] + n, v[2] - n, v[3] + e];
-        for (k, v) in new.into_iter().enumerate() {
-            p[at + k * step - 2 * step] = v.clamp(0, 255) as u8
-        }
-    }
+
+#[test]
+fn packed_picture_requires_a_complete_nondisposable_header() {
+    let mut d = Decoder::new(Flavour::Mpeg4(*b"XVID"));
+    let mut packet = [4, 2, 0, 0, 1, 0xb6, 0x40, 12, 23, 0];
+    d.queue_packed(&packet, 2);
+    assert!(d.order.queue.is_empty());
+    packet[6] = 0x80;
+    d.queue_packed(&packet[..9], 2);
+    assert!(d.order.queue.is_empty());
+    d.queue_packed(&packet, 2);
+    assert_eq!(d.order.queue, &packet[2..]);
 }

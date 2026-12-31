@@ -8,25 +8,13 @@ impl Worker<'_> {
             self.predict_unit(u);
             self.cover(u)
         }
-        let cols = self.side.cols;
         for i in 0..self.pieces.len() {
             let p = self.pieces[i];
             if u.act {
                 self.colours(u, &p)
             }
             if p.luma {
-                if intra {
-                    self.predict_luma(u, &p)
-                }
-                if p.coded[0] || u.act {
-                    if !u.act {
-                        self.residual(u, &p, 0)
-                    }
-                    self.add(0, p.area)
-                }
-                if intra {
-                    Side::fill(&mut self.side.owner[0], cols, p.area, u.id)
-                }
+                self.rebuild_luma(u, &p, intra);
             }
             let Some(area) = p.chroma else {
                 continue;
@@ -34,40 +22,63 @@ impl Worker<'_> {
             self.rebuild_chroma(u, &p, area);
         }
     }
+    fn rebuild_luma(&mut self, u: &Cu, p: &Piece, intra: bool) {
+        let cols = self.side.cols;
+        if intra {
+            self.predict_luma(u, p)
+        }
+        if p.coded[0] || u.act {
+            if !u.act {
+                self.residual(u, p, 0)
+            }
+            self.add(0, p.area)
+        }
+        if intra {
+            Side::fill(&mut self.side.owner[0], cols, p.area, u.id)
+        }
+    }
     fn rebuild_chroma(&mut self, u: &Cu, p: &Piece, area: [usize; 4]) {
         let intra = u.unit.mode == INTRA;
-        let cols = self.side.cols;
-        let colour = p.coded[1] || p.coded[2];
+        let colour = p.has_chroma_residual();
         if colour && !u.act {
             self.chroma_residuals(u, p)
         }
-        let scale = colour || u.act;
-        let scale = scale && self.curve.is_some() && self.h.chroma_scale && self.sh.lmcs;
-        let factor = (scale && area[2] * area[3] > 4)
-            .then(|| self.luma_factor(area[0] << self.dx, area[1] << self.dy));
+        let factor = self.chroma_factor(colour || u.act, area);
         for c in 1..3 {
             if intra {
                 self.predict_chroma(u, c, area)
             }
             if p.coded[c] || p.joint || u.act {
-                if let Some(f) = factor {
-                    let most = 1 << self.s.depth;
-                    for v in &mut self.work[c][..area[2] * area[3]] {
-                        let r = (*v).clamp(-most, most - 1);
-                        *v = r.signum() * ((r.abs() * f + (1 << 10)) >> 11)
-                    }
-                }
-                self.add(c, area)
+                self.add_chroma(c, area, factor);
             }
         }
         if intra {
-            let area = if u.stripes == Stripes::None {
-                p.area
-            } else {
-                u.area()
-            };
-            Side::fill(&mut self.side.owner[1], cols, area, u.id)
+            self.mark_chroma(u, p);
         }
+    }
+    fn mark_chroma(&mut self, u: &Cu, p: &Piece) {
+        let cols = self.side.cols;
+        let area = if u.stripes == Stripes::None {
+            p.area
+        } else {
+            u.area()
+        };
+        Side::fill(&mut self.side.owner[1], cols, area, u.id)
+    }
+    fn chroma_factor(&mut self, scale: bool, area: [usize; 4]) -> Option<i32> {
+        let scale = scale && self.curve.is_some() && self.h.chroma_scale && self.sh.lmcs;
+        (scale && area[2] * area[3] > 4)
+            .then(|| self.luma_factor(area[0] << self.dx, area[1] << self.dy))
+    }
+    fn add_chroma(&mut self, c: usize, area: [usize; 4], factor: Option<i32>) {
+        if let Some(f) = factor {
+            let most = 1 << self.s.depth;
+            for v in &mut self.work[c][..area[2] * area[3]] {
+                let r = (*v).clamp(-most, most - 1);
+                *v = r.signum() * ((r.abs() * f + (1 << 10)) >> 11)
+            }
+        }
+        self.add(c, area)
     }
     fn add(&mut self, c: usize, [x, y, w, h]: [usize; 4]) {
         let p = &mut self.pic.planes[c];
@@ -110,26 +121,29 @@ impl Worker<'_> {
             }
         }
         if p.joint {
-            let n = p.chroma.map_or(0, |a| a[2] * a[3]);
-            let sign = if self.h.joint_sign { -1 } else { 1 };
-            let shift = !(p.coded[1] && p.coded[2]) as i32;
-            let [_, b, c] = &mut *self.work;
-            let (from, to) = if p.coded[1] { (b, c) } else { (c, b) };
-            for (d, s) in to[..n].iter_mut().zip(from) {
-                *d = (sign * *s) >> shift
-            }
+            self.joint_residuals(p);
         }
+    }
+    fn joint_residuals(&mut self, p: &Piece) {
+        let n = p.chroma.map_or(0, |a| a[2] * a[3]);
+        let sign = if self.h.joint_sign { -1 } else { 1 };
+        let shift = !(p.coded[1] && p.coded[2]) as i32;
+        let [_, b, c] = &mut *self.work;
+        let (from, to) = if p.coded[1] { (b, c) } else { (c, b) };
+        for (d, s) in to[..n].iter_mut().zip(from) {
+            *d = (sign * *s) >> shift
+        }
+    }
+}
+impl Worker<'_> {
+    fn scaling_enabled(&self, secondary: usize, act: bool) -> bool {
+        self.sh.scaling
+            && (secondary == 0 || self.s.scaling_lfnst)
+            && (self.s.scaling_act || self.s.scaling_colour != act)
     }
     /// Turn the levels of a block into its residual.
     fn residual(&mut self, u: &Cu, p: &Piece, c: usize) {
-        let [_, _, w, h] = if c == 0 {
-            p.area
-        } else {
-            p.chroma.unwrap_or(p.area)
-        };
-        let (lw, lh) = (w.ilog2() as usize, h.ilog2() as usize);
-        let e = p.extent[c];
-        let low = self.s.low();
+        let (w, h) = p.dimensions(c);
         let qp = self.residual_qp(u, p, c);
         let mode = match c {
             0 => u.mode,
@@ -141,45 +155,67 @@ impl Worker<'_> {
         } else {
             Default::default()
         };
-        let levels = &mut self.levels[p.start[c]..][..w * h];
-        let out = &mut self.work[c];
-        let depth = self.s.depth as i32;
         if p.plain[c] {
-            let qp = qp.clamp(self.s.min_skip_qp, 63 + low);
-            if let Some(down) = u.delta[(c > 0) as usize] {
-                accumulate(levels, w, down)
-            }
-            let f = (16 * SCALE[0][(qp % 6) as usize]) << (qp / 6);
-            scale(levels, out, w, (w, h), f, 10);
+            self.plain_residual(u, p, c, qp);
             return;
         }
-        out[..w * h].fill(0);
-        let oblong = (lw + lh) & 1;
-        let shift = depth - 5 + (oblong + (lw + lh) / 2) as i32 + self.sh.dependent as i32;
-        let qp = qp.clamp(0, 63 + low) + self.sh.dependent as i32;
-        let f = SCALE[oblong][(qp % 6) as usize] << (qp / 6);
+        let secondary = self.dequantize(u, p, c, qp);
+        self.undo_transforms(u, p, c, (mode, kinds, secondary));
+    }
+    fn plain_residual(&mut self, u: &Cu, p: &Piece, c: usize, qp: i32) {
+        let (w, h) = p.dimensions(c);
+        let low = self.s.low();
+        let levels = &mut self.levels[p.start[c]..][..w * h];
+        let out = &mut self.work[c];
+        let qp = qp.clamp(self.s.min_skip_qp, 63 + low);
+        if let Some(down) = u.delta[(c > 0) as usize] {
+            accumulate(levels, w, down)
+        }
+        let f = (16 * SCALE[0][(qp % 6) as usize]) << (qp / 6);
+        scale(levels, out, w, (w, h), f, 10);
+    }
+    fn dequantize(&mut self, u: &Cu, p: &Piece, c: usize, qp: i32) -> usize {
+        let (w, h) = p.dimensions(c);
+        let (lw, lh) = (w.ilog2() as usize, h.ilog2() as usize);
+        let e = p.extent[c];
+        let low = self.s.low();
         let secondary = if (c == 0) == u.has_luma() {
             u.secondary
         } else {
             0
         };
-        let lists = self.scaling.filter(|_| {
-            self.sh.scaling
-                && (secondary == 0 || self.s.scaling_lfnst)
-                && (self.s.scaling_act || self.s.scaling_colour != u.act)
-        });
+        let lists = self
+            .scaling
+            .filter(|_| self.scaling_enabled(secondary, u.act));
+        let levels = &self.levels[p.start[c]..][..w * h];
+        let out = &mut self.work[c];
+        out[..w * h].fill(0);
+        let oblong = (lw + lh) & 1;
+        let shift =
+            self.s.depth as i32 - 5 + (oblong + (lw + lh) / 2) as i32 + self.sh.dependent as i32;
+        let qp = qp.clamp(0, 63 + low) + self.sh.dependent as i32;
+        let f = SCALE[oblong][(qp % 6) as usize] << (qp / 6);
+        let size = ((lw, lh), (e.w, e.h));
         if let Some(l) = lists {
-            matrix_scale(
-                (l, matrix_id(u.unit.mode == INTRA, c, lw.max(lh))),
-                levels,
-                out,
-                (lw, lh),
-                (e.w, e.h),
-                (f, shift),
-            )
+            let id = matrix_id(u.unit.mode == INTRA, c, lw.max(lh));
+            matrix_scale((l, id), (levels, out), size, (f, shift))
         } else {
             scale(levels, out, w, (e.w, e.h), 16 * f, shift)
         }
+        secondary
+    }
+    fn undo_transforms(
+        &mut self,
+        u: &Cu,
+        p: &Piece,
+        c: usize,
+        (mode, kinds, secondary): (i32, (Kind, Kind), usize),
+    ) {
+        let (w, h) = p.dimensions(c);
+        let (lw, lh) = (w.ilog2() as usize, h.ilog2() as usize);
+        let e = p.extent[c];
+        let out = &mut self.work[c];
+        let depth = self.s.depth as i32;
         let mut n = (e.w, e.h);
         if secondary > 0 {
             let (a, b) = if c == 0 && u.stripes != Stripes::None {
@@ -187,7 +223,7 @@ impl Worker<'_> {
             } else {
                 (lw, lh)
             };
-            transform::secondary(out, (lw, lh), widen(mode, a, b), secondary - 1, 15);
+            transform::secondary(out, (lw, lh), (widen(mode, a, b), secondary - 1), 15);
             let side = if lw < 3 || lh < 3 { 4 } else { 8 };
             n = (side, side)
         }
@@ -227,6 +263,10 @@ impl Worker<'_> {
                 (Sine, along)
             };
         }
+        self.transform_pair(u, w, h, stripes)
+    }
+    fn transform_pair(&self, u: &Cu, w: usize, h: usize, stripes: bool) -> (Kind, Kind) {
+        use Kind::*;
         let implied =
             !self.s.mts_intra && u.unit.mode == INTRA && u.secondary == 0 && u.matrix.is_none();
         if stripes || implied {
@@ -256,6 +296,12 @@ impl Worker<'_> {
             Some(u) => (u.x as usize, u.y as usize),
             None => (x, y),
         };
+        let level = self.nearby_level(ux, uy, size);
+        let f = self.curve.map_or(1 << 11, |c| c.chroma(level as i32));
+        self.state.factor = Some((x, y, f));
+        f
+    }
+    fn nearby_level(&self, ux: usize, uy: usize, size: usize) -> u32 {
         let p = &self.pic.planes[0];
         let (mut sum, mut n) = (0, 0);
         if self.open(ux as isize - 1, uy as isize, 0) {
@@ -270,13 +316,23 @@ impl Worker<'_> {
             }
             n += size as u32
         }
-        let level = if n > 0 {
+        if n > 0 {
             (sum + n / 2) >> n.ilog2()
         } else {
             1 << (self.s.depth - 1)
+        }
+    }
+}
+impl Piece {
+    fn has_chroma_residual(&self) -> bool {
+        self.coded[1] || self.coded[2]
+    }
+    fn dimensions(&self, c: usize) -> (usize, usize) {
+        let [_, _, w, h] = if c == 0 {
+            self.area
+        } else {
+            self.chroma.unwrap_or(self.area)
         };
-        let f = self.curve.map_or(1 << 11, |c| c.chroma(level as i32));
-        self.state.factor = Some((x, y, f));
-        f
+        (w, h)
     }
 }

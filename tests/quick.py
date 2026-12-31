@@ -110,7 +110,7 @@ def tests(kind):
     return str(ROOT / re.findall(r"\(([^()]*bear_player-[^()]*)\)", out)[0])
 
 
-def main():
+def _programs():
     program = tests(["--lib"])
     desktop = tests(["--bin", "bear-player"])
     build = [
@@ -130,36 +130,46 @@ def main():
         for m in map(json.loads, out.splitlines())
         if m.get("executable")
     ][-1]
+    return program, desktop, player
+
+
+def _check(name, folder, subtitles, programs):
+    program, desktop, player = programs
+    path = pathlib.Path(folder, name)
+    command = (
+        JOBS[name].replace("'", "").replace("TEXT", str(subtitles)).split()
+    )
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", *command, path], check=True
+    )
+    if name.startswith("joined"):
+        path.write_bytes(path.read_bytes() * 2)
+    late = {"BEAR_LATE": "1"} if name.startswith("late") else {}
+    if name in WAITS:
+        late = {"BEAR_WAITS": "1"}
+    test = [program, "parts_equal_the_whole"]
+    if name in ISOLATED:
+        test = [desktop, "worker_starts_by_a_part"]
+        late = {"BEAR_TEST_WORKER": player}
+    run = subprocess.run(
+        [*test, "--ignored", "--nocapture"],
+        env=dict(os.environ, BEAR_FILM=str(path), **late),
+        capture_output=True,
+        text=True,
+    )
+    found = re.search(r".*panicked.*\n.*", run.stdout + run.stderr)
+    good = run.returncode == 0 and " 1 passed" in run.stdout
+    return name, good, found.group(0) if found else ""
+
+
+def main():
+    programs = _programs()
     with tempfile.TemporaryDirectory() as folder:
-        text = pathlib.Path(folder, "text.srt")
-        text.write_text(TEXT)
+        subtitles = pathlib.Path(folder, "text.srt")
+        subtitles.write_text(TEXT)
 
         def check(name):
-            path = pathlib.Path(folder, name)
-            command = (
-                JOBS[name].replace("'", "").replace("TEXT", str(text)).split()
-            )
-            subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", *command, path], check=True
-            )
-            if name.startswith("joined"):
-                path.write_bytes(path.read_bytes() * 2)
-            late = {"BEAR_LATE": "1"} if name.startswith("late") else {}
-            if name in WAITS:
-                late = {"BEAR_WAITS": "1"}
-            test = [program, "parts_equal_the_whole"]
-            if name in ISOLATED:
-                test = [desktop, "worker_starts_by_a_part"]
-                late = {"BEAR_TEST_WORKER": player}
-            run = subprocess.run(
-                [*test, "--ignored", "--nocapture"],
-                env=dict(os.environ, BEAR_FILM=str(path), **late),
-                capture_output=True,
-                text=True,
-            )
-            found = re.search(r".*panicked.*\n.*", run.stdout + run.stderr)
-            good = run.returncode == 0 and " 1 passed" in run.stdout
-            return name, good, found.group(0) if found else ""
+            return _check(name, folder, subtitles, programs)
 
         bad = 0
         with cf.ThreadPoolExecutor(3) as pool:
@@ -171,4 +181,5 @@ def main():
     sys.exit(bool(bad))
 
 
-main()
+if __name__ == "__main__":
+    main()

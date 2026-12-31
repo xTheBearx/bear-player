@@ -48,21 +48,45 @@ fn address(blocks: usize) -> usize {
     }
 }
 
+fn group_marker(b: &mut Bits) -> Option<()> {
+    let end = b.data.len() * 8;
+    b.skip(16)?;
+    let mut left = end.saturating_sub(b.pos).min(32);
+    loop {
+        if left <= 13 {
+            return None;
+        }
+        if b.flag()? {
+            break;
+        }
+        left -= 1
+    }
+
+    Some(())
+}
+pub(super) fn unstuffed(b: &mut Bits, book: &Lookup, stuff: usize) -> Option<usize> {
+    loop {
+        let v = book.read(b)?;
+        if v != stuff {
+            return Some(v);
+        }
+    }
+}
+pub(super) fn inter_type(b: &mut Bits) -> Option<Option<usize>> {
+    loop {
+        if b.flag()? {
+            return Some(None);
+        }
+        let v = INTER_TYPE.read(b)?;
+        if v != 20 {
+            return Some(Some(v));
+        }
+    }
+}
 impl Decoder {
     /// The header of a group of blocks or a slice.
     pub fn group(&mut self, b: &mut Bits) -> Option<()> {
-        let end = b.data.len() * 8;
-        b.skip(16)?;
-        let mut left = end.saturating_sub(b.pos).min(32);
-        loop {
-            if left <= 13 {
-                return None;
-            }
-            if b.flag()? {
-                break;
-            }
-            left -= 1
-        }
+        group_marker(b)?;
         let [mw, mh] = self.count;
         let quant;
         if self.modes.sliced {
@@ -159,50 +183,42 @@ impl Decoder {
         Some((vector as usize, if coded { b.get(6)? } else { 0 }))
     }
     pub fn h263_macroblock(&mut self, b: &mut Bits) -> Option<bool> {
-        let (mut vectors, mut second) = (0, 0);
-        let coded;
         let pair = self.modes.pair > 0;
-        match self.head.kind {
+        let (coded, vectors, second) = match self.head.kind {
             Kind::B => {
-                let kind = loop {
-                    let v = H263_B_TYPE.read(b)?;
-                    if v != 12 {
-                        break v;
-                    }
-                };
-                coded = self.h263_bidirectional(b, kind)?;
+                let kind = unstuffed(b, &H263_B_TYPE, 12)?;
+                (self.h263_bidirectional(b, kind)?, 0, 0)
             }
             Kind::I => {
-                let bits = loop {
-                    let v = INTRA_TYPE.read(b)?;
-                    if v != 8 {
-                        break v;
-                    }
-                };
-                (coded, vectors, second) = self.h263_intra(b, bits & 3, bits & 4 != 0)?
+                let bits = unstuffed(b, &INTRA_TYPE, 8)?;
+                self.h263_intra(b, bits & 3, bits & 4 != 0)?
             }
             _ => {
-                let bits = loop {
-                    if b.flag()? {
-                        self.clean();
-                        self.mb.kind = EMPTY;
-                        if !self.modes.overlapped && !self.modes.filter {
-                            self.mb.kind |= SKIPPED
-                        }
-                        return self.h263_end(b);
+                let Some(bits) = inter_type(b)? else {
+                    self.clean();
+                    self.mb.kind = EMPTY;
+                    if !self.modes.overlapped && !self.modes.filter {
+                        self.mb.kind |= SKIPPED
                     }
-                    let v = INTER_TYPE.read(b)?;
-                    if v != 20 {
-                        break v;
-                    }
+                    return self.h263_end(b);
                 };
                 if bits & 4 != 0 {
-                    (coded, vectors, second) = self.h263_intra(b, bits & 3, bits & 8 != 0)?
+                    self.h263_intra(b, bits & 3, bits & 8 != 0)?
                 } else {
-                    (coded, vectors, second) = self.h263_predict(b, bits, pair)?;
+                    self.h263_predict(b, bits, pair)?
                 }
             }
-        }
+        };
+        self.h263_finish(b, coded, vectors, second)
+    }
+    fn h263_finish(
+        &mut self,
+        b: &mut Bits,
+        coded: usize,
+        vectors: usize,
+        second: usize,
+    ) -> Option<bool> {
+        let pair = self.modes.pair > 0;
         for _ in 0..2 * vectors {
             self.component(b, 0, 1)?;
         }
@@ -298,6 +314,11 @@ impl Decoder {
             self.h263_direct()?;
             return Some(coded);
         }
+
+        self.h263_lists(b, kind)?;
+        Some(coded)
+    }
+    fn h263_lists(&mut self, b: &mut Bits, kind: usize) -> Option<()> {
         self.mb.forward = kind / 3 != 2;
         self.mb.backward = kind / 3 != 1;
         for (list, used) in [self.mb.forward, self.mb.backward].into_iter().enumerate() {
@@ -307,15 +328,16 @@ impl Decoder {
                 self.fill(v, list == 1)
             }
         }
-        Some(coded)
+
+        Some(())
     }
     fn h263_direct(&mut self) -> Option<()> {
         self.mb.forward = true;
         self.mb.backward = true;
         self.mb.shape = Shape::Four;
-        let mut from = self.next.as_ref()?;
+        let mut from = self.order.next.as_ref()?;
         if self.flavour == Flavour::H263(*b"U263") && from.intra {
-            from = self.last.as_ref()?
+            from = self.order.last.as_ref()?
         }
         let four = from.kinds[self.index()] & FOUR != 0;
         let [pp, pb] = self.head.times;
@@ -370,4 +392,14 @@ fn baseline_header_rejects_truncation_before_picture_commit() {
             assert_eq!(b.pos, 50);
         }
     }
+}
+
+#[test]
+fn group_marker_needs_room_for_quantizer() {
+    let mut b = Bits::new(&[0, 0, 0x20, 0]);
+    assert_eq!(group_marker(&mut b), Some(()));
+    assert_eq!(b.pos, 19);
+    let mut b = Bits::new(&[0, 0, 0x10, 0]);
+    assert_eq!(group_marker(&mut b), None);
+    assert_eq!(b.pos, 19);
 }

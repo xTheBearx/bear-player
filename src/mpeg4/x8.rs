@@ -2,6 +2,7 @@
 //! predicted from the pixels around them.
 use super::{tables::*, *};
 
+mod coefficients;
 mod edges;
 use edges::{collect, compensate, fill, predict};
 
@@ -14,71 +15,6 @@ const CORNER: usize = 16;
 const ABOVE: usize = 17;
 const HIGH: usize = 33;
 
-/// Extra bits, whether they belong to the run, and the least run and level.
-const LONG: [(u8, bool, u8, u8); 27] = [
-    (3, true, 16, 0),
-    (3, true, 24, 0),
-    (2, true, 4, 1),
-    (3, true, 8, 1),
-    (5, true, 32, 0),
-    (4, true, 16, 1),
-    (2, false, 0, 4),
-    (2, false, 0, 8),
-    (2, false, 0, 12),
-    (3, false, 0, 16),
-    (3, false, 0, 24),
-    (2, false, 1, 3),
-    (3, false, 1, 7),
-    (2, true, 16, 0),
-    (2, true, 20, 0),
-    (2, true, 24, 0),
-    (2, true, 28, 0),
-    (4, true, 32, 0),
-    (4, true, 48, 0),
-    (2, true, 4, 1),
-    (3, true, 8, 1),
-    (4, true, 16, 1),
-    (2, false, 0, 4),
-    (3, false, 0, 8),
-    (4, false, 0, 16),
-    (2, false, 1, 3),
-    (3, false, 1, 7),
-];
-/// Pairs of a run and a level.
-const PAIRS: [(u8, u8); 32] = [
-    (2, 2),
-    (3, 2),
-    (3, 3),
-    (5, 3),
-    (2, 3),
-    (4, 2),
-    (4, 3),
-    (6, 3),
-    (2, 4),
-    (5, 2),
-    (3, 4),
-    (7, 3),
-    (2, 5),
-    (6, 2),
-    (4, 4),
-    (8, 3),
-    (2, 6),
-    (7, 2),
-    (3, 5),
-    (5, 4),
-    (2, 7),
-    (8, 2),
-    (4, 5),
-    (6, 4),
-    (2, 8),
-    (9, 2),
-    (3, 6),
-    (7, 4),
-    (2, 9),
-    (10, 2),
-    (4, 6),
-    (8, 4),
-];
 const LEAST: [i32; 17] = [0, 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193];
 /// Weights in 256ths by position in the scan.
 const MATRIX: [i32; 64] = [
@@ -199,62 +135,33 @@ struct Plan {
     count: usize,
 }
 impl Picture {
-    fn dc(&mut self, b: &mut Bits, mode: usize) -> Option<(i32, bool)> {
-        let book = match self.dcs[mode] {
-            Some(n) => n,
-            None => *self.dcs[mode].insert(b.get(3)? + 8 * usize::from(self.quant < 13)),
-        };
-        let v = X8_DC[book].read(b)?;
-        let (i, last) = (v % 17, v > 16);
-        if i == 0 {
-            return Some((0, last));
+    fn new(quant: i32, matrix: bool, mw: usize) -> Self {
+        Self {
+            quant,
+            chroma_quant: if quant < 5 {
+                quant
+            } else {
+                quant + ((quant + 3) >> 3)
+            },
+            matrix,
+            runs: [None; 4],
+            dcs: [None; 3],
+            turns: None,
+            near: vec![[(0, 0); 2]; 2 * mw],
         }
-        let n = i.div_ceil(2);
-        let more = b.get(n - usize::from(n > 1))? as i32;
-        let level = LEAST[i] + (more >> 1);
-        Some((if more & 1 != 0 { -level } else { level }, last))
     }
-    fn choose(&mut self, b: &mut Bits, mode: usize) -> Option<usize> {
-        if self.runs[mode].is_none() {
-            let base = 16 * usize::from(self.quant < 13) + 8 * (mode >> 1);
-            self.runs[mode] = Some(base + b.get(3)?)
+    fn direction(&self, a: u8, b: u8, c: u8) -> usize {
+        match (a, b) {
+            (0, 0) | (0, 2) | (1, 0) => 0,
+            (0, 1) | (1, 1) => 1,
+            (2, _) => 2,
+            _ => match (self.quant > 12, c) {
+                (true, _) => 2,
+                (false, 0) => 0,
+                (false, 1) => 2,
+                _ => 1,
+            },
         }
-        self.runs[mode]
-    }
-    /// Run, level less one and whether it is the last.
-    fn run(&mut self, b: &mut Bits, book: usize) -> Option<(usize, i32, bool)> {
-        let i = X8_RUNS[book].read(b)?;
-        Some(match i {
-            ..46 => {
-                let last = i > 22;
-                let i = i % 23;
-                let (run, level) = match i {
-                    ..16 => (i, 0),
-                    16..20 => (i - 16, 1),
-                    20..22 => (i - 20, 2),
-                    _ => (0, 3),
-                };
-                (run, level, last)
-            }
-            46..73 => {
-                let (n, runs, run, level) = LONG[i - 46];
-                let more = b.get(n as usize)?;
-                let (run, level) = (run as usize, level as i32);
-                if runs {
-                    (run + more, level, i > 58)
-                } else {
-                    (run, level + more as i32, i > 58)
-                }
-            }
-            73 | 74 => {
-                let (run, level) = PAIRS[b.get(5)?];
-                (run as usize, level as i32, i == 74)
-            }
-            _ => {
-                let level = b.get(if i == 75 { 4 } else { 7 })? as i32;
-                (b.get(6)?, level, b.flag()?)
-            }
-        })
     }
     /// What to expect from the blocks around: direction and coefficients.
     fn expect(&self, x: usize, y: usize) -> (usize, usize) {
@@ -271,111 +178,96 @@ impl Picture {
         if x & y != 0 {
             count = count.min(c)
         }
-        let turn = match (a.1, b.1) {
-            (0, 0) | (0, 2) | (1, 0) => 0,
-            (0, 1) | (1, 1) => 1,
-            (2, _) => 2,
-            _ => match (self.quant > 12, c.1) {
-                (true, _) => 2,
-                (false, 0) => 0,
-                (false, 1) => 2,
-                _ => 1,
-            },
-        };
-        (turn, count.0)
+
+        (self.direction(a.1, b.1, c.1), count.0)
     }
 }
 
+struct Site {
+    k: usize,
+    xy: [usize; 2],
+    stride: usize,
+    edges: [bool; 3],
+    quant: i32,
+}
+
+impl Site {
+    fn at(&self) -> usize {
+        8 * (self.xy[1] * self.stride + self.xy[0])
+    }
+}
 impl Decoder {
     /// The picture after its header.
     pub fn other_intra(&mut self, b: &mut Bits) -> Option<()> {
         let [mw, mh] = self.count;
         let quant = self.head.quant;
-        let mut p = Picture {
-            quant,
-            chroma_quant: if quant < 5 {
-                quant
-            } else {
-                quant + ((quant + 3) >> 3)
-            },
-            matrix: b.flag()?,
-            runs: [None; 4],
-            dcs: [None; 3],
-            turns: None,
-            near: vec![[(0, 0); 2]; 2 * mw],
-        };
+
+        let mut p = Picture::new(quant, b.flag()?, mw);
         for y in 0..2 * mh {
             (b.pos < b.data.len() * 8).then_some(())?;
             for x in 0..2 * mw {
-                let edges = [x == 0, y == 0, x + 1 == 2 * mw];
-                let (turn, count) = p.expect(x, y);
-                self.x8_block(b, &mut p, 0, [x, y], (turn, count), edges)?;
+                let site = self.x8_site(0, [x, y], quant);
+                let expected = p.expect(x, y);
+                self.x8_block(b, &mut p, &site, expected)?;
                 if x & y & 1 == 0 {
                     continue;
                 }
-                let [cx, cy] = [x / 2, y / 2];
-                let edges = [cx == 0, cy == 0, x + 1 == 2 * mw];
-                let turn = match edges {
-                    [false, false, _] => p.near[x - 1][0].1 as usize * 4,
-                    [_, true, _] => 8,
-                    _ => 4,
-                };
-                for k in 1..3 {
-                    self.x8_block(b, &mut p, k, [cx, cy], (turn, 0), edges)?
-                }
-                let i = cy * mw + cx;
-                self.done[i] = true;
-                self.quants[i] = quant as u8;
-                self.now.kinds[i] = INTRA
+
+                self.x8_chroma(b, &mut p, [x, y])?;
             }
         }
         self.now.vectors.fill([0; 2]);
         Some(())
     }
+
+    fn x8_chroma(&mut self, b: &mut Bits, p: &mut Picture, [x, y]: [usize; 2]) -> Option<()> {
+        let [cx, cy] = [x / 2, y / 2];
+        let turn = match [cx == 0, cy == 0] {
+            [false, false] => p.near[x - 1][0].1 as usize * 4,
+            [_, true] => 8,
+            _ => 4,
+        };
+        for k in 1..3 {
+            let site = self.x8_site(k, [cx, cy], p.chroma_quant);
+            self.x8_block(b, p, &site, (turn, 0))?;
+        }
+        let i = cy * self.count[0] + cx;
+        self.done[i] = true;
+        self.quants[i] = p.quant as u8;
+        self.now.kinds[i] = INTRA;
+
+        Some(())
+    }
+
+    fn x8_site(&self, k: usize, [x, y]: [usize; 2], quant: i32) -> Site {
+        let width = if k == 0 {
+            2 * self.count[0]
+        } else {
+            self.count[0]
+        };
+        Site {
+            k,
+            xy: [x, y],
+            stride: self.now.stride(k),
+            edges: [x == 0, y == 0, x + 1 == width],
+            quant,
+        }
+    }
     fn x8_block(
         &mut self,
         b: &mut Bits,
         p: &mut Picture,
-        k: usize,
-        [x, y]: [usize; 2],
-        (turn, count): (usize, usize),
-        edges: [bool; 3],
+        site: &Site,
+        expected: (usize, usize),
     ) -> Option<()> {
-        let stride = self.now.stride(k);
-        let at = 8 * (y * stride + x);
-        let quant = if k == 0 { p.quant } else { p.chroma_quant };
-        let (edge, range, sum) = collect(&self.now.planes[k], stride, at, edges);
-
-        let plan = Plan::read(b, p, k, (turn, count), edges, (range, sum), quant)?;
+        let k = site.k;
+        let (edge, range, sum) = collect(&self.now.planes[k], site.stride, site.at(), site.edges);
+        let plan = site.plan(b, p, expected, (range, sum))?;
         let c = &mut self.blocks[0];
         c.fill(0);
-        let (n, dc) = coefficients(b, p, k, &plan, c)?;
-        let out = &mut self.now.planes[k][at..];
-        let still = n == 0 && dc == 0;
-        let small = dc.abs() < 2;
-        match plan.flat {
-            Some(v) if n == 0 && small => {
-                // The value is rounded in a way of its own.
-                let part = ((1 << 16) + (quant >> 1)) / quant;
-                let dc = dc + ((v * part + (1 << 12)) >> 13);
-                fill(out, stride, (dc * quant + 4) >> 3)
-            }
-            _ => {
-                c[0] = dc * quant;
-                if !small && !(edges[0] && edges[1]) {
-                    compensate(c, plan.turn)
-                }
-                match plan.flat {
-                    Some(v) => fill(out, stride, v),
-                    None => predict(out, stride, &edge, plan.turn),
-                }
-                if !still {
-                    transform::inverse(Transform::Windows, c);
-                    add(out, stride, c)
-                }
-            }
-        }
-        c.fill(0);
+        let (n, dc) = p.coefficients(b, k, &plan, c)?;
+        let still = self.x8_reconstruct(site, &plan, &edge, (n, dc));
+        let [x, y] = site.xy;
         if k == 0 {
             let turn = match plan.turn {
                 4 => 1,
@@ -387,104 +279,114 @@ impl Decoder {
 
         if self.modes.filter {
             let plane = &mut self.now.planes[k];
-            let still = still && !(plan.flat.is_some() && small);
-            plan.smooth_edges(plane, at, stride, edges, p.quant, still);
+            plan.smooth_edges(plane, site, p.quant, still);
         }
         Some(())
+    }
+    fn x8_reconstruct(
+        &mut self,
+        site: &Site,
+        plan: &Plan,
+        edge: &Edge,
+        (n, dc): (usize, i32),
+    ) -> bool {
+        let c = &mut self.blocks[0];
+        let (quant, stride) = (site.quant, site.stride);
+        let out = &mut self.now.planes[site.k][site.at()..];
+
+        if let Some(v) = plan.flat_sample(n, dc, quant) {
+            fill(out, stride, v);
+            c.fill(0);
+            return false;
+        }
+        let still = n == 0 && dc == 0;
+        c[0] = dc * quant;
+        if dc.abs() >= 2 && !(site.edges[0] && site.edges[1]) {
+            compensate(c, plan.turn)
+        }
+        plan.predict(out, stride, edge);
+        if !still {
+            transform::inverse(Transform::Windows, c);
+            add(out, stride, c)
+        }
+        c.fill(0);
+        still
     }
 }
 
 impl Plan {
-    fn read(
+    fn predict(&self, out: &mut [u8], stride: usize, edge: &Edge) {
+        match self.flat {
+            Some(v) => fill(out, stride, v),
+            None => predict(out, stride, edge, self.turn),
+        }
+    }
+
+    fn flat_sample(&self, n: usize, dc: i32, quant: i32) -> Option<i32> {
+        let v = self.flat?;
+        if n != 0 || dc.abs() >= 2 {
+            return None;
+        }
+        // The value is rounded in a way of its own.
+        let part = ((1 << 16) + (quant >> 1)) / quant;
+        let dc = dc + ((v * part + (1 << 12)) >> 13);
+
+        Some((dc * quant + 4) >> 3)
+    }
+}
+impl Site {
+    fn plan(
+        &self,
         b: &mut Bits,
         p: &mut Picture,
-        k: usize,
         (turn, count): (usize, usize),
-        edges: [bool; 3],
         (range, sum): (i32, i32),
-        quant: i32,
-    ) -> Option<Self> {
+    ) -> Option<Plan> {
+        let quant = self.quant;
+
         let mut plan = Plan {
-            turn,
+            turn: if range < quant || range < 3 { 0 } else { turn },
             raw: 0,
             flat: (range < 3).then_some(((sum + 9) * 6899) >> 17),
             count,
         };
-        if range < quant || range < 3 {
-            plan.turn = 0
-        }
-        if k == 0 {
+        if self.k == 0 {
             if range < 2 * quant {
-                plan.turn = match (edges[0] || edges[1], plan.turn) {
+                plan.turn = match (self.edges[0] || self.edges[1], plan.turn) {
                     (false, 1) => 11,
                     (false, 2) => 10,
                     _ => 0,
                 }
             } else {
-                let book = match p.turns {
-                    Some(n) => n,
-                    None if quant < 13 => *p.turns.insert(2 + b.get(2)?),
-                    None => *p.turns.insert(b.get(1)?),
-                };
-                plan.raw = X8_TURN[book].read(b)?;
+                plan.raw = p.raw_turn(b)?;
                 plan.turn = TURNS[plan.turn][plan.raw] as usize
             }
         }
-
         Some(plan)
     }
 }
-/// Read a block. Returns the number of coefficients and the DC level.
-fn coefficients(
-    b: &mut Bits,
-    p: &mut Picture,
-    k: usize,
-    plan: &Plan,
-    c: &mut Block,
-) -> Option<(usize, i32)> {
-    let mode = if k > 0 {
-        2
-    } else {
-        usize::from(plan.count > 0)
-    };
-    let (dc, last) = p.dc(b, mode)?;
-    if last {
-        return Some((0, dc));
+
+impl Picture {
+    fn raw_turn(&mut self, b: &mut Bits) -> Option<usize> {
+        let book = match self.turns {
+            Some(n) => n,
+            None if self.quant < 13 => *self.turns.insert(2 + b.get(2)?),
+            None => *self.turns.insert(b.get(1)?),
+        };
+
+        X8_TURN[book].read(b)
     }
-    let matrix = p.matrix && (k > 0 || plan.raw > 2);
-    let mut most = 64;
-    let mode = match (k, plan.raw, plan.count) {
-        (1.., ..) => 1,
-        (_, 5.., _) => 0,
-        (.., 2..) => {
-            most = plan.count;
-            2
-        }
-        _ => 3,
-    };
-    let mut book = p.choose(b, mode)?;
-    let scan = match plan.turn {
-        1 | 7 | 8 | 11 => 2,
-        3 | 4 | 5 | 10 => 1,
-        _ => 0,
-    };
-    let scan = [&WMV_INTER, &WMV_FROM_ABOVE, &WMV_FROM_LEFT][scan];
-    let (mut n, mut at) = (0, 0);
-    loop {
-        n += 1;
-        if n >= most {
-            book = p.choose(b, 3)?
-        }
-        let (run, level, last) = p.run(b, book)?;
-        at += run + 1;
-        if at > 63 {
-            return None;
-        }
-        let v = (level + 1) * 2 * p.quant + ((p.quant - 1) | 1);
-        let v = if b.flag()? { -v } else { v };
-        c[scan[at] as usize] = if matrix { (v * MATRIX[at]) >> 8 } else { v };
-        if last {
-            return Some((n, dc));
-        }
-    }
+}
+
+#[test]
+fn chroma_site_uses_the_half_width_edge_and_plane_scale() {
+    let mut d = Decoder::new(Flavour::Microsoft(5));
+    d.count = [2, 2];
+    let p = Picture::new(16, false, 2);
+    assert_eq!(p.chroma_quant, 18);
+    assert_eq!(d.x8_site(0, [1, 1], p.quant).edges, [false; 3]);
+    assert_eq!(
+        d.x8_site(2, [1, 1], p.chroma_quant).edges,
+        [false, false, true]
+    );
 }

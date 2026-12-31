@@ -22,7 +22,7 @@ const STEPS: [i32; 4] = [-1, -2, 1, 2];
 
 impl Decoder {
     fn global(&self) -> bool {
-        self.head.kind == Kind::S && self.stream.sprite == 2
+        self.head.kind == Kind::S && self.stream.tools.sprite == 2
     }
     fn step(&mut self, b: &mut Bits) -> Option<()> {
         let d = STEPS[b.get(2)?];
@@ -31,27 +31,15 @@ impl Decoder {
     }
     /// One macroblock. Returns whether it is the last one of its part.
     pub fn macroblock(&mut self, b: &mut Bits) -> Option<bool> {
-        let bits;
         match self.head.kind {
             Kind::I => {
-                bits = loop {
-                    let v = INTRA_TYPE.read(b)?;
-                    if v != 8 {
-                        break v;
-                    }
-                };
+                let bits = h263::unstuffed(b, &INTRA_TYPE, 8)?;
                 self.intra(b, bits & 3, bits & 4 != 0)?;
             }
             Kind::P | Kind::S => {
-                bits = loop {
-                    if b.flag()? {
-                        self.skip();
-                        return Some(self.ends(b));
-                    }
-                    let v = INTER_TYPE.read(b)?;
-                    if v != 20 {
-                        break v;
-                    }
+                let Some(bits) = h263::inter_type(b)? else {
+                    self.skip();
+                    return Some(self.ends(b));
                 };
                 if bits & 4 != 0 {
                     self.intra(b, bits & 3, bits & 8 != 0)?
@@ -91,7 +79,7 @@ impl Decoder {
             self.mb.interlaced = b.flag()?
         }
         for n in 0..6 {
-            self.intra_block(b, n, coded >> (5 - n) & 1 != 0, plain, None)?
+            self.intra_block(b, n, coded >> (5 - n) & 1 != 0, (plain, None))?
         }
         Some(())
     }
@@ -106,6 +94,11 @@ impl Decoder {
         if self.stream.interlaced && (coded > 0 || self.stream.bugs.field_always) {
             self.mb.interlaced = b.flag()?
         }
+
+        self.inter_vectors(b, four)?;
+        self.residual(b, coded, false)
+    }
+    fn inter_vectors(&mut self, b: &mut Bits, four: bool) -> Option<()> {
         let range = self.head.codes[0];
         if four {
             self.four(b)?
@@ -127,7 +120,8 @@ impl Decoder {
             let y = self.component(b, near[1], range)?;
             self.mb.vectors[0][0] = [x, y]
         }
-        self.residual(b, coded, false)
+
+        Some(())
     }
     /// A vector for each luma block.
     pub fn four(&mut self, b: &mut Bits) -> Option<()> {
@@ -160,7 +154,7 @@ impl Decoder {
             self.predicted = Default::default()
         }
         let i = self.index();
-        let next = self.next.clone()?;
+        let next = self.order.next.clone()?;
         if next.kinds[i] & SKIPPED != 0 {
             self.mb.kind = EMPTY | SKIPPED;
             return Some(false);
@@ -170,30 +164,9 @@ impl Decoder {
             self.mb.kind |= EMPTY;
             return Some(false);
         }
-        let empty = b.flag()?;
-        let kind = B_TYPE.read(b)?;
-        let coded = if empty { 0 } else { b.get(6)? };
-        if kind != 0 && coded > 0 && b.flag()? {
-            let d = if b.flag()? { 2 } else { -2 };
-            self.set_quant(self.quant + d)
-        }
-        self.mb.forward = kind != 2;
-        self.mb.backward = kind != 3;
-        let mut fields = false;
-        if self.stream.interlaced {
-            if coded > 0 {
-                self.mb.interlaced = b.flag()?
-            }
-            if kind != 0 && b.flag()? {
-                fields = true;
-                self.mb.shape = Shape::Fields;
-                for (list, used) in [self.mb.forward, self.mb.backward].into_iter().enumerate() {
-                    if used {
-                        self.mb.select[list] = [b.flag()?, b.flag()?]
-                    }
-                }
-            }
-        }
+
+        let (kind, coded) = self.b_codes(b)?;
+        let fields = self.b_fields(b, kind, coded)?;
         if kind == 0 {
             let v = [self.component(b, 0, 1)?, self.component(b, 0, 1)?];
             self.direct(&next, v)
@@ -203,5 +176,38 @@ impl Decoder {
         self.clean();
         self.residual(b, coded, false)?;
         Some(true)
+    }
+
+    fn b_codes(&mut self, b: &mut Bits) -> Option<(usize, usize)> {
+        let empty = b.flag()?;
+        let kind = B_TYPE.read(b)?;
+        let coded = if empty { 0 } else { b.get(6)? };
+        if kind != 0 && coded > 0 && b.flag()? {
+            let d = if b.flag()? { 2 } else { -2 };
+            self.set_quant(self.quant + d)
+        }
+        self.mb.forward = kind != 2;
+        self.mb.backward = kind != 3;
+
+        Some((kind, coded))
+    }
+    fn b_fields(&mut self, b: &mut Bits, kind: usize, coded: usize) -> Option<bool> {
+        if !self.stream.interlaced {
+            return Some(false);
+        }
+        let mut fields = false;
+        if coded > 0 {
+            self.mb.interlaced = b.flag()?
+        }
+        if kind != 0 && b.flag()? {
+            fields = true;
+            self.mb.shape = Shape::Fields;
+            for (list, used) in [self.mb.forward, self.mb.backward].into_iter().enumerate() {
+                if used {
+                    self.mb.select[list] = [b.flag()?, b.flag()?]
+                }
+            }
+        }
+        Some(fields)
     }
 }

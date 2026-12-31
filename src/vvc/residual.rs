@@ -43,7 +43,7 @@ fn split(w: usize, h: usize) -> (usize, usize) {
         (side, side)
     }
 }
-fn prefix(c: &mut Cabac, base: usize, log: usize, most: usize, chroma: bool) -> usize {
+fn prefix(c: &mut Cabac, base: usize, (log, most): (usize, usize), chroma: bool) -> usize {
     let (offset, shift) = if chroma {
         (20, ((1 << log) >> 3).min(2))
     } else {
@@ -158,10 +158,10 @@ fn last_position(
     }
     let mut last = [0; 2];
     if lw > 0 {
-        last[0] = prefix(c, LAST_X, lw, zw, k.chroma)
+        last[0] = prefix(c, LAST_X, (lw, zw), k.chroma)
     }
     if lh > 0 {
-        last[1] = prefix(c, LAST_Y, lh, zh, k.chroma)
+        last[1] = prefix(c, LAST_Y, (lh, zh), k.chroma)
     }
     last = last.map(|v| suffix(c, v));
     if k.reverse {
@@ -170,34 +170,53 @@ fn last_position(
     ((zw, zh), last)
 }
 
+struct Layout {
+    grid: &'static [[u8; 2]; 64],
+    logs: (usize, usize),
+    last_part: usize,
+    last_pos: usize,
+}
+impl Layout {
+    fn locate((zw, zh): (usize, usize), last: [usize; 2]) -> Self {
+        let (sw, sh) = split(zw, zh);
+        let grid = scan(zw - sw, zh - sh);
+        let inner = scan(sw, sh);
+        let find = |list: &[[u8; 2]; 64], x: usize, y: usize| {
+            let want = [x as u8, y as u8];
+            list.iter().position(|v| *v == want).unwrap_or(0)
+        };
+        let last_part = find(grid, last[0] >> sw, last[1] >> sh);
+        let last_pos = find(inner, last[0] & ((1 << sw) - 1), last[1] & ((1 << sh) - 1));
+        Self {
+            grid,
+            logs: (sw, sh),
+            last_part,
+            last_pos,
+        }
+    }
+    fn extent(&self, (zw, zh): (usize, usize)) -> Extent {
+        let (last_part, last_pos) = (self.last_part, self.last_pos);
+        Extent {
+            more: last_part > 0 || last_pos > 0,
+            late: last_part == 0 && last_pos > 0 && zw >= 2 && zh >= 2,
+            inside: true,
+            secondary: !(last_part > 0 && zw >= 2 && zh >= 2
+                || last_pos > 7 && zw == zh && (2..=3).contains(&zw)),
+            ..Default::default()
+        }
+    }
+}
 /// Decode the levels of one block into `out`, which holds zeros. `history`
 /// is the persistent state of the range extensions.
 pub fn levels(
     c: &mut Cabac,
     (lw, lh): (usize, usize),
-    k: Coding,
-    history: Option<&mut u32>,
+    (k, history): (Coding, Option<&mut u32>),
     out: &mut [i32],
 ) -> Extent {
     let ((zw, zh), last) = last_position(c, (lw, lh), k);
-    let (sw, sh) = split(zw, zh);
-    let grid = scan(zw - sw, zh - sh);
-    let inner = scan(sw, sh);
-    let find = |list: &[[u8; 2]; 64], x: usize, y: usize| {
-        let want = [x as u8, y as u8];
-        list.iter().position(|v| *v == want).unwrap_or(0)
-    };
-    let last_part = find(grid, last[0] >> sw, last[1] >> sh);
-    let last_pos = find(inner, last[0] & ((1 << sw) - 1), last[1] & ((1 << sh) - 1));
-    let count = 1usize << (sw + sh);
-    let mut found = Extent {
-        more: last_part > 0 || last_pos > 0,
-        late: last_part == 0 && last_pos > 0 && zw >= 2 && zh >= 2,
-        inside: true,
-        secondary: !(last_part > 0 && zw >= 2 && zh >= 2
-            || last_pos > 7 && zw == zh && (2..=3).contains(&zw)),
-        ..Default::default()
-    };
+    let layout = Layout::locate((zw, zh), last);
+    let inner = scan(layout.logs.0, layout.logs.1);
     let stride = (1 << zw) + 2;
     let mut block = Block {
         k,
@@ -212,42 +231,68 @@ pub fn levels(
         old: history.as_deref().map_or(0, |v| 1 << *v),
         history,
     };
-    let mut coded = [[false; 17]; 17];
-    for i in (0..=last_part).rev() {
-        let [px, py] = grid[i].map(usize::from);
-        let mut infer = false;
-        if i < last_part && i > 0 {
-            let near = (coded[py][px + 1] || coded[py + 1][px]) as usize;
-            if !c.bin(CODED_SUB + if k.chroma { 2 } else { 0 } + near) {
+    block.parts(c, &layout, layout.extent((zw, zh)), out)
+}
+impl Block<'_> {
+    fn parts(
+        &mut self,
+        c: &mut Cabac,
+        layout: &Layout,
+        mut found: Extent,
+        out: &mut [i32],
+    ) -> Extent {
+        let (sw, sh) = layout.logs;
+        let (last_part, last_pos) = (layout.last_part, layout.last_pos);
+        let count = 1usize << (sw + sh);
+        let mut coded = [[false; 17]; 17];
+        for i in (0..=last_part).rev() {
+            let [px, py] = layout.grid[i].map(usize::from);
+            let infer = i < last_part && i > 0;
+            let near = || coded[py][px + 1] || coded[py + 1][px];
+            if infer && !c.bin(CODED_SUB + if self.k.chroma { 2 } else { 0 } + near() as usize) {
                 // An even number of zeros returns to the same state.
                 continue;
             }
-            infer = true
+            coded[py][px] = true;
+            let start = if i == last_part { last_pos } else { count - 1 };
+            let part = self.sub_block(&mut found, (px, py), layout.logs);
+            self.decode(c, part, (start, i == last_part, infer), out);
         }
-        coded[py][px] = true;
-        found.inside &= px <= 3 && py <= 3 || k.chroma;
+        found
+    }
+    fn sub_block(
+        &self,
+        found: &mut Extent,
+        (px, py): (usize, usize),
+        (sw, sh): (usize, usize),
+    ) -> Part {
+        found.inside &= px <= 3 && py <= 3 || self.k.chroma;
         let (ox, oy) = (px << sw, py << sh);
         found.w = found.w.max(ox + (1 << sw));
         found.h = found.h.max(oy + (1 << sh));
-        let corner = (oy + 2) * stride + ox + 2;
-        let start = if i == last_part { last_pos } else { count - 1 };
-        let mut part = Part {
+        let corner = (oy + 2) * self.sums.stride + ox + 2;
+        Part {
             ox,
             oy,
             corner,
             ..Part::default()
-        };
-        let pos = block.first(c, &mut part, start, (i == last_part, infer));
-        block.escapes(c, &mut part);
-        block.bypass(c, &mut part, pos);
-        if part.n != 0 {
-            block.signs(c, &part, lw, out)
         }
     }
-    found
-}
-
-impl Block<'_> {
+    fn decode(
+        &mut self,
+        c: &mut Cabac,
+        mut part: Part,
+        (start, last, infer): (usize, bool, bool),
+        out: &mut [i32],
+    ) {
+        let lw = self.size.0.ilog2() as usize;
+        let pos = self.first(c, &mut part, start, (last, infer));
+        self.escapes(c, &mut part);
+        self.bypass(c, &mut part, pos);
+        if part.n != 0 {
+            self.signs(c, &part, lw, out)
+        }
+    }
     fn first(
         &mut self,
         c: &mut Cabac,
@@ -255,7 +300,6 @@ impl Block<'_> {
         start: usize,
         (last, mut infer): (bool, bool),
     ) -> isize {
-        let (first, groups) = if self.k.chroma { (36, 8) } else { (0, 12) };
         let mut pos = start as isize;
         while pos >= 0 && self.left >= 4 {
             let [x, y] = self.inner[pos as usize].map(usize::from);
@@ -264,24 +308,7 @@ impl Block<'_> {
             let d = part.ox + part.oy + x + y;
             let sum = near >> 3 & 31;
             let is_last = last && pos as usize == start;
-            let significant = if is_last {
-                true
-            } else if pos > 0 || !infer {
-                let ring = match (d, self.k.chroma) {
-                    (0..2, false) => 8,
-                    (2..5, false) | (0..2, true) => 4,
-                    _ => 0,
-                };
-                let q = self.state.saturating_sub(1);
-                self.left -= 1;
-                let v = c.bin(
-                    SIGNIFICANT + first + groups * q + ((sum as usize + 1) >> 1).min(3) + ring,
-                );
-                infer &= !v;
-                v
-            } else {
-                true
-            };
+            let significant = self.present(c, (is_last, pos), &mut infer, (sum, d));
             let mut v = 0;
             if significant {
                 v = self.magnitude(c, part, is_last, (near, d));
@@ -289,22 +316,45 @@ impl Block<'_> {
                 part.list[part.n] = (pos as u8, v, self.state > 1);
                 part.n += 1
             }
-            if self.k.dependent {
-                self.state = NEXT[self.state][(v & 1) as usize] as usize
-            }
+            self.advance(v);
             pos -= 1
         }
         pos
     }
-    fn magnitude(
+
+    fn present(
         &mut self,
         c: &mut Cabac,
-        part: &mut Part,
-        is_last: bool,
-        (near, d): (u32, usize),
-    ) -> u32 {
+        (last, pos): (bool, isize),
+        infer: &mut bool,
+        (sum, d): (u32, usize),
+    ) -> bool {
+        if last || pos == 0 && *infer {
+            return true;
+        }
+        let v = self.significant(c, sum, d);
+        *infer &= !v;
+        v
+    }
+    fn advance(&mut self, v: u32) {
+        if self.k.dependent {
+            self.state = NEXT[self.state][(v & 1) as usize] as usize
+        }
+    }
+    fn significant(&mut self, c: &mut Cabac, sum: u32, d: usize) -> bool {
+        let (first, groups) = if self.k.chroma { (36, 8) } else { (0, 12) };
+        let ring = match (d, self.k.chroma) {
+            (0..2, false) => 8,
+            (2..5, false) | (0..2, true) => 4,
+            _ => 0,
+        };
+        let q = self.state.saturating_sub(1);
+        self.left -= 1;
+        c.bin(SIGNIFICANT + first + groups * q + ((sum as usize + 1) >> 1).min(3) + ring)
+    }
+    fn magnitude_context(&self, is_last: bool, near: u32, d: usize) -> usize {
         let sum = near >> 3 & 31;
-        let context = if is_last {
+        if is_last {
             if self.k.chroma { 21 } else { 0 }
         } else {
             let more = (sum - (near & 7)).min(4) as usize;
@@ -316,7 +366,16 @@ impl Block<'_> {
                 (0, true) => 27,
                 _ => 22,
             }
-        };
+        }
+    }
+    fn magnitude(
+        &mut self,
+        c: &mut Cabac,
+        part: &mut Part,
+        is_last: bool,
+        (near, d): (u32, usize),
+    ) -> u32 {
+        let context = self.magnitude_context(is_last, near, d);
         let mut v = 1;
         self.left -= 1;
         if c.bin(GREATER + context) {
@@ -377,9 +436,7 @@ impl Block<'_> {
                 part.list[part.n] = (pos as u8, v, self.state > 1);
                 part.n += 1
             }
-            if self.k.dependent {
-                self.state = NEXT[self.state][(v & 1) as usize] as usize
-            }
+            self.advance(v);
             pos -= 1
         }
     }
@@ -407,4 +464,15 @@ impl Block<'_> {
             bits <<= 1
         }
     }
+}
+
+#[test]
+fn last_coefficient_bounds_secondary_transform() {
+    let first = Layout::locate((3, 3), [0, 0]);
+    let dc = first.extent((3, 3));
+    assert!(dc.secondary && !dc.more && !dc.late);
+    let late = Layout::locate((3, 3), [3, 3]).extent((3, 3));
+    assert!(late.more && late.late && !late.secondary);
+    let outside = Layout::locate((3, 3), [4, 0]).extent((3, 3));
+    assert!(outside.more && !outside.late && !outside.secondary);
 }

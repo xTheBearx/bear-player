@@ -12,10 +12,14 @@ impl Worker<'_> {
             && t.iter().all(|t| plain(t))
             && !self.weighted(m)
     }
-    pub(super) fn predict_whole(&mut self, u: &Cu, m: Motion, refine: bool, flow: bool) {
+    fn refinements(&self, u: &Cu, m: Motion, refine: bool, flow: bool) -> (bool, bool) {
         let balanced = (refine || flow) && self.balanced(u, &m);
         let refine = refine && balanced && self.h.dmvr;
         let flow = flow && balanced && self.h.bdof;
+        (refine, flow)
+    }
+    pub(super) fn predict_whole(&mut self, u: &Cu, m: Motion, refine: bool, flow: bool) {
+        let (refine, flow) = self.refinements(u, m, refine, flow);
         if !refine && !flow {
             return self.predict_all(u, u.area(), &m);
         }
@@ -36,35 +40,8 @@ impl Worker<'_> {
     }
     fn refine_area(&mut self, u: &Cu, m: Motion, area: [usize; 4], (refine, flow): (bool, bool)) {
         let [x, y, w, h] = area;
-        let mut fine = m;
-        let mut flow = flow;
-        let mut moved = false;
-        if refine {
-            let mut sides = [[0; SIDE * 20]; 2];
-            for (l, out) in sides.iter_mut().enumerate() {
-                let t = &self.refs.list[l][m.refs[l] as usize];
-                self.reader.rough(t, area, m.v[l], &mut self.room, out)
-            }
-            let (d, sum) = search(&sides[0], &sides[1], w, h);
-            fine.v = [(m.v[0] + d).clip(), (m.v[1] - d).clip()];
-            flow &= sum >= 2 * (w * h) as u32;
-            moved = d != Vector::ZERO;
-            if moved {
-                self.side.refined.push((area, fine.v))
-            }
-        }
-        // The search has not read more than the vectors sent need.
-        for l in 0..2 {
-            let t = &self.refs.list[l][m.refs[l] as usize];
-            let r = Request {
-                half: m.half,
-                ring: flow,
-                before: moved.then_some(m.v[l]),
-                ..Default::default()
-            };
-            self.reader
-                .block((t, 0), area, (fine.v[l], r), (&mut self.room, l))
-        }
+        let (fine, flow, moved) = self.adjust(m, area, refine, flow);
+        self.read_refined(0, area, (m, fine), (moved, flow));
         if flow {
             let p = &mut self.pic.planes[0];
             let [a, b] = &*self.room.mid;
@@ -76,17 +53,56 @@ impl Worker<'_> {
         if refine {
             for c in 1..self.parts().end {
                 let area = self.scale(c, area);
-                for l in 0..2 {
-                    let t = &self.refs.list[l][m.refs[l] as usize];
-                    let r = Request {
-                        before: moved.then_some(m.v[l]),
-                        ..Default::default()
-                    };
-                    self.reader
-                        .block((t, c), area, (fine.v[l], r), (&mut self.room, l))
-                }
+                self.read_refined(c, area, (m, fine), (moved, false));
                 self.write(u, &m, c, area)
             }
+        }
+    }
+    fn adjust(
+        &mut self,
+        m: Motion,
+        area: [usize; 4],
+        refine: bool,
+        flow: bool,
+    ) -> (Motion, bool, bool) {
+        let [_, _, w, h] = area;
+        let mut fine = m;
+        let mut flow = flow;
+        let mut moved = false;
+        if refine {
+            let mut sides = [[0; SIDE * 20]; 2];
+            for (l, out) in sides.iter_mut().enumerate() {
+                let t = &self.refs.list[l][m.refs[l] as usize];
+                self.reader.rough(t, area, m.v[l], (&mut self.room, out))
+            }
+            let (d, sum) = search(&sides[0], &sides[1], w, h);
+            fine.v = [(m.v[0] + d).clip(), (m.v[1] - d).clip()];
+            flow &= sum >= 2 * (w * h) as u32;
+            moved = d != Vector::ZERO;
+            if moved {
+                self.side.refined.push((area, fine.v))
+            }
+        }
+        (fine, flow, moved)
+    }
+    fn read_refined(
+        &mut self,
+        c: usize,
+        area: [usize; 4],
+        (m, fine): (Motion, Motion),
+        (moved, flow): (bool, bool),
+    ) {
+        // The search has not read more than the vectors sent need.
+        for l in 0..2 {
+            let t = &self.refs.list[l][m.refs[l] as usize];
+            let r = Request {
+                half: c == 0 && m.half,
+                ring: flow,
+                before: moved.then_some(m.v[l]),
+                ..Default::default()
+            };
+            self.reader
+                .block((t, c), area, (fine.v[l], r), (&mut self.room, l))
         }
     }
     pub(super) fn predict_affine(&mut self, u: &Cu, points: &Points, motion: &Motion) {
@@ -95,44 +111,52 @@ impl Worker<'_> {
             for x in (u.x..u.x + u.w).step_by(4) {
                 let m = self.pic.motion[self.side.cell(x, y)];
                 let area = [x, y, 4, 4];
-                for (l, d) in deltas.iter().enumerate() {
-                    let Ok(i) = usize::try_from(m.refs[l]) else {
-                        continue;
-                    };
-                    let t = &self.refs.list[l][i];
-                    let r = Request {
-                        affine: true,
-                        ring: d.is_some(),
-                        ..Default::default()
-                    };
-                    self.reader
-                        .block((t, 0), area, (m.v[l], r), (&mut self.room, l));
-                    if let Some(d) = d {
-                        bend(&mut self.room.mid[l], d, self.s.depth)
-                    }
-                }
+                self.affine_luma(m, area, &deltas);
                 self.write(u, &m, 0, area)
             }
         }
         if self.parts().end == 1 {
             return;
         }
-        // Chroma blocks of 4x4 samples share the mean of two vectors.
+        self.affine_chroma(u)
+    }
+    fn affine_luma(&mut self, m: Motion, area: [usize; 4], deltas: &[Option<[[Vector; 4]; 4]>; 2]) {
+        for (l, d) in deltas.iter().enumerate() {
+            let Ok(i) = usize::try_from(m.refs[l]) else {
+                continue;
+            };
+            let t = &self.refs.list[l][i];
+            let r = Request {
+                affine: true,
+                ring: d.is_some(),
+                ..Default::default()
+            };
+            self.reader
+                .block((t, 0), area, (m.v[l], r), (&mut self.room, l));
+            if let Some(d) = d {
+                bend(&mut self.room.mid[l], d, self.s.depth)
+            }
+        }
+    } // Chroma blocks of 4x4 samples share the mean of two vectors.
+    fn affine_chroma(&mut self, u: &Cu) {
         let (w, h) = (4 << self.dx, 4 << self.dy);
         for y in (u.y..u.y + u.h).step_by(h) {
             for x in (u.x..u.x + u.w).step_by(w) {
                 let mut m = self.pic.motion[self.side.cell(x, y)];
-                if self.dx + self.dy > 0 {
-                    let o = self.pic.motion[self.side.cell(x + w - 4, y + h - 4)];
-                    for (v, o) in m.v.iter_mut().zip(o.v) {
-                        *v = (*v + o).map(|v| (v + 1 - (v >= 0) as i32) >> 1)
-                    }
-                }
+                self.mean_vector(&mut m, x + w - 4, y + h - 4);
                 for c in 1..3 {
                     let area = self.scale(c, [x, y, w, h]);
                     self.fetch(&m, c, area, Default::default());
                     self.write(u, &m, c, area)
                 }
+            }
+        }
+    }
+    fn mean_vector(&self, m: &mut Motion, x: usize, y: usize) {
+        if self.dx + self.dy > 0 {
+            let o = self.pic.motion[self.side.cell(x, y)];
+            for (v, o) in m.v.iter_mut().zip(o.v) {
+                *v = (*v + o).map(|v| (v + 1 - (v >= 0) as i32) >> 1)
             }
         }
     }

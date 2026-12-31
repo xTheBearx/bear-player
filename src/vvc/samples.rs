@@ -65,17 +65,8 @@ impl Sample for i16 {
     }
 }
 #[inline(always)]
-fn rows<const T: usize, S: Sample>(
-    src: &[S],
-    stride: usize,
-    step: usize,
-    out: &mut [i16],
-    (w, h): (usize, usize),
-    taps: &Filter<T>,
-    (shift, bias): (u32, i32),
-) {
+fn rows<const T: usize, S: Sample>(run: Run<T, S>, out: &mut [i16], (w, h): (usize, usize)) {
     // Loops of known length are much faster for small blocks.
-    let run = (src, stride, step, taps, shift, bias);
     match w {
         2 => columns::<T, 2, S>(run, out, w, h),
         4 => columns::<T, 4, S>(run, out, w, h),
@@ -95,17 +86,26 @@ fn columns<const T: usize, const N: usize, S: Sample>(
         let from = &src[y * stride..];
         let lines: [&[S]; T] = std::array::from_fn(|t| &from[t * step..][..w]);
         for (x, o) in o[..w].as_chunks_mut::<N>().0.iter_mut().enumerate() {
-            let mut sum = [0; N];
-            for t in 0..T {
-                for (s, v) in sum.iter_mut().zip(&lines[t][x * N..][..N]) {
-                    *s += taps[t] as i32 * v.get()
-                }
-            }
+            let sum = filtered::<T, N, S>(&lines, x, taps);
             for (o, s) in o.iter_mut().zip(sum) {
                 *o = ((s >> shift) - bias) as i16
             }
         }
     }
+}
+#[inline(always)]
+fn filtered<const T: usize, const N: usize, S: Sample>(
+    lines: &[&[S]; T],
+    x: usize,
+    taps: &Filter<T>,
+) -> [i32; N] {
+    let mut sum = [0; N];
+    for t in 0..T {
+        for (s, v) in sum.iter_mut().zip(&lines[t][x * N..][..N]) {
+            *s += taps[t] as i32 * v.get()
+        }
+    }
+    sum
 }
 wide! {
     fn copy(src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize, shift: u32) {
@@ -127,7 +127,7 @@ wide! {
         shift: u32,
     ) {
         let (w, h) = size;
-        rows(src, stride, step, out, (w, h), taps, (shift, BIAS))
+        rows((src, stride, step, taps, shift, BIAS), out, (w, h))
     }
 }
 wide! {
@@ -142,77 +142,12 @@ wide! {
     ) {
         let (across, down) = filters;
         let (w, h) = size;
-        rows(src, stride, 1, &mut temp[..], (w, h + T - 1), across, (shift, BIAS));
-        rows(&temp[..], ROW, ROW, out, (w, h), down, (6, 0))
+        rows((src, stride, 1, across, shift, BIAS), &mut temp[..], (w, h + T - 1));
+        rows((&temp[..], ROW, ROW, down, 6, 0), out, (w, h))
     }
 }
-/// The part of a plane that a block reads. Outside the limits it is made of
-/// the nearest samples.
-fn window<'a>(
-    p: &'a Plane,
-    limits: [i32; 4],
-    [x, y, w, h]: [i32; 4],
-    clip: Option<[i32; 4]>,
-    wrap: i32,
-    pad: &'a mut [u16; ROW * ROW],
-) -> (&'a [u16], usize) {
-    let inside = |[a, b, c, d]: [i32; 4]| x >= a && y >= b && x + w <= c && y + h <= d;
-    if inside(limits) && clip.is_none_or(inside) {
-        return (&p.data[y as usize * p.stride + x as usize..], p.stride);
-    }
-    let [x0, y0, x1, y1] = limits;
-    let place = |mut at: i32| {
-        if let Some([a, _, c, _]) = clip {
-            at = at.clamp(a, c - 1)
-        }
-        if wrap > 0 {
-            if at < 0 {
-                at += wrap
-            } else if at >= p.w as i32 {
-                at -= wrap
-            }
-        }
-        at.clamp(x0, x1 - 1) as usize
-    };
-    // Most columns lie side by side.
-    let (mut from, mut to) = (x0.max(x), x1.min(x + w));
-    if let Some([a, _, c, _]) = clip {
-        from = from.max(a);
-        to = to.min(c)
-    }
-    if from >= to {
-        (from, to) = (x, x)
-    }
-    let (left, right) = ((from - x) as usize, (to - x) as usize);
-    let w = w as usize;
-    let mut columns = [0; ROW];
-    for i in (0..left).chain(right..w) {
-        columns[i] = place(x + i as i32)
-    }
-    for (i, row) in pad
-        .as_chunks_mut::<ROW>()
-        .0
-        .iter_mut()
-        .take(h as usize)
-        .enumerate()
-    {
-        let mut at = y + i as i32;
-        if let Some([_, b, _, d]) = clip {
-            at = at.clamp(b, d - 1)
-        }
-        let line = &p.data[at.clamp(y0, y1 - 1) as usize * p.stride..][..p.w];
-        for i in 0..left {
-            row[i] = line[columns[i]]
-        }
-        if left < right {
-            row[left..right].copy_from_slice(&line[from as usize..to as usize])
-        }
-        for i in right..w {
-            row[i] = line[columns[i]]
-        }
-    }
-    (&pad[..], ROW)
-}
+mod window;
+use window::Window;
 impl Reader {
     fn limits(&self, t: &Target, c: usize) -> [i32; 4] {
         let [a, b, right, bottom] = t.limits;
@@ -232,6 +167,25 @@ impl Reader {
         if t.other {
             return self.scaled((t, c), [x, y, w, h], (v, r), (&mut room.long, out));
         }
+        let (place, (fx, fy)) = self.position((t, c), [x, y, w, h], (v, r));
+        if r.ring {
+            place.ring((fx, fy), &mut room.pad, out, 14 - self.depth as u32);
+        }
+        let out = &mut out[ONE..];
+        self.filtered_block(
+            (c, r),
+            (fx, fy),
+            place,
+            (&mut room.pad, &mut room.temp, out),
+        );
+    }
+
+    fn position<'a>(
+        &self,
+        (t, c): (&'a Target, usize),
+        [x, y, w, h]: [usize; 4],
+        (v, r): (Vector, Request),
+    ) -> (Place<'a>, (usize, usize)) {
         let (dx, dy) = if c == 0 { (0, 0) } else { self.sub };
         let whole = |v: Vector| [x as i32 + (v.x >> (4 + dx)), y as i32 + (v.y >> (4 + dy))];
         let [ix, iy] = whole(v);
@@ -246,24 +200,6 @@ impl Reader {
         });
         let p = &t.pic.planes[c];
         let (w, h) = (w as i32, h as i32);
-        if r.ring {
-            let near = [ix + (fx >> 3) as i32 - 1, iy + (fy >> 3) as i32 - 1];
-            let area = [near[0], near[1], w + 2, h + 2];
-            let (src, stride) = window(p, limits, area, None, wrap, &mut room.pad);
-            let shift = 14 - self.depth as u32;
-            let value = |s: u16| ((s << shift) as i32 - BIAS) as i16;
-            let (w, h) = (w as usize, h as usize);
-            for y in [0, h + 1] {
-                for (o, s) in out[y * ROW..][..w + 2].iter_mut().zip(&src[y * stride..]) {
-                    *o = value(*s)
-                }
-            }
-            for y in 1..=h {
-                out[y * ROW] = value(src[y * stride]);
-                out[y * ROW + w + 1] = value(src[y * stride + w + 1])
-            }
-        }
-        let out = &mut out[ONE..];
         let place = Place {
             p,
             limits,
@@ -272,6 +208,16 @@ impl Reader {
             wrap,
             shift: self.depth as u32 - 8,
         };
+        (place, (fx, fy))
+    }
+    fn filtered_block(
+        &self,
+        (c, r): (usize, Request),
+        (fx, fy): (usize, usize),
+        place: Place,
+        (pad, temp, out): (&mut [u16; ROW * ROW], &mut Temp, &mut [i16]),
+    ) {
+        let (dx, dy) = self.sub;
         if c == 0 {
             let taps = [fx, fy].map(|f| {
                 (f != 0).then(|| match f {
@@ -280,10 +226,10 @@ impl Reader {
                     _ => &LUMA[0][f],
                 })
             });
-            place.filter(taps, &mut room.pad, &mut room.temp, out)
+            place.filter(taps, pad, temp, out)
         } else {
             let taps = [fx << (1 - dx), fy << (1 - dy)].map(|f| (f != 0).then(|| &CHROMA[0][f]));
-            place.filter(taps, &mut room.pad, &mut room.temp, out)
+            place.filter(taps, pad, temp, out)
         }
     }
 }
@@ -300,15 +246,37 @@ struct Place<'a> {
     shift: u32,
 }
 impl Place<'_> {
-    fn filter<const T: usize>(
+    fn ring(
         &self,
-        taps: [Option<&Filter<T>>; 2],
+        (fx, fy): (usize, usize),
         pad: &mut [u16; ROW * ROW],
-        temp: &mut Temp,
-        out: &mut [i16],
+        out: &mut Samples,
+        shift: u32,
     ) {
+        let [ix, iy, w, h] = self.area;
+        let near = [ix + (fx >> 3) as i32 - 1, iy + (fy >> 3) as i32 - 1];
+        let area = [near[0], near[1], w + 2, h + 2];
+        let window = Window {
+            p: self.p,
+            limits: self.limits,
+            clip: None,
+            wrap: self.wrap,
+        };
+        let (src, stride) = window.read(area, pad);
+        let value = |s: u16| ((s << shift) as i32 - BIAS) as i16;
+        let (w, h) = (w as usize, h as usize);
+        for y in [0, h + 1] {
+            for (o, s) in out[y * ROW..][..w + 2].iter_mut().zip(&src[y * stride..]) {
+                *o = value(*s)
+            }
+        }
+        for y in 1..=h {
+            out[y * ROW] = value(src[y * stride]);
+            out[y * ROW + w + 1] = value(src[y * stride + w + 1])
+        }
+    }
+    fn expanded<const T: usize>(&self, taps: [Option<&Filter<T>>; 2]) -> [i32; 4] {
         let [mut x, mut y, mut w, mut h] = self.area;
-        let size = (w as usize, h as usize);
         if taps[0].is_some() {
             x -= T as i32 / 2 - 1;
             w += T as i32 - 1
@@ -317,8 +285,24 @@ impl Place<'_> {
             y -= T as i32 / 2 - 1;
             h += T as i32 - 1
         }
-        let (src, stride) = window(self.p, self.limits, [x, y, w, h], self.clip, self.wrap, pad);
-        let (w, h) = size;
+        [x, y, w, h]
+    }
+    fn filter<const T: usize>(
+        &self,
+        taps: [Option<&Filter<T>>; 2],
+        pad: &mut [u16; ROW * ROW],
+        temp: &mut Temp,
+        out: &mut [i16],
+    ) {
+        let window = Window {
+            p: self.p,
+            limits: self.limits,
+            clip: self.clip,
+            wrap: self.wrap,
+        };
+        let (src, stride) = window.read(self.expanded(taps), pad);
+        let [_, _, w, h] = self.area;
+        let (w, h) = (w as usize, h as usize);
         let s = self.shift;
         match taps {
             [None, None] => copy(src, stride, out, w, h, 6 - s),
@@ -423,51 +407,6 @@ wide! {
         }
     }
 }
+
 #[cfg(test)]
-fn flat(w: usize, h: usize, v: u16) -> Target {
-    let pic = Canvas {
-        planes: vec![Plane {
-            data: vec![v; w * h],
-            stride: w,
-            w,
-            h,
-        }],
-        window: [0, 0, w as i32, h as i32],
-        ..Default::default()
-    };
-    Target {
-        pic: Arc::new(pic),
-        poc: 0,
-        long: false,
-        other: false,
-        scale: [1 << 14; 2],
-        limits: [0, 0, w as i32, h as i32],
-    }
-}
-#[test]
-fn flat_references_stay_flat() {
-    let mut t = flat(64, 32, 700);
-    let r = Reader {
-        depth: 10,
-        sub: (1, 1),
-        collocated: [true; 2],
-        ..Default::default()
-    };
-    let mut room = Room::default();
-    for scale in [None, Some(1 << 14), Some(1 << 15)] {
-        t.other = scale.is_some();
-        t.scale = [scale.unwrap_or(1 << 14); 2];
-        for v in [(0, 0), (-4000, 7), (8, -8), (5, 9000)] {
-            let v = Vector { x: v.0, y: v.1 };
-            r.block(
-                (&t, 0),
-                [16, 8, 16, 8],
-                (v, Default::default()),
-                (&mut room, 0),
-            );
-            for row in room.mid[0][ONE..].chunks(ROW).take(8) {
-                assert!(row[..16].iter().all(|&v| v as i32 + BIAS == 700 << 4))
-            }
-        }
-    }
-}
+mod tests;

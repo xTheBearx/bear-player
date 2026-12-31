@@ -188,7 +188,7 @@ cargo build --locked --release --example survey
 python3 tests/codec_parity.py ../base/target/release/examples/survey
 ```
 
-Each of 16 generated media samples is used unchanged, cut to its header,
+Each of 32 generated media samples is used unchanged, cut to its header,
 truncated and damaged. Each pair of runs sees the same bytes. The check
 compares the decoded metadata, refusal result and the SHA-256 digests
 of all RGB and PCM output. A missing encoder, crash, timeout, changed

@@ -1,6 +1,46 @@
 //! Picture configuration, header fields and slice counts for MS-MPEG4 and WMV.
 use super::*;
 
+impl State {
+    fn intra_header(&mut self, b: &mut Bits, version: u8, rows: usize) -> Option<()> {
+        let code = b.get(5)?;
+        self.slice = if version == 1 {
+            (1..=rows).contains(&code).then_some(code)?
+        } else {
+            rows / code.checked_sub(22).filter(|&n| n > 0)?
+        };
+        // With more slices than rows only the first one exists.
+        if self.slice == 0 {
+            self.slice = rows
+        }
+        if version == 4 {
+            b.skip(5)?;
+            self.rate = b.get(11)? * 1024;
+            self.alternates = b.flag()?
+        }
+
+        Some(())
+    }
+    fn inter_tables(&mut self, b: &mut Bits, [mw, mh]: [usize; 2], quant: i32) -> Option<()> {
+        let w = &mut self.windows;
+        w.map = skipped(b, mw, mh)?;
+        let choice = third(b)?;
+        let group = (quant as usize - 1) / 10;
+        self.type_book = 103 + (group.min(2) + 3 - choice) % 3;
+        w.smooth = w.cubic && b.flag()?;
+        w.split = Some(0);
+        if w.splits {
+            // Otherwise macroblocks tell.
+            w.split = if b.flag()? { Some(third(b)?) } else { None }
+        }
+
+        Some(())
+    }
+}
+
+fn sparse(b: &Bits, count: [usize; 2]) -> bool {
+    8 * (8 * b.data.len()).saturating_sub(b.pos) < count[0] * count[1]
+}
 impl Decoder {
     pub fn ms_configure(&mut self, data: &[u8]) {
         let read = || {
@@ -34,13 +74,12 @@ impl Decoder {
         b.end += SLACK;
         self.size = self.stream.size;
         let count = self.size.map(|v| v.div_ceil(16));
-        let few = |b: &Bits| 8 * (8 * data.len()).saturating_sub(b.pos) < count[0] * count[1];
         if version == 5 {
             if !self.windows_header(&mut b)? {
                 return Some(false);
             }
         } else {
-            if few(&b) {
+            if sparse(&b, count) {
                 return None;
             }
             self.ms_header(&mut b, version)?
@@ -52,34 +91,41 @@ impl Decoder {
         };
         self.stream.ready = true;
         self.stream.pictures += 1;
-        self.decode_with(m, &mut b, |d, b| {
-            let s = &mut d.ms;
-            s.lengths = None;
-            s.coded.clear();
-            s.coded.resize(d.memory[0].dc.len(), false);
-            if version == 5 && d.windows_tables(b)? {
-                return d.other_intra(b);
+
+        self.decode_with(m, &mut b, |d, b| d.ms_picture(b, version, count))
+    }
+    fn ms_picture(&mut self, b: &mut Bits, version: u8, count: [usize; 2]) -> Option<()> {
+        let s = &mut self.ms;
+        s.lengths = None;
+        s.coded.clear();
+        s.coded.resize(self.memory[0].dc.len(), false);
+
+        if version == 5 {
+            if self.windows_tables(b)? {
+                return self.other_intra(b);
             }
-            if version == 5 && few(b) && d.head.kind == Kind::I {
+            if sparse(b, count) && self.head.kind == Kind::I {
                 return None;
             }
-            while d.at[1] < d.count[1] {
-                d.ms_slice(b, version)?;
-                if b.pos > b.data.len() * 8 {
-                    return None;
-                }
-                if version < 4 {
-                    d.forget()
-                }
-            }
-            if version < 4 && d.head.kind == Kind::I {
-                d.extra(b, version)
-            }
-            Some(())
-        })
+        }
+        self.ms_slices(b, version)
     }
-    /// Pictures of versions 1 to 4.
-    fn ms_header(&mut self, b: &mut Bits, version: u8) -> Option<()> {
+    fn ms_slices(&mut self, b: &mut Bits, version: u8) -> Option<()> {
+        while self.at[1] < self.count[1] {
+            self.ms_slice(b, version)?;
+            if b.pos > b.data.len() * 8 {
+                return None;
+            }
+            if version < 4 {
+                self.forget()
+            }
+        }
+        if version < 4 && self.head.kind == Kind::I {
+            self.extra(b, version)
+        }
+        Some(())
+    }
+    fn ms_picture_type(&mut self, b: &mut Bits, version: u8) -> Option<()> {
         if version == 1 {
             (b.get(32)? == 0x100).then_some(())?;
             b.skip(5)?
@@ -90,27 +136,17 @@ impl Decoder {
             _ => return None,
         };
         self.head.quant = b.get(5)? as i32;
-        (self.head.quant > 0).then_some(())?;
+        (self.head.quant > 0).then_some(())
+    }
+    /// Pictures of versions 1 to 4.
+    fn ms_header(&mut self, b: &mut Bits, version: u8) -> Option<()> {
+        self.ms_picture_type(b, version)?;
         let rows = self.size[1].div_ceil(16);
         let s = &mut self.ms;
         let intra = self.head.kind == Kind::I;
         s.directed = false;
         if intra {
-            let code = b.get(5)?;
-            s.slice = if version == 1 {
-                (1..=rows).contains(&code).then_some(code)?
-            } else {
-                rows / code.checked_sub(22).filter(|&n| n > 0)?
-            };
-            // With more slices than rows only the first one exists.
-            if s.slice == 0 {
-                s.slice = rows
-            }
-            if version == 4 {
-                b.skip(5)?;
-                s.rate = b.get(11)? * 1024;
-                s.alternates = b.flag()?
-            }
+            s.intra_header(b, version, rows)?;
         } else {
             if s.slice == 0 {
                 s.slice = rows
@@ -173,19 +209,9 @@ impl Decoder {
                 return Some(true);
             }
         } else {
-            let [mw, mh] = self.count;
-            w.map = skipped(b, mw, mh)?;
-            let choice = third(b)?;
-            let group = (self.head.quant as usize - 1) / 10;
-            s.type_book = 103 + (group.min(2) + 3 - choice) % 3;
-            w.smooth = w.cubic && b.flag()?;
-            w.split = Some(0);
-            if w.splits {
-                // Otherwise macroblocks tell.
-                w.split = if b.flag()? { Some(third(b)?) } else { None }
-            }
+            s.inter_tables(b, self.count, self.head.quant)?;
         }
-        s.local = w.local && b.flag()?;
+        s.local = s.windows.local && b.flag()?;
         if !s.local {
             let first = third(b)?;
             s.books = [if intra { third(b)? } else { first }, first]

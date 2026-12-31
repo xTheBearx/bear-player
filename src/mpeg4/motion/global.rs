@@ -17,29 +17,20 @@ impl Motion<'_> {
             })
         };
         let luma = start(0, 16);
-        warp(&mut out.y, 16, &self.planes[0], luma, w, round);
+        warp((&mut out.y, 16), &self.planes[0], luma, (w, round));
         let chroma = start(1, 8);
         for (c, p) in out.c.iter_mut().zip(&self.planes[1..]) {
             let size = [0, 1].map(|i| (self.planes[0].size[i] + 1) >> 1);
-            warp(c, 8, &Plane { size, ..*p }, chroma, w, round)
+            warp((c, 8), &Plane { size, ..*p }, chroma, (w, round))
         }
     }
     // One point only shifts the picture, in up to sixteenths of a sample.
     fn shifted(&self, out: &mut Block, w: &Warp) {
-        let bits = w.accuracy + 1;
         let low = self.low as u16;
         for k in 0..3 {
             let side = if k == 0 { 16 } else { 8 };
-            let v = w.offset[usize::from(k > 0)];
-            let mut at = [0, 1].map(|i| self.at[i] * side + (v[i] >> bits));
-            let mut part = v.map(|v| (v << (4 - bits)) & 15);
-            for i in 0..2 {
-                let end = self.size[i] >> u32::from(k > 0);
-                at[i] = at[i].clamp(-side, end);
-                if at[i] == end {
-                    part[i] = 0
-                }
-            }
+
+            let (at, part) = self.shift_position(w, k, side);
             let n = side as usize;
             let mut b = [0; SIDE * SIDE];
             let (src, stride) = self.planes[k].fetch(at, (n + 1, n + 1), None, &mut b);
@@ -60,5 +51,21 @@ impl Motion<'_> {
                 sixteenth(data, n, src, stride, part.map(|v| v as u16), 128 - low)
             }
         }
+    }
+
+    fn shift_position(&self, w: &Warp, k: usize, side: i32) -> (Vector, Vector) {
+        let bits = w.accuracy + 1;
+        let v = w.offset[usize::from(k > 0)];
+        let mut at = [0, 1].map(|i| self.at[i] * side + (v[i] >> bits));
+        let mut part = v.map(|v| (v << (4 - bits)) & 15);
+        for i in 0..2 {
+            let end = self.size[i] >> u32::from(k > 0);
+            at[i] = at[i].clamp(-side, end);
+            if at[i] == end {
+                part[i] = 0
+            }
+        }
+
+        (at, part)
     }
 }

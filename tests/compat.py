@@ -46,8 +46,8 @@ SOUND = (
 )
 
 
-def run(args, **kw):
-    return sp.run(args, check=False, capture_output=True, **kw)
+def run(args, *, timeout=400):
+    return sp.run(args, check=False, capture_output=True, timeout=timeout)
 
 
 def audio_source(c):
@@ -172,7 +172,7 @@ def assess(c, path, result, outputs):
     return problems
 
 
-def compare(c, folder, program=EXE):
+def _compare(c, folder, program):
     result = {"name": c["name"], "ok": False}
     path = c.get("path")
     if not path:
@@ -183,10 +183,7 @@ def compare(c, folder, program=EXE):
     # Files from different folders may share a name.
     stem = f"{abs(hash(str(path)))}-{path.name}"
     rgb, pcm, ref = (folder / (stem + ext) for ext in (".rgb", ".f32", ".ref"))
-    try:
-        p = run([str(program), str(path), str(rgb), str(pcm)], timeout=400)
-    except sp.TimeoutExpired:
-        return dict(result, error="timed out")
+    p = run([str(program), str(path), str(rgb), str(pcm)])
     if p.returncode or not p.stdout:
         message = p.stderr.decode(errors="replace")[-300:]
         return dict(result, error="crashed: " + message)
@@ -199,6 +196,22 @@ def compare(c, folder, program=EXE):
     result["ok"] = not problems
     if problems:
         result["error"] = "; ".join(problems)
+    return result
+
+
+def compare(c, folder, program=EXE):
+    try:
+        result = _compare(c, folder, program)
+    except sp.TimeoutExpired as error:
+        tool = Path(error.cmd[0]).name
+        result = {
+            "name": c["name"],
+            "ok": False,
+            "error": f"{tool} timed out after {error.timeout} s",
+        }
+    if os.getenv("BEAR_SURVEY_PROGRESS"):
+        state = "ok" if result["ok"] else "failed"
+        print(f"{state}: {c['name']}", file=sys.stderr, flush=True)
     return result
 
 

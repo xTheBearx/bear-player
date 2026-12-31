@@ -67,17 +67,17 @@ def read(raw):
     return out
 
 
-def check(tool, folder, case):
-    codec, kind, layout = case
-    path = folder / f"{codec}-{layout.replace('(', '-').strip(')')}.{kind}"
-    names = LAYOUTS[layout].split()
+def _tone_source(layout, names):
     # The channel for low sound only passes low tones.
     tones = [90 if n == "LFE" else 300 + 170 * i for i, n in enumerate(names)]
     waves = "|".join(
         f"{0.1 + 0.05 * i}*sin(2*PI*{f}*t)" for i, f in enumerate(tones)
     )
     source = f"aevalsrc={waves}:s=48000:d=2:c={layout}"
-    ffmpeg = ["ffmpeg", "-v", "error", "-y"]
+    return source
+
+
+def _write_tones(ffmpeg, source, codec, path):
     run(
         *ffmpeg,
         "-f",
@@ -98,6 +98,9 @@ def check(tool, folder, case):
         *(["-mapping_family", "1"] if codec == "libopus" else []),
         path,
     )
+
+
+def _reference(ffmpeg, codec, path):
     # Without range control, and with the exact filter for low sound of DTS.
     options = ["-drc_scale", "0"] if "ac3" in codec else ["-flags", "bitexact"]
     want = read(
@@ -113,6 +116,31 @@ def check(tool, folder, case):
             "-",
         )
     )
+    return want
+
+
+def _channel_error(ours, theirs, codec):
+    # Containers may begin a little apart.
+    def off(shift):
+        part = range(20000, 60000, 7)
+        return math.sqrt(
+            sum((ours[i + shift] - theirs[i]) ** 2 for i in part)
+            / len(part)
+        )
+
+    shifts = [0, 256, -256, 1024, -1024, 312, -312, 2048, -2048]
+    wrong = min(map(off, [0] if codec in LOSSLESS else shifts))
+    return wrong
+
+
+def check(tool, folder, case):
+    codec, kind, layout = case
+    path = folder / f"{codec}-{layout.replace('(', '-').strip(')')}.{kind}"
+    names = LAYOUTS[layout].split()
+    source = _tone_source(layout, names)
+    ffmpeg = ["ffmpeg", "-v", "error", "-y"]
+    _write_tones(ffmpeg, source, codec, path)
+    want = _reference(ffmpeg, codec, path)
     got = read(run(tool, path))
     n = len(names)
     count = min(len(want) // n, len(got) // 8)
@@ -127,28 +155,13 @@ def check(tool, folder, case):
             continue
         theirs = want[names.index(name) : count * n : n]
 
-        # Containers may begin a little apart.
-        def off(shift):
-            part = range(20000, 60000, 7)
-            return math.sqrt(
-                sum((ours[i + shift] - theirs[i]) ** 2 for i in part)
-                / len(part)
-            )
-
-        shifts = [0, 256, -256, 1024, -1024, 312, -312, 2048, -2048]
-        wrong = min(map(off, [0] if codec in LOSSLESS else shifts))
+        wrong = _channel_error(ours, theirs, codec)
         if wrong > limit:
             return f"{path.name}: {name} differs by {wrong:.4f}"
     print("ok", path.name, flush=True)
 
 
-def play(folder, channels, layout):
-    """What the player sends to a device, which is a file here."""
-    names = LAYOUTS[layout].split()
-    source, out = (
-        folder / f"play-{layout}.flac",
-        folder / f"out-{layout}-{channels}",
-    )
+def _multichannel_source(names, layout, source):
     levels = "|".join(str(0.05 * (i + 1)) for i in range(len(names)))
     run(
         "ffmpeg",
@@ -161,6 +174,9 @@ def play(folder, channels, layout):
         f"aevalsrc={levels}:s=48000:d=5:c={layout}",
         source,
     )
+
+
+def _record(folder, source, out, channels):
     settings = folder / f"{out.name}.conf/bear-player"
     settings.mkdir(parents=True)
     (settings / "settings.txt").write_text(f"channels={channels}\n")
@@ -180,6 +196,17 @@ def play(folder, channels, layout):
     time.sleep(4)
     player.kill()
     player.wait()
+
+
+def play(folder, channels, layout):
+    """What the player sends to a device, which is a file here."""
+    names = LAYOUTS[layout].split()
+    source, out = (
+        folder / f"play-{layout}.flac",
+        folder / f"out-{layout}-{channels}",
+    )
+    _multichannel_source(names, layout, source)
+    _record(folder, source, out, channels)
     data = read(out.read_bytes())
     row = list(data[len(data) // 2 // channels * channels :][:channels])
     level = {n: 0.8 * 0.05 * (i + 1) for i, n in enumerate(names)}

@@ -8,23 +8,18 @@ struct PictureTime {
 }
 impl Stream {
     pub(super) fn picture(&mut self, b: &mut Bits) -> Option<Header> {
-        if self.studio || !self.ready {
+        if self.tools.studio || !self.ready {
             return None;
         }
-        let end = b.data.len() * 8;
         let kind = [Kind::I, Kind::P, Kind::B, Kind::S][b.get(2)?];
-        if kind == Kind::B && !self.control {
+        if kind == Kind::B && !self.tools.control {
             self.low_delay = false
         }
-        let moving = kind == Kind::P || kind == Kind::S && self.sprite == 2;
+        let moving = kind == Kind::P || kind == Kind::S && self.tools.sprite == 2;
 
         let (seconds, ticks) = self.read_ticks(b, moving)?;
-        let Some(PictureTime {
-            time,
-            times,
-            field_times,
-        }) = self.advance_clock(kind, seconds, ticks)
-        else {
+
+        let Some(timing) = self.advance_clock(kind, seconds, ticks) else {
             return Some(Header::Empty);
         };
         b.skip(1)?;
@@ -34,17 +29,37 @@ impl Stream {
 
         self.prediction_id(b)?;
         let low = moving && b.flag()?;
-        if self.shape != 0 || self.scalable || self.sprite == 1 {
+
+        self.skip_estimates(b, kind)?;
+        self.coded_picture(b, kind, low, timing)
+    }
+    fn skip_estimates(&self, b: &mut Bits, kind: Kind) -> Option<()> {
+        if self.tools.shape != 0 || self.tools.scalable || self.tools.sprite == 1 {
             return None;
         }
-        b.skip(self.estimates[0])?;
+        b.skip(self.tools.estimates[0])?;
         if kind != Kind::I {
-            b.skip(self.estimates[1])?
+            b.skip(self.tools.estimates[1])?
         }
         if kind == Kind::B {
-            b.skip(self.estimates[2])?
+            b.skip(self.tools.estimates[2])?
         }
 
+        Some(())
+    }
+    fn coded_picture(
+        &mut self,
+        b: &mut Bits,
+        kind: Kind,
+        low: bool,
+        timing: PictureTime,
+    ) -> Option<Header> {
+        let PictureTime {
+            time,
+            times,
+            field_times,
+        } = timing;
+        let end = b.data.len() * 8;
         let (dc_limit, top_first, alternate, warp) = self.picture_tools(b, kind, end)?;
         let (quant, codes) = self.picture_quantizer(b, kind)?;
         self.pictures += 1;
@@ -90,16 +105,7 @@ impl Stream {
         let mut field_times = [0; 2];
         let time;
         if kind != Kind::B {
-            self.base = [self.base[0] + seconds, self.base[0]];
-            let mut now = self.base[0] * self.rate[0] + ticks;
-            if self.bugs.clock && now < self.time {
-                self.base[0] += 1;
-                now += self.rate[0]
-            }
-            // Distances have sixteen bits.
-            self.distance = (now - self.time) & 0xffff;
-            self.time = now;
-            time = now
+            time = self.advance_reference(seconds, ticks);
         } else {
             let distance = self.distance;
             time = (self.base[1] + seconds) * self.rate[0] + ticks;
@@ -108,18 +114,8 @@ impl Stream {
                 return None;
             }
             times = [distance, own];
-            if self.field_time == 0 {
-                self.field_time = own
-            }
-            let round = |v: i64| (v + v.signum() * (self.field_time / 2)) / self.field_time;
-            let start = round(self.time - distance);
-            field_times = [round(self.time), round(time)].map(|t| ((t - start) * 2) & 0xffff);
-            if field_times[0] <= field_times[1] || field_times[1] <= 1 {
-                field_times = [4, 2];
-                if self.interlaced {
-                    return None;
-                }
-            }
+
+            field_times = self.b_fields(time, own, distance)?;
         }
 
         Some(PictureTime {
@@ -128,8 +124,38 @@ impl Stream {
             field_times,
         })
     }
+
+    fn advance_reference(&mut self, seconds: i64, ticks: i64) -> i64 {
+        self.base = [self.base[0] + seconds, self.base[0]];
+        let mut now = self.base[0] * self.rate[0] + ticks;
+        if self.bugs.clock && now < self.time {
+            self.base[0] += 1;
+            now += self.rate[0]
+        }
+        // Distances have sixteen bits.
+        self.distance = (now - self.time) & 0xffff;
+        self.time = now;
+
+        now
+    }
+    fn b_fields(&mut self, time: i64, own: i64, distance: i64) -> Option<[i64; 2]> {
+        if self.field_time == 0 {
+            self.field_time = own
+        }
+        let round = |v: i64| (v + v.signum() * (self.field_time / 2)) / self.field_time;
+        let start = round(self.time - distance);
+        let mut field_times = [round(self.time), round(time)].map(|t| ((t - start) * 2) & 0xffff);
+        if field_times[0] <= field_times[1] || field_times[1] <= 1 {
+            field_times = [4, 2];
+            if self.interlaced {
+                return None;
+            }
+        }
+
+        Some(field_times)
+    }
     fn prediction_id(&self, b: &mut Bits) -> Option<()> {
-        if self.prediction {
+        if self.tools.prediction {
             let n = (self.clock_bits + 3).min(15);
             b.skip(n)?;
             if b.flag()? {
@@ -156,7 +182,7 @@ impl Stream {
             top_first = b.flag()?;
             alternate = b.flag()?
         }
-        let warp = if kind == Kind::S && self.sprite == 2 {
+        let warp = if kind == Kind::S && self.tools.sprite == 2 {
             self.trajectory(b)?
         } else {
             Warp {
@@ -185,6 +211,26 @@ impl Stream {
     /// Skip the header between two parts of a picture. Returns the first
     /// macroblock and the quantiser if it changes.
     pub fn part(&self, b: &mut Bits, v: &mut Vop, blocks: usize) -> Option<(usize, usize)> {
+        let at = Self::part_address(b, v, blocks)?;
+        let quant = b.get(self.quant_bits)?;
+        if b.flag()? {
+            while b.flag()? {}
+            b.skip(self.clock_bits + 7)?;
+            if v.kind == Kind::S && self.tools.sprite == 2 {
+                v.warp = self.trajectory(b)?
+            }
+            b.skip(match v.kind {
+                Kind::I => 0,
+                Kind::B => 6,
+                _ => 3,
+            })?
+        }
+
+        self.prediction_id(b)?;
+        Some((at, quant))
+    }
+
+    fn part_address(b: &mut Bits, v: &Vop, blocks: usize) -> Option<usize> {
         let end = b.data.len() * 8;
         if b.pos + 20 > end {
             return None;
@@ -200,21 +246,7 @@ impl Stream {
         if at == 0 || at >= blocks {
             return None;
         }
-        let quant = b.get(self.quant_bits)?;
-        if b.flag()? {
-            while b.flag()? {}
-            b.skip(self.clock_bits + 7)?;
-            if v.kind == Kind::S && self.sprite == 2 {
-                v.warp = self.trajectory(b)?
-            }
-            b.skip(match v.kind {
-                Kind::I => 0,
-                Kind::B => 6,
-                _ => 3,
-            })?
-        }
 
-        self.prediction_id(b)?;
-        Some((at, quant))
+        Some(at)
     }
 }

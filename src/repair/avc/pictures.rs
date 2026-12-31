@@ -1,17 +1,34 @@
 //! Refine reference counts, weighting, quantizers and crop from decoded AVC pictures.
 use super::*;
 /// What only shows in the samples, and in pictures that need others.
-pub(super) fn pictures(
-    sample: &Sample,
-    units: &[Unit],
-    whole: impl Fn(&Head) -> bool,
-    mut plan: Plan,
-    say: &dyn Fn(&str) -> Option<f64>,
-) -> Option<Plan> {
+pub(super) fn pictures(evidence: &Evidence<'_>, mut plan: Plan) -> Option<Plan> {
+    let Evidence {
+        sample, units, say, ..
+    } = *evidence;
     let refs = say("ref").map(|v| (v as usize).clamp(1, 16));
+    let reel = supported_pictures(sample, &plan.ids, |h| evidence.whole(h));
+    plan = prediction(evidence, &reel, plan, refs)?;
+    let (used, order) = references(&mut plan, units, refs, say("b_pyramid") != Some(0.))?;
+    let room = trials::area(&plan)?;
+    let size = room * 256;
+    if refs.is_none() && reel.count(2) + reel.count(1) > 0 {
+        let plans = alternatives(&plan, used, order);
+        plan = reel.smoothest(plans, Plan::sets, size)?;
+    }
+    plan = smoothest(&reel, plan, size, say)?;
+    quantization(&mut plan, units, room, say)?;
+    crop(plan, units, room)
+}
+
+fn prediction(
+    evidence: &Evidence<'_>,
+    reel: &Reel,
+    mut plan: Plan,
+    refs: Option<usize>,
+) -> Option<Plan> {
+    let Evidence { units, say, .. } = *evidence;
     // Marks of x264, which other encoders do not combine.
     let own = plan.qp != 26 || refs.is_some();
-    let reel = supported_pictures(sample, &plan.ids, whole);
     if reel.count(1) > 0 {
         let plans = forward(&plan, units, refs, own);
         plan = reel.choose(plans, Plan::sets, 1)?;
@@ -31,13 +48,15 @@ pub(super) fn pictures(
         plan.constrained = true
     }
 
-    let (used, order) = references(&mut plan, units, refs, say("b_pyramid") != Some(0.))?;
-    let room = trials::area(&plan)?;
-    let size = room * 256;
-    if refs.is_none() && reel.count(2) + reel.count(1) > 0 {
-        let plans = alternatives(&plan, used, order);
-        plan = reel.smoothest(plans, Plan::sets, size)?;
-    }
+    Some(plan)
+}
+
+fn smoothest(
+    reel: &Reel,
+    mut plan: Plan,
+    size: usize,
+    say: &dyn Fn(&str) -> Option<f64>,
+) -> Option<Plan> {
     if plan.bipred != 1 && reel.count(2) > 0 && say("weightb").is_none() {
         let other = Plan {
             bipred: 2 - plan.bipred,
@@ -53,8 +72,7 @@ pub(super) fn pictures(
         plan = reel.smoothest(vec![plan, other], Plan::sets, size)?
     }
 
-    quantization(&mut plan, units, room, say)?;
-    crop(plan, units, room)
+    Some(plan)
 }
 fn forward(plan: &Plan, units: &[Unit], refs: Option<usize>, own: bool) -> Vec<Plan> {
     let mut plans = vec![];
@@ -75,17 +93,17 @@ fn forward(plan: &Plan, units: &[Unit], refs: Option<usize>, own: bool) -> Vec<P
 fn bidirectional(plan: &Plan, units: &[Unit]) -> Vec<Plan> {
     // The slices before may all have had a number of their own.
     let mut plans = vec![];
+    let modes = [(0, true), (1, true), (0, false), (1, false)];
+    let count = if plan.frame_only { 4 } else { 2 };
     for first in [plan.active[0]].into_iter().chain(1..=6) {
         for second in 1..=4 {
-            for (bipred, direct8) in [(0, true), (1, true), (0, false), (1, false)] {
-                if direct8 || plan.frame_only {
-                    plans.push(Plan {
-                        bipred,
-                        direct8,
-                        active: [first, second],
-                        ..plan.clone()
-                    })
-                }
+            for &(bipred, direct8) in &modes[..count] {
+                plans.push(Plan {
+                    bipred,
+                    direct8,
+                    active: [first, second],
+                    ..plan.clone()
+                })
             }
         }
     }
@@ -99,6 +117,18 @@ fn references(
     refs: Option<usize>,
     layered: bool,
 ) -> Option<(usize, usize)> {
+    let (good, used) = consistent_headers(plan, units)?;
+    let order = delay(&good, plan);
+    plan.refs = refs.unwrap_or(used).max(used).max(order + 1);
+    plan.reorder = order;
+    if order > 0 && layered {
+        plan.refs = plan.refs.max(4)
+    }
+    plan.refs = plan.refs.min(16);
+
+    Some((used, order))
+}
+fn consistent_headers<'a>(plan: &mut Plan, units: &'a [Unit]) -> Option<(Vec<&'a Unit>, usize)> {
     // What remains without a good header is no slice.
     let (sps, pps) = plan.parsed()?;
     let fine = |u: &&Unit| u.piece.header(&sps, &pps).is_some_and(|h| h.aligned);
@@ -119,16 +149,8 @@ fn references(
         let h = u.piece.header(&sps, &pps)?.header;
         Some(h.active[0].div_ceil(1 + h.field() as usize))
     });
-    let used = used.max().unwrap_or(1);
-    let order = delay(&good, plan);
-    plan.refs = refs.unwrap_or(used).max(used).max(order + 1);
-    plan.reorder = order;
-    if order > 0 && layered {
-        plan.refs = plan.refs.max(4)
-    }
-    plan.refs = plan.refs.min(16);
-
-    Some((used, order))
+    let active = used.max().unwrap_or(1);
+    Some((good, active))
 }
 fn alternatives(plan: &Plan, used: usize, order: usize) -> Vec<Plan> {
     let lists = |plan: &Plan, list: &[usize]| {
@@ -228,6 +250,10 @@ fn delay(units: &[&Unit], plan: &Plan) -> usize {
     if plan.poc_type != 0 {
         return 0;
     }
+    picture_delay(units, plan)
+}
+
+fn picture_delay(units: &[&Unit], plan: &Plan) -> usize {
     let half = 1 << plan.poc_bits >> 1;
     let (mut base, mut last) = (0, 0);
     let mut orders: Vec<i32> = vec![];

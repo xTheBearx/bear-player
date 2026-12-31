@@ -12,6 +12,68 @@ import threading
 
 import network_player
 
+
+def _radio(serve, http, env):
+    radio = serve / "radio.eac3"
+    radio.write_bytes(
+        base64.decodebytes(
+            (
+                Path(__file__).parent
+                / "fixtures"
+                / "dependent.eac3.b64"
+            ).read_bytes()
+        )
+        * 35
+    )
+    subprocess.run(
+        [
+            "target/release/examples/remote",
+            f"radio+https://127.0.0.1:{http.server_port}/radio.eac3",
+            radio,
+        ],
+        check=True,
+        env=env,
+        timeout=30,
+    )
+
+
+def _remote_files(root, serve, http, env):
+    _radio(serve, http, env)
+    for name in ["movie.ts", "master.m3u8", "main.mpd"]:
+        subprocess.run(
+            [
+                "target/release/examples/remote",
+                f"https://127.0.0.1:{http.server_port}/{name}",
+                root / "fragments.mp4"
+                if name == "main.mpd"
+                else serve / "movie.ts",
+            ],
+            check=True,
+            env=env,
+            timeout=30,
+        )
+        assert not list(root.glob("bear-net-*"))
+
+
+def _live_segments(player, env, server, hits):
+    root, serve, http = server
+    for name in ["adaptive.m3u8", "refresh.m3u8"]:
+        hits.clear()
+        env.update(
+            BEAR_HLS=f"https://127.0.0.1:{http.server_port}/{name}",
+            BEAR_EXPECT=str(serve / "movie.ts"),
+        )
+        player("live_segments", env, 90)
+        assert (
+            hits.count("/show1.ts") == 1
+            and hits.count("/show0.ts") == 1
+        )
+        if name.startswith("adaptive"):
+            assert "/high.m3u8" in hits
+        else:
+            assert hits.count("/refresh.m3u8") == 2
+        assert not list(root.glob("bear-net-*"))
+
 subprocess.run(
     ["cargo", "build", "--locked", "--release", "--example", "remote"],
     check=True,
@@ -161,57 +223,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 TMPDIR=tmp,
                 NO_PROXY="127.0.0.1",
             )
-            radio = serve / "radio.eac3"
-            radio.write_bytes(
-                base64.decodebytes(
-                    (
-                        Path(__file__).parent
-                        / "fixtures"
-                        / "dependent.eac3.b64"
-                    ).read_bytes()
-                )
-                * 35
-            )
-            subprocess.run(
-                [
-                    "target/release/examples/remote",
-                    f"radio+https://127.0.0.1:{http.server_port}/radio.eac3",
-                    radio,
-                ],
-                check=True,
-                env=env,
-                timeout=30,
-            )
-            for name in ["movie.ts", "master.m3u8", "main.mpd"]:
-                subprocess.run(
-                    [
-                        "target/release/examples/remote",
-                        f"https://127.0.0.1:{http.server_port}/{name}",
-                        root / "fragments.mp4"
-                        if name == "main.mpd"
-                        else serve / "movie.ts",
-                    ],
-                    check=True,
-                    env=env,
-                    timeout=30,
-                )
-                assert not list(root.glob("bear-net-*"))
-            for name in ["adaptive.m3u8", "refresh.m3u8"]:
-                hits.clear()
-                env.update(
-                    BEAR_HLS=f"https://127.0.0.1:{http.server_port}/{name}",
-                    BEAR_EXPECT=str(serve / "movie.ts"),
-                )
-                player("live_segments", env, 90)
-                assert (
-                    hits.count("/show1.ts") == 1
-                    and hits.count("/show0.ts") == 1
-                )
-                if name.startswith("adaptive"):
-                    assert "/high.m3u8" in hits
-                else:
-                    assert hits.count("/refresh.m3u8") == 2
-                assert not list(root.glob("bear-net-*"))
+            _remote_files(root, serve, http, env)
+            _live_segments(player, env, (root, serve, http), hits)
             import rtp_video
 
             rtp_video.check(root, run, env, player)

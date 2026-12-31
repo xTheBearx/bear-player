@@ -6,8 +6,8 @@ impl Stream {
     pub(super) fn layer(&mut self, b: &mut Bits) -> Option<()> {
         b.skip(1)?;
         self.kind = b.get(8)?;
-        if self.studio || matches!(self.kind, 14 | 15) {
-            self.studio = true;
+        if self.tools.studio || matches!(self.kind, 14 | 15) {
+            self.tools.studio = true;
             return Some(());
         }
         let version = if b.flag()? {
@@ -20,7 +20,7 @@ impl Stream {
 
         self.control_parameters(b)?;
         self.layer_clock(b, version)?;
-        if self.shape == 2 {
+        if self.tools.shape == 2 {
             return Some(());
         }
         self.dimensions(b)?;
@@ -33,8 +33,8 @@ impl Stream {
             15 => (b.get(8)?, b.get(8)?),
             i => ASPECTS.get(i).copied().unwrap_or((1, 1)),
         };
-        self.control = b.flag()?;
-        if self.control {
+        self.tools.control = b.flag()?;
+        if self.tools.control {
             b.skip(2)?;
             self.low_delay = b.flag()?;
             if b.flag()? {
@@ -47,8 +47,8 @@ impl Stream {
         Some(())
     }
     fn layer_clock(&mut self, b: &mut Bits, version: usize) -> Option<()> {
-        self.shape = b.get(2)?;
-        if self.shape == 3 && version != 1 {
+        self.tools.shape = b.get(2)?;
+        if self.tools.shape == 3 && version != 1 {
             b.skip(4)?
         }
         b.skip(1)?;
@@ -68,7 +68,7 @@ impl Stream {
         Some(())
     }
     fn dimensions(&mut self, b: &mut Bits) -> Option<()> {
-        if self.shape == 0 {
+        if self.tools.shape == 0 {
             b.skip(1)?;
             let w = b.get(13)?;
             b.skip(1)?;
@@ -85,18 +85,18 @@ impl Stream {
         Some(())
     }
     fn sprite_parameters(&mut self, b: &mut Bits, version: usize) -> Option<()> {
-        self.sprite = b.get(if version == 1 { 1 } else { 2 })?;
-        if matches!(self.sprite, 1 | 2) {
-            if self.sprite == 1 {
+        self.tools.sprite = b.get(if version == 1 { 1 } else { 2 })?;
+        if matches!(self.tools.sprite, 1 | 2) {
+            if self.tools.sprite == 1 {
                 b.skip(56)?
             }
-            self.points = b.get(6)?;
-            if self.points > 3 {
-                self.points = 0;
+            self.tools.points = b.get(6)?;
+            if self.tools.points > 3 {
+                self.tools.points = 0;
                 return None;
             }
-            self.accuracy = b.get(2)? as u32;
-            b.skip(if self.sprite == 1 { 2 } else { 1 })?;
+            self.tools.accuracy = b.get(2)? as u32;
+            b.skip(if self.tools.sprite == 1 { 2 } else { 1 })?;
         }
 
         Some(())
@@ -110,7 +110,7 @@ impl Stream {
                 self.quant_bits = n
             }
         }
-        self.matrices = None;
+        self.tools.matrices = None;
         if b.flag()? {
             let mut m = Box::new([INTRA_MATRIX, INTER_MATRIX]);
             for m in &mut *m {
@@ -118,41 +118,45 @@ impl Stream {
                     read_matrix(b, m)?;
                 }
             }
-            self.matrices = Some(m)
+            self.tools.matrices = Some(m)
         }
 
         Some(())
     }
     fn coding_tools(&mut self, b: &mut Bits, version: usize) -> Option<()> {
         self.quarter = version != 1 && b.flag()?;
-        self.estimates = [0; 3];
+        self.tools.estimates = [0; 3];
         if !b.flag()? {
             let start = b.clone();
             if self.complexity(b).is_none() {
-                self.estimates = [0; 3];
+                self.tools.estimates = [0; 3];
                 *b = start
             }
         }
-        self.resync = !b.flag()?;
-        self.partitioned = b.flag()?;
-        self.reversible = self.partitioned && b.flag()?;
-        self.prediction = false;
+        self.tools.resync = !b.flag()?;
+        self.tools.partitioned = b.flag()?;
+        self.tools.reversible = self.tools.partitioned && b.flag()?;
+        self.tools.prediction = false;
         if version != 1 {
-            self.prediction = b.flag()?;
-            if self.prediction {
+            self.tools.prediction = b.flag()?;
+            if self.tools.prediction {
                 b.skip(3)?
             }
             b.skip(1)?
         }
-        self.scalable = b.flag()?;
-        if self.scalable {
+
+        self.scalability(b)
+    }
+    fn scalability(&mut self, b: &mut Bits) -> Option<()> {
+        self.tools.scalable = b.flag()?;
+        if self.tools.scalable {
             let start = b.clone();
             b.skip(6)?;
             let factors = [b.get(5)?, b.get(5)?, b.get(5)?, b.get(5)?];
-            self.enhancement = b.flag()?;
+            self.tools.enhancement = b.flag()?;
             // Some encoders leave garbage here.
             if factors.contains(&0) {
-                self.scalable = false;
+                self.tools.scalable = false;
                 *b = start
             }
         }
@@ -166,7 +170,7 @@ impl Stream {
         }
         let mut part = |b: &mut Bits, list: &[(usize, usize)]| {
             for &(kind, bits) in list {
-                self.estimates[kind] += bits * b.get(1)?
+                self.tools.estimates[kind] += bits * b.get(1)?
             }
             Some(())
         };

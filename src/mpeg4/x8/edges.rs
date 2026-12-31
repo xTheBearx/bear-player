@@ -30,6 +30,10 @@ pub(super) fn collect(
         }
         e[HIGH..].copy_from_slice(&plane[at - 2 * stride..][..8])
     }
+    extend(e, [left, top], || plane[at - stride - 1])
+}
+
+fn extend(mut e: Edge, [left, top]: [bool; 2], corner: impl FnOnce() -> u8) -> (Edge, i32, i32) {
     let used = match (left, top) {
         (false, false) => [LEFT..CORNER, ABOVE..ABOVE + 8],
         (true, _) => [0..0, ABOVE..ABOVE + 8],
@@ -47,7 +51,7 @@ pub(super) fn collect(
         }
         sum += 9 * mean
     } else {
-        e[CORNER] = plane[at - stride - 1];
+        e[CORNER] = corner();
         sum += e[CORNER] as i32
     }
     sum += e[ABOVE + 8] as i32 + e[ABOVE + 9] as i32;
@@ -89,12 +93,27 @@ pub(super) fn fill(out: &mut [u8], stride: usize, v: i32) {
         row[..8].fill(v.clamp(0, 255) as u8)
     }
 }
+
+fn mean(a: u8, b: u8) -> u8 {
+    ((a as u16 + b as u16 + 1) >> 1) as u8
+}
+fn horizontal(e: &Edge, turn: usize, x: usize, y: usize) -> u8 {
+    let mix = |a: u8, b: u8, w: usize| ((a as usize * (8 - w) + b as usize * w + 4) >> 3) as u8;
+
+    match turn {
+        6 => e[CORNER + x - y],
+        7 if x > 2 * y => mean(e[CORNER - 1 + x - 2 * y], e[CORNER + x - 2 * y]),
+        7 => e[LEFT + 8 - y + x / 2],
+        8 => mean(e[7 - y], e[LEFT + 7 - y]),
+        9 => e[LEFT + 6 - (x + y).min(6)],
+        10 => mix(e[LEFT + 7 - y], e[ABOVE + x], x),
+        _ => mix(e[ABOVE + x], e[LEFT + 7 - y], y),
+    }
+}
 pub(super) fn predict(out: &mut [u8], stride: usize, e: &Edge, turn: usize) {
     if turn == 0 {
         return blend(out, stride, e);
     }
-    let mean = |a: u8, b: u8| ((a as u16 + b as u16 + 1) >> 1) as u8;
-    let mix = |a: u8, b: u8, w: usize| ((a as usize * (8 - w) + b as usize * w + 4) >> 3) as u8;
     for (y, row) in out.chunks_mut(stride).take(8).enumerate() {
         for (x, o) in row[..8].iter_mut().enumerate() {
             *o = match turn {
@@ -104,13 +123,7 @@ pub(super) fn predict(out: &mut [u8], stride: usize, e: &Edge, turn: usize) {
                 4 => mean(e[ABOVE + x], e[HIGH + x]),
                 5 if 2 * x < y => e[LEFT + 9 + 2 * x - y],
                 5 => e[ABOVE + x - y.div_ceil(2)],
-                6 => e[CORNER + x - y],
-                7 if x > 2 * y => mean(e[CORNER - 1 + x - 2 * y], e[CORNER + x - 2 * y]),
-                7 => e[LEFT + 8 - y + x / 2],
-                8 => mean(e[7 - y], e[LEFT + 7 - y]),
-                9 => e[LEFT + 6 - (x + y).min(6)],
-                10 => mix(e[LEFT + 7 - y], e[ABOVE + x], x),
-                _ => mix(e[ABOVE + x], e[LEFT + 7 - y], y),
+                _ => horizontal(e, turn, x, y),
             }
         }
     }
@@ -139,31 +152,38 @@ fn blend(out: &mut [u8], stride: usize, e: &Edge) {
         }
     }
 }
-/// Smooth the edge in front of `at`, with `s` from pixel to pixel across it.
-fn smooth(plane: &mut [u8], at: usize, s: usize, along: usize, quant: i32) {
+
+fn soft_edge(p: &[i32; 10], quant: i32) -> Option<[i32; 4]> {
     let limit = (quant + 10) >> 3;
+    let near = |k: usize| i32::from((p[k] - p[k + 1]).abs() <= limit);
+    let own: i32 = (1..5).map(near).sum();
+    if own > 0 && own + near(0) + (5..9).map(near).sum::<i32>() >= 6 {
+        let inside = &p[1..9];
+        if inside.iter().max() < inside.iter().min().map(|v| v + 2 * quant).as_ref() {
+            return Some([
+                4 * p[2] + 3 * p[3] + p[7],
+                3 * p[2] + 3 * p[4] + 2 * p[7],
+                2 * p[2] + 3 * p[5] + 3 * p[7],
+                p[2] + 3 * p[6] + 4 * p[7],
+            ]);
+        }
+    }
+    None
+}
+/// Smooth the edge in front of `at`, with `s` from pixel to pixel across it.
+fn smooth(plane: &mut [u8], at: usize, [s, along]: [usize; 2], quant: i32) {
     for i in 0..8 {
         let at = at + i * along;
         if at < 5 * s {
             continue;
         }
         let p: [i32; 10] = std::array::from_fn(|k| plane[at + k * s - 5 * s] as i32);
-        let near = |k: usize| i32::from((p[k] - p[k + 1]).abs() <= limit);
-        let own: i32 = (1..5).map(near).sum();
-        if own > 0 && own + near(0) + (5..9).map(near).sum::<i32>() >= 6 {
-            let inside = &p[1..9];
-            if inside.iter().max() < inside.iter().min().map(|v| v + 2 * quant).as_ref() {
-                let v = [
-                    4 * p[2] + 3 * p[3] + p[7],
-                    3 * p[2] + 3 * p[4] + 2 * p[7],
-                    2 * p[2] + 3 * p[5] + 3 * p[7],
-                    p[2] + 3 * p[6] + 4 * p[7],
-                ];
-                for (k, v) in v.into_iter().enumerate() {
-                    plane[at + k * s - 2 * s] = ((v + 4) >> 3) as u8
-                }
-                continue;
+
+        if let Some(v) = soft_edge(&p, quant) {
+            for (k, v) in v.into_iter().enumerate() {
+                plane[at + k * s - 2 * s] = ((v + 4) >> 3) as u8
             }
+            continue;
         }
         let slope = |k: usize| (2 * p[k] - 5 * p[k + 1] + 5 * p[k + 2] - 2 * p[k + 3] + 4) >> 3;
         let own = slope(3);
@@ -182,20 +202,13 @@ fn smooth(plane: &mut [u8], at: usize, s: usize, along: usize, quant: i32) {
 
 impl Plan {
     /// A flat block can still have a residual that requires smoothing.
-    pub(super) fn smooth_edges(
-        &self,
-        plane: &mut [u8],
-        at: usize,
-        stride: usize,
-        edges: [bool; 3],
-        quant: i32,
-        still: bool,
-    ) {
+    pub(super) fn smooth_edges(&self, plane: &mut [u8], site: &Site, quant: i32, still: bool) {
+        let (stride, at, edges) = (site.stride, site.at(), site.edges);
         if !(edges[1] || still && matches!(self.turn, 0 | 4)) {
-            smooth(plane, at, stride, 1, quant)
+            smooth(plane, at, [stride, 1], quant)
         }
         if !(edges[0] || still && matches!(self.turn, 0 | 8)) {
-            smooth(plane, at, 1, stride, quant)
+            smooth(plane, at, [1, stride], quant)
         }
     }
 }
@@ -207,4 +220,16 @@ fn missing_edges_use_neutral_or_replicated_samples() {
     let (edge, range, sum) = collect(&[33; 32], 16, 32, [true, false, true]);
     assert_eq!(edge, [33; 41]);
     assert_eq!((range, sum), (0, 33 * 19));
+}
+
+#[test]
+fn constant_edges_predict_every_direction_and_smoothing_keeps_them_flat() {
+    let mut pixels = [51; 16 * 16];
+    for turn in 1..12 {
+        predict(&mut pixels, 16, &[51; 41], turn);
+        assert_eq!(pixels, [51; 16 * 16]);
+    }
+    smooth(&mut pixels, 8, [1, 16], 8);
+    smooth(&mut pixels, 8 * 16, [16, 1], 8);
+    assert_eq!(pixels, [51; 16 * 16]);
 }

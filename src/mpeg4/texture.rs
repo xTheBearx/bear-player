@@ -37,100 +37,134 @@ impl Entry {
 pub fn sign(b: &mut Bits, level: i32) -> Option<i32> {
     Some(if b.flag()? { -level } else { level })
 }
-/// Read coefficients from position `i` on. `scale` holds the factor and the
-/// distance from zero of the quantiser. False means that there are too many.
-#[inline(never)]
-pub fn read(
-    b: &mut Bits,
-    c: &mut Block,
-    book: &Lookup,
+
+pub(super) struct Coding<'a> {
+    book: &'a Lookup,
+    scan: &'a [u8; 64],
     escape: Escape,
-    scan: &[u8; 64],
-    mut i: usize,
-    (factor, away): (i32, i32),
-) -> Option<bool> {
-    loop {
-        let e = Entry(book.read(b)?);
-        let (level, run, last);
-        if e.level() != 0 {
-            level = sign(b, e.level() * factor + away)?;
-            (run, last) = (e.run(), e.last())
+}
+
+impl Escape {
+    pub(super) fn codes<'a>(self, book: &'a Lookup, scan: &'a [u8; 64]) -> Coding<'a> {
+        Coding {
+            book,
+            scan,
+            escape: self,
+        }
+    }
+    fn explicit(self, b: &mut Bits) -> Option<(i32, usize, bool)> {
+        let (mut raw, run, last);
+        match self {
+            Escape::Mpeg4 => {
+                last = b.flag()?;
+                run = b.get(6)?;
+                b.flag()?.then_some(())?;
+                raw = b.get(12)? as i32;
+                raw -= (raw & 0x800) * 2;
+                b.flag()?.then_some(())?;
+            }
+            Escape::H263 => {
+                last = b.flag()?;
+                run = b.get(6)?;
+
+                raw = Self::annex_t(b)?;
+            }
+            Escape::Flash => {
+                let long = b.flag()?;
+                last = b.flag()?;
+                run = b.get(6)?;
+                let n = if long { 11 } else { 7 };
+                raw = b.get(n)? as i32;
+                raw -= (raw >> (n - 1)) << n;
+            }
+
+            Escape::Reversible => return None,
+        }
+        Some((raw, run, last))
+    }
+
+    fn annex_t(b: &mut Bits) -> Option<i32> {
+        let mut raw = b.get(8)? as i32;
+        raw -= (raw & 128) * 2;
+        if raw == -128 {
+            // Annex T adds bits in reverse order.
+            let low = b.get(5)? as i32;
+            let high = b.get(6)? as i32;
+            raw = ((high - (high & 32) * 2) * 32) | low
+        }
+
+        Some(raw)
+    }
+}
+
+impl Coding<'_> {
+    fn escaped(&self, b: &mut Bits, (factor, away): (i32, i32)) -> Option<(i32, usize, bool)> {
+        if self.escape == Escape::Reversible {
+            b.flag()?.then_some(())?;
+            let last = b.flag()?;
+            let run = b.get(6)?;
+            b.flag()?.then_some(())?;
+            let v = b.get(11)? as i32 * factor + away;
+            (b.get(5)? == 16).then_some(())?;
+
+            return Some((sign(b, v)? as i16 as i32, run, last));
+        }
+        let (raw, run, last) = if self.escape == Escape::Mpeg4 {
+            self.mpeg_escape(b)?
         } else {
-            let mut raw;
-            let mut signed = None;
-            match escape {
-                Escape::Mpeg4 if !b.flag()? => {
-                    let e = Entry(book.read(b)?);
-                    if e.level() == 0 {
-                        return None;
-                    }
-                    raw = sign(b, e.level() + e.top())?;
-                    (run, last) = (e.run(), e.last())
-                }
-                Escape::Mpeg4 if !b.flag()? => {
-                    let e = Entry(book.read(b)?);
-                    if e.level() == 0 {
-                        return None;
-                    }
-                    raw = sign(b, e.level())?;
-                    (run, last) = (e.run() + e.reach(), e.last())
-                }
-                Escape::Mpeg4 => {
-                    last = b.flag()?;
-                    run = b.get(6)?;
-                    b.flag()?.then_some(())?;
-                    raw = b.get(12)? as i32;
-                    raw -= (raw & 0x800) * 2;
-                    b.flag()?.then_some(())?;
-                }
-                Escape::Reversible => {
-                    b.flag()?.then_some(())?;
-                    last = b.flag()?;
-                    run = b.get(6)?;
-                    b.flag()?.then_some(())?;
-                    let v = b.get(11)? as i32 * factor + away;
-                    (b.get(5)? == 16).then_some(())?;
-                    signed = Some(sign(b, v)? as i16 as i32);
-                    raw = 0
-                }
-                Escape::H263 => {
-                    last = b.flag()?;
-                    run = b.get(6)?;
-                    raw = b.get(8)? as i32;
-                    raw -= (raw & 128) * 2;
-                    if raw == -128 {
-                        // Annex T adds bits in reverse order.
-                        let low = b.get(5)? as i32;
-                        let high = b.get(6)? as i32;
-                        raw = ((high - (high & 32) * 2) * 32) | low
-                    }
-                }
-                Escape::Flash => {
-                    let long = b.flag()?;
-                    last = b.flag()?;
-                    run = b.get(6)?;
-                    let n = if long { 11 } else { 7 };
-                    raw = b.get(n)? as i32;
-                    raw -= (raw >> (n - 1)) << n;
-                }
+            self.escape.explicit(b)?
+        };
+        let v = raw * factor + if raw > 0 { away } else { -away };
+        let level = match self.escape {
+            Escape::Mpeg4 => v.clamp(-2048, 2047),
+            _ if raw == 0 => 0,
+            _ => v as i16 as i32,
+        };
+        Some((level, run, last))
+    }
+    fn mpeg_escape(&self, b: &mut Bits) -> Option<(i32, usize, bool)> {
+        let extend_run = b.flag()?;
+        if extend_run && b.flag()? {
+            return self.escape.explicit(b);
+        }
+        let e = Entry(self.book.read(b)?);
+        if e.level() == 0 {
+            return None;
+        }
+        let (level, run) = if extend_run {
+            (e.level(), e.run() + e.reach())
+        } else {
+            (e.level() + e.top(), e.run())
+        };
+        Some((sign(b, level)?, run, e.last()))
+    }
+    /// Read coefficients from position `i` on. `scale` holds the factor and the
+    /// distance from zero of the quantiser. False means that there are too many.
+    #[inline(never)]
+    pub fn read(
+        &self,
+        b: &mut Bits,
+        c: &mut Block,
+        mut i: usize,
+        (factor, away): (i32, i32),
+    ) -> Option<bool> {
+        loop {
+            let e = Entry(self.book.read(b)?);
+            let (level, run, last) = if e.level() != 0 {
+                (sign(b, e.level() * factor + away)?, e.run(), e.last())
+            } else {
+                self.escaped(b, (factor, away))?
+            };
+            i += run;
+            if i > 63 {
+                return Some(false);
             }
-            let v = raw * factor + if raw > 0 { away } else { -away };
-            level = match escape {
-                Escape::Mpeg4 => v.clamp(-2048, 2047),
-                Escape::Reversible => signed?,
-                _ if raw == 0 => 0,
-                _ => v as i16 as i32,
+            c[self.scan[i] as usize] = level;
+            if last {
+                return Some(true);
             }
+            i += 1
         }
-        i += run;
-        if i > 63 {
-            return Some(false);
-        }
-        c[scan[i] as usize] = level;
-        if last {
-            return Some(true);
-        }
-        i += 1
     }
 }
 /// The difference of a DC value.
@@ -207,4 +241,19 @@ pub fn scale_inter(c: &mut Block, quant: i32, matrix: &Block) {
         *v = ((((2 * v.abs() + 1) * 2 * quant * m) >> 5) * v.signum()) as i16 as i32
     }
     odd(c)
+}
+
+#[test]
+fn explicit_levels_keep_sign_width_markers_and_positions() {
+    let mut b = Bits::new(&[0b01000001, 0b10000000]);
+    assert_eq!(Escape::Flash.explicit(&mut b), Some((-64, 1, true)));
+    assert_eq!(b.pos, 15);
+    let mut b = Bits::new(&[0b10000001, 0, 0x08, 0]);
+    assert_eq!(Escape::H263.explicit(&mut b), Some((-1024, 0, true)));
+    assert_eq!(b.pos, 26);
+    let mut b = Bits::new(&[1, 0xff, 0xf8]);
+    assert_eq!(Escape::Mpeg4.explicit(&mut b), Some((-1, 0, false)));
+    assert_eq!(b.pos, 21);
+    let mut b = Bits::new(&[1, 0xff, 0xf0]);
+    assert_eq!(Escape::Mpeg4.explicit(&mut b), None);
 }

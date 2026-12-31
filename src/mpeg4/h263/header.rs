@@ -47,7 +47,18 @@ impl Stream {
             _ => return None,
         };
         v.time = b.get(8)? as i64;
-        self.size = match b.get(3)? {
+
+        self.size = Self::flash_size(b)?;
+        let kind = b.get(2)?;
+        v.kind = if kind == 0 { Kind::I } else { Kind::P };
+        m.disposable = kind > 1;
+        b.skip(1)?;
+        v.quant = b.get(5)? as i32;
+        Self::extra(b)
+    }
+
+    fn flash_size(b: &mut Bits) -> Option<[usize; 2]> {
+        Some(match b.get(3)? {
             0 => [b.get(8)?, b.get(8)?],
             1 => [b.get(16)?, b.get(16)?],
             2 => [352, 288],
@@ -56,13 +67,7 @@ impl Stream {
             5 => [320, 240],
             6 => [160, 120],
             _ => return None,
-        };
-        let kind = b.get(2)?;
-        v.kind = if kind == 0 { Kind::I } else { Kind::P };
-        m.disposable = kind > 1;
-        b.skip(1)?;
-        v.quant = b.get(5)? as i32;
-        Self::extra(b)
+        })
     }
     fn intel(&mut self, m: &mut Modes, v: &mut Vop, b: &mut Bits) -> Option<()> {
         *m = Modes::default();
@@ -70,7 +75,7 @@ impl Stream {
         v.time = b.get(8)? as i64;
         (b.get(2)? == 2).then_some(())?;
         b.skip(3)?;
-        let mut format = b.get(3)?;
+        let format = b.get(3)?;
         if matches!(format, 0 | 6) {
             return None;
         }
@@ -79,6 +84,17 @@ impl Stream {
         (!b.flag()?).then_some(())?;
         m.overlapped = b.flag()?;
         m.pair = b.get(1)? as u8;
+
+        self.intel_format(m, b, format)?;
+        v.quant = b.get(5)? as i32;
+        b.skip(1)?;
+        if m.pair > 0 {
+            b.skip(5)?
+        }
+        Self::extra(b)
+    }
+
+    fn intel_format(&mut self, m: &mut Modes, b: &mut Bits, mut format: usize) -> Option<()> {
         if format < 6 {
             self.size = SIZES[format - 1];
             self.aspect = (12, 11)
@@ -101,12 +117,8 @@ impl Stream {
             b.skip(19)?;
             self.aspect = Self::shape(aspect, b)?
         }
-        v.quant = b.get(5)? as i32;
-        b.skip(1)?;
-        if m.pair > 0 {
-            b.skip(5)?
-        }
-        Self::extra(b)
+
+        Some(())
     }
     fn shape(aspect: usize, b: &mut Bits) -> Option<(usize, usize)> {
         Some(match aspect {
@@ -114,7 +126,8 @@ impl Stream {
             i => ASPECTS.get(i).copied().unwrap_or((1, 1)),
         })
     }
-    fn standard(&mut self, m: &mut Modes, v: &mut Vop, b: &mut Bits) -> Option<()> {
+
+    fn standard_start(b: &mut Bits) -> Option<()> {
         b.pos = b.pos.next_multiple_of(8);
         let from = b.pos / 8;
         let start = b.data.get(from..)?.windows(3);
@@ -122,6 +135,11 @@ impl Stream {
             .take(1 << 16)
             .position(|w| w[..2] == [0, 0] && w[2] & 0xfc == 0x80)?;
         b.pos = (from + at) * 8 + 22;
+
+        Some(())
+    }
+    fn standard(&mut self, m: &mut Modes, v: &mut Vop, b: &mut Bits) -> Option<()> {
+        Self::standard_start(b)?;
         // Times have eight bits, which go on from the last ones.
         let last = v.time;
         let count = b.get(8)? as i64;
@@ -130,24 +148,48 @@ impl Stream {
         b.skip(3)?;
         let format = b.get(3)?;
         if format < 6 {
-            *m = Modes::default();
-            self.size = *SIZES.get(format.checked_sub(1)?)?;
-            v.kind = if b.flag()? { Kind::P } else { Kind::I };
-            m.long = b.flag()?;
-            // Arithmetic coding did not find any use.
-            (!b.flag()?).then_some(())?;
-            m.overlapped = b.flag()?;
-            m.pair = b.get(1)? as u8;
-            v.quant = b.get(5)? as i32;
-            b.skip(1)?;
-            self.aspect = (12, 11);
-            self.rate = [30000, 1001]
+            self.baseline_format(m, v, b, format)?;
         } else {
             self.extended_format(m, v, b, format)?;
         }
         if m.pair > 0 {
             b.skip(5 + 2 * m.clock as usize)?
         }
+
+        self.h263_time(v, last, time);
+        Self::extra(b)?;
+        if m.sliced {
+            (b.flag()?).then_some(())?;
+            let blocks = self.size[0].div_ceil(16) * self.size[1].div_ceil(16);
+            b.skip(address(blocks))?;
+            (b.flag()?).then_some(())?
+        }
+        Some(())
+    }
+
+    fn baseline_format(
+        &mut self,
+        m: &mut Modes,
+        v: &mut Vop,
+        b: &mut Bits,
+        format: usize,
+    ) -> Option<()> {
+        *m = Modes::default();
+        self.size = *SIZES.get(format.checked_sub(1)?)?;
+        v.kind = if b.flag()? { Kind::P } else { Kind::I };
+        m.long = b.flag()?;
+        // Arithmetic coding did not find any use.
+        (!b.flag()?).then_some(())?;
+        m.overlapped = b.flag()?;
+        m.pair = b.get(1)? as u8;
+        v.quant = b.get(5)? as i32;
+        b.skip(1)?;
+        self.aspect = (12, 11);
+        self.rate = [30000, 1001];
+        Some(())
+    }
+
+    fn h263_time(&mut self, v: &mut Vop, last: i64, time: i64) {
         if v.kind == Kind::B {
             // The next picture came before this one.
             let distance = self.gap;
@@ -161,16 +203,7 @@ impl Stream {
             self.gap = (time - last) & 0xffff;
             v.time = time
         }
-        Self::extra(b)?;
-        if m.sliced {
-            (b.flag()?).then_some(())?;
-            let blocks = self.size[0].div_ceil(16) * self.size[1].div_ceil(16);
-            b.skip(address(blocks))?;
-            (b.flag()?).then_some(())?
-        }
-        Some(())
     }
-
     fn extended_format(
         &mut self,
         m: &mut Modes,
@@ -184,6 +217,34 @@ impl Stream {
         } else if update != 0 {
             return None;
         }
+        Self::extended_picture(m, v, b)?;
+        if update == 1 {
+            self.extended_size(m, b, format)?;
+        }
+        if m.clock {
+            b.skip(2)?
+        }
+        if update == 1 {
+            Self::extended_flags(m, v, b)?;
+        }
+        v.quant = b.get(5)? as i32;
+        Some(())
+    }
+
+    fn extended_flags(m: &Modes, v: &Vop, b: &mut Bits) -> Option<()> {
+        if m.unlimited && !b.flag()? {
+            b.skip(1)?
+        }
+        if m.sliced {
+            b.skip(2)?
+        }
+        if v.kind == Kind::B {
+            b.skip(8)?
+        }
+        Some(())
+    }
+
+    fn extended_picture(m: &mut Modes, v: &mut Vop, b: &mut Bits) -> Option<()> {
         m.pair = 0;
         v.kind = match b.get(3)? {
             0 | 7 => Kind::I,
@@ -198,26 +259,6 @@ impl Stream {
         b.skip(2)?;
         v.low = b.flag()?;
         b.skip(4)?;
-
-        if update == 1 {
-            self.extended_size(m, b, format)?;
-        }
-        if m.clock {
-            b.skip(2)?
-        }
-        if update == 1 {
-            if m.unlimited && !b.flag()? {
-                b.skip(1)?
-            }
-            if m.sliced {
-                b.skip(2)?
-            }
-            if v.kind == Kind::B {
-                b.skip(8)?
-            }
-        }
-
-        v.quant = b.get(5)? as i32;
         Some(())
     }
     fn extended_modes(m: &mut Modes, b: &mut Bits) -> Option<usize> {

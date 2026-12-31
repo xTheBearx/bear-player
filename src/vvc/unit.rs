@@ -186,17 +186,11 @@ impl Worker<'_> {
             (v + offset).clamp(-low, 63) as i8
         })
     }
-    pub fn unit(
-        &mut self,
-        [x, y, w, h]: [usize; 4],
-        depth: usize,
-        tree: Tree,
-        mut allowed: Allowed,
-    ) -> Option<()> {
+
+    fn new_unit(&self, [x, y, w, h]: [usize; 4], depth: usize, tree: Tree) -> Cu {
         let chroma = tree == Tree::Chroma;
-        let ch = chroma as usize;
         let cell = self.side.cell(x, y);
-        let mut u = Cu {
+        Cu {
             x,
             y,
             w,
@@ -212,55 +206,75 @@ impl Worker<'_> {
                 ..Default::default()
             },
             ..Default::default()
-        };
+        }
+    }
+    pub fn unit(
+        &mut self,
+        [x, y, w, h]: [usize; 4],
+        depth: usize,
+        tree: Tree,
+        mut allowed: Allowed,
+    ) -> Option<()> {
+        let mut u = self.new_unit([x, y, w, h], depth, tree);
         self.pieces.clear();
-        let intra_slice = self.sh.kind == I;
-        if intra_slice && w.max(h) > 64 {
-            allowed = Allowed::Intra
+        if self.sh.kind == I && w.max(h) > 64 {
+            allowed = Allowed::Intra;
         }
-        let (px, py) = (x as isize, y as isize);
-        let near = [
-            self.neighbour(px - 1, py, ch),
-            self.neighbour(px, py - 1, ch),
-        ];
-        let (skip, mut mode) = self.unit_mode(&u, allowed, near);
-        if skip {
-            u.unit.flags |= Unit::SKIP
+        let near = self.unit_neighbors(&u);
+        let (skip, mode) = self.choose_mode(&mut u, allowed, near);
+        if mode == PALETTE {
+            return self.palette_unit(&mut u);
         }
-        if mode == INTRA && !skip && self.palette_allowed(&u, allowed) {
-            mode = PALETTE;
-        }
-        u.unit.mode = mode;
-        if mode == INTRA && self.s.act && tree == Tree::Single {
-            u.act = self.c.bin(ACT)
-        }
-        let mut coded = true;
-        match mode {
-            PALETTE => {
-                return self.palette_unit(&mut u);
-            }
-            INTRA => {
-                if !chroma {
-                    self.luma_mode(&mut u, near)
-                }
-                if tree != Tree::Luma && self.s.format != 0 {
-                    self.chroma_mode(&mut u)
-                }
-            }
-            _ => {
-                if chroma {
-                    return None;
-                }
-                let merge = self.inter_unit(&mut u, skip)?;
-                coded = !skip && (merge || self.c.bin(CODED_UNIT))
-            }
-        }
+        let coded = self.unit_prediction(&mut u, skip, near)?;
         self.unit_residuals(&mut u, coded)?;
         self.finish_unit(&mut u);
         self.rebuild(&u);
         self.levels[..self.used].fill(0);
         self.used = 0;
         Some(())
+    }
+
+    fn unit_neighbors(&self, u: &Cu) -> [Option<Unit>; 2] {
+        let ch = (u.tree == Tree::Chroma) as usize;
+        let (x, y) = (u.x, u.y);
+        let (px, py) = (x as isize, y as isize);
+        [
+            self.neighbour(px - 1, py, ch),
+            self.neighbour(px, py - 1, ch),
+        ]
+    }
+    fn choose_mode(&mut self, u: &mut Cu, allowed: Allowed, near: [Option<Unit>; 2]) -> (bool, u8) {
+        let (skip, mut mode) = self.unit_mode(u, allowed, near);
+        if skip {
+            u.unit.flags |= Unit::SKIP
+        }
+        if mode == INTRA && !skip && self.palette_allowed(u, allowed) {
+            mode = PALETTE;
+        }
+        u.unit.mode = mode;
+        (skip, mode)
+    }
+    fn unit_prediction(&mut self, u: &mut Cu, skip: bool, near: [Option<Unit>; 2]) -> Option<bool> {
+        let mode = u.unit.mode;
+        let tree = u.tree;
+        let chroma = tree == Tree::Chroma;
+        if mode == INTRA {
+            if self.s.act && tree == Tree::Single {
+                u.act = self.c.bin(ACT)
+            }
+            if !chroma {
+                self.luma_mode(u, near)
+            }
+            if tree != Tree::Luma && self.s.format != 0 {
+                self.chroma_mode(u)
+            }
+            return Some(true);
+        }
+        if chroma {
+            return None;
+        }
+        let merge = self.inter_unit(u, skip)?;
+        Some(!skip && (merge || self.c.bin(CODED_UNIT)))
     }
     fn unit_residuals(&mut self, u: &mut Cu, coded: bool) -> Option<()> {
         let mode = u.unit.mode;
@@ -282,13 +296,35 @@ impl Worker<'_> {
         }
         Some(())
     }
+}
+// Prediction mode and syntax decisions use the current unit's neighbors.
+impl Worker<'_> {
+    fn skip_flag(&mut self, u: &Cu, allowed: Allowed, tiny: bool, near: [Option<Unit>; 2]) -> bool {
+        let small = u.w <= 64 && u.h <= 64;
+        if u.tree != Tree::Chroma && (!tiny && allowed != Allowed::Intra || self.s.ibc && small) {
+            let count = near.iter().flatten().filter(|u| u.is(Unit::SKIP)).count();
+            self.c.bin(SKIP + count)
+        } else {
+            false
+        }
+    }
+    fn signaled_intra(
+        &mut self,
+        near: [Option<Unit>; 2],
+        skip: bool,
+        allowed: Allowed,
+        tiny: bool,
+    ) -> bool {
+        if skip || self.sh.kind == I || tiny || allowed != Allowed::All {
+            return false;
+        }
+        let any = near.iter().flatten().any(|u| u.mode == INTRA);
+        self.c.bin(MODE + any as usize)
+    }
     fn unit_mode(&mut self, u: &Cu, allowed: Allowed, near: [Option<Unit>; 2]) -> (bool, u8) {
         let (w, h) = (u.w, u.h);
-        let chroma = u.tree == Tree::Chroma;
         let intra_slice = self.sh.kind == I;
-        let count = |f: &dyn Fn(&Unit) -> bool| near.iter().flatten().filter(|u| f(u)).count();
         let tiny = w == 4 && h == 4;
-        let small = w <= 64 && h <= 64;
         let mut skip = false;
         // Without a flag units are intra where nothing else is possible.
         let mut mode = if intra_slice || tiny || allowed == Allowed::Intra {
@@ -297,20 +333,25 @@ impl Worker<'_> {
             INTER
         };
         if !intra_slice || self.s.ibc {
-            if !chroma && (!tiny && allowed != Allowed::Intra || self.s.ibc && small) {
-                skip = self.c.bin(SKIP + count(&|u| u.is(Unit::SKIP)))
-            }
-            if !skip && !intra_slice && !tiny && allowed == Allowed::All {
-                let any = (count(&|u| u.mode == INTRA) > 0) as usize;
-                if self.c.bin(MODE + any) {
-                    mode = INTRA
-                }
+            skip = self.skip_flag(u, allowed, tiny, near);
+            if self.signaled_intra(near, skip, allowed, tiny) {
+                mode = INTRA;
             }
             if self.copy_allowed(u, allowed, (skip, mode), near) {
                 mode = COPY;
             }
         }
         (skip, mode)
+    }
+
+    fn copy_flag(&self, u: &Cu, allowed: Allowed, (skip, mode): (bool, u8), tiny: bool) -> bool {
+        let small = u.w <= 64 && u.h <= 64;
+        let may = if self.sh.kind == I {
+            !skip
+        } else {
+            mode != INTRA || (tiny || allowed == Allowed::Intra) && !skip
+        };
+        may && small && allowed != Allowed::Inter && self.s.ibc && u.tree != Tree::Chroma
     }
     fn copy_allowed(
         &mut self,
@@ -320,17 +361,10 @@ impl Worker<'_> {
         near: [Option<Unit>; 2],
     ) -> bool {
         let (w, h) = (u.w, u.h);
-        let chroma = u.tree == Tree::Chroma;
         let intra_slice = self.sh.kind == I;
         let count = |f: &dyn Fn(&Unit) -> bool| near.iter().flatten().filter(|u| f(u)).count();
         let tiny = w == 4 && h == 4;
-        let small = w <= 64 && h <= 64;
-        let may = if intra_slice {
-            !skip
-        } else {
-            mode != INTRA || (tiny || allowed == Allowed::Intra) && !skip
-        };
-        if may && small && allowed != Allowed::Inter && self.s.ibc && !chroma {
+        if self.copy_flag(u, allowed, (skip, mode), tiny) {
             self.c.bin(IBC + count(&|u| u.mode == COPY))
         } else {
             // A skipped unit that cannot be inter copies its samples.
@@ -364,18 +398,7 @@ impl Worker<'_> {
             u.unit.qp = self.side.unit(0, cell).qp
         }
         u.unit.chroma = self.chroma_qp(u.unit.qp as i32);
-        if u.matrix.is_some() {
-            u.unit.flags |= Unit::MATRIX
-        }
-        if u.stripes != Stripes::None {
-            u.unit.flags |= Unit::STRIPES
-        }
-        if u.delta[0].is_some() {
-            u.unit.flags |= Unit::DELTA
-        }
-        if u.delta[1].is_some() {
-            u.unit.flags |= Unit::DELTA_CHROMA
-        }
+        Self::prediction_flags(u);
         if u.unit.is(Unit::SUBBLOCKS) {
             for i in (0..u.w.max(u.h)).step_by(8) {
                 if i < u.w {
@@ -389,6 +412,20 @@ impl Worker<'_> {
         self.side.units[u.id as usize] = u.unit;
         if u.has_luma() && matches!(u.unit.mode, INTRA | PALETTE) {
             self.store(u.area(), Motion::INTRA)
+        }
+    }
+    fn prediction_flags(u: &mut Cu) {
+        if u.matrix.is_some() {
+            u.unit.flags |= Unit::MATRIX
+        }
+        if u.stripes != Stripes::None {
+            u.unit.flags |= Unit::STRIPES
+        }
+        if u.delta[0].is_some() {
+            u.unit.flags |= Unit::DELTA
+        }
+        if u.delta[1].is_some() {
+            u.unit.flags |= Unit::DELTA_CHROMA
         }
     }
     /// The unit covers its cells from now on.

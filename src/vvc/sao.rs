@@ -73,70 +73,41 @@ impl Frame<'_> {
         let stride = p.stride;
         let start = y0 * stride + x0;
         let end = (y1 - 1) * stride + x0 + w;
-        let (sx, sy) = match sao.start {
-            0 => (1, 0isize),
-            1 => (0, 1),
-            2 => (1, 1),
-            _ => (-1, 1isize),
-        };
+        let (sx, sy) = direction(sao.start);
         match sao.kind {
             0 => return,
             1 => return bands(&mut p.data[start..end], stride, w, &sao, depth),
             _ => {
+                let data = &mut p.data[start..end];
+                let src = (&strip.data[..], strip.at(x0, y0), strip.stride);
                 let step = sy * strip.stride as isize + sx;
-                edges(
-                    &mut p.data[start..end],
-                    stride,
-                    w,
-                    (&strip.data, strip.at(x0, y0), strip.stride),
-                    step as usize,
-                    &sao.offset,
-                    depth,
-                )
+
+                edges(data, stride, w, src, step as usize, &sao.offset, depth)
             }
         }
+        let area = [x0, y0, w, y1 - y0];
+        self.restore((c, cx, cy), area, (sx, sy), strip);
+    }
+    fn restore(
+        &mut self,
+        (c, cx, cy): (usize, usize, usize),
+        [x0, y0, w, h]: [usize; 4],
+        (sx, sy): (isize, isize),
+        strip: &Strip,
+    ) {
         // Put back samples whose neighbours must not be used.
         let allowed = self.allowed_edges(cx, cy);
-        let h = y1 - y0;
-        let place = |v: isize, n: usize| (v >= 0) as usize + (v >= n as isize) as usize;
         let p = &mut self.pic.planes[c];
+        let stride = p.stride;
+        let start = y0 * stride + x0;
         let mut back = |x: usize, y: usize| {
             p.data[start + y * stride + x] = strip.data[strip.at(x0 + x, y0 + y)]
         };
         if allowed.iter().flatten().any(|v| !v) {
-            let mut check = |x: usize, y: usize| {
-                let ok = [-1, 1].into_iter().all(|k| {
-                    let (i, j) = (x as isize + k * sx, y as isize + k * sy);
-                    allowed[place(j, h)][place(i, w)]
-                });
-                if !ok {
-                    back(x, y)
-                }
-            };
-            for x in 0..w {
-                check(x, 0);
-                check(x, h - 1)
-            }
-            for y in 0..h {
-                check(0, y);
-                check(w - 1, y)
-            }
+            restore_edges((w, h), (sx, sy), allowed, &mut back);
         }
         let (dx, dy) = if c > 0 { (self.dx, self.dy) } else { (0, 0) };
-        if sx != 0 {
-            for x in self.bounds[0].iter().flat_map(|b| [(b >> dx) - 1, b >> dx]) {
-                if (x0..x0 + w).contains(&x) {
-                    (0..h).for_each(|y| back(x - x0, y))
-                }
-            }
-        }
-        if sy != 0 {
-            for y in self.bounds[1].iter().flat_map(|b| [(b >> dy) - 1, b >> dy]) {
-                if (y0..y1).contains(&y) {
-                    (0..w).for_each(|x| back(x, y - y0))
-                }
-            }
-        }
+        restore_bounds(self.bounds, [x0, y0, w, h], (sx, sy, dx, dy), back)
     }
     fn allowed_edges(&self, cx: usize, cy: usize) -> [[bool; 3]; 3] {
         let cols = self.pic.ctbs;
@@ -152,5 +123,72 @@ impl Frame<'_> {
             }
         }
         allowed
+    }
+}
+
+fn restore_edges(
+    (w, h): (usize, usize),
+    (sx, sy): (isize, isize),
+    allowed: [[bool; 3]; 3],
+    back: &mut impl FnMut(usize, usize),
+) {
+    let place = |v: isize, n: usize| (v >= 0) as usize + (v >= n as isize) as usize;
+    let mut check = |x: usize, y: usize| {
+        let ok = [-1, 1].into_iter().all(|k| {
+            let (i, j) = (x as isize + k * sx, y as isize + k * sy);
+            allowed[place(j, h)][place(i, w)]
+        });
+        if !ok {
+            back(x, y)
+        }
+    };
+    for x in 0..w {
+        check(x, 0);
+        check(x, h - 1)
+    }
+    for y in 0..h {
+        check(0, y);
+        check(w - 1, y)
+    }
+}
+fn restore_bounds(
+    bounds: &[Vec<usize>; 2],
+    [x0, y0, w, h]: [usize; 4],
+    (sx, sy, dx, dy): (isize, isize, usize, usize),
+    mut back: impl FnMut(usize, usize),
+) {
+    let y1 = y0 + h;
+    if sx != 0 {
+        for x in bounds[0].iter().flat_map(|b| [(b >> dx) - 1, b >> dx]) {
+            if (x0..x0 + w).contains(&x) {
+                (0..h).for_each(|y| back(x - x0, y))
+            }
+        }
+    }
+    if sy != 0 {
+        for y in bounds[1].iter().flat_map(|b| [(b >> dy) - 1, b >> dy]) {
+            if (y0..y1).contains(&y) {
+                (0..w).for_each(|x| back(x, y - y0))
+            }
+        }
+    }
+}
+
+#[test]
+fn diagonal_edges_restore_closed_corners_only() {
+    let mut allowed = [[true; 3]; 3];
+    allowed[0][0] = false;
+    allowed[2][2] = false;
+    let mut back = [[false; 4]; 4];
+    restore_edges((4, 4), (1, 1), allowed, &mut |x, y| back[y][x] = true);
+    assert!(back[0][0] && back[3][3]);
+    assert_eq!(back.into_iter().flatten().filter(|v| *v).count(), 2);
+}
+fn direction(start: u8) -> (isize, isize) {
+    match start {
+        0 => (1, 0isize),
+        1 => (0, 1),
+        2 => (1, 1),
+        _ => (-1, 1isize),
     }
 }

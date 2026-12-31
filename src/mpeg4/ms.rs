@@ -4,6 +4,10 @@ use crate::bits::Lookup;
 mod coefficients;
 mod header;
 
+mod runs;
+mod windows;
+use runs::read;
+
 /// What headers tell, and values that last for more than one macroblock.
 #[derive(Clone, Default)]
 pub struct State {
@@ -127,14 +131,16 @@ impl Decoder {
             self.ms.coded[i] = false
         }
     }
-    fn old_macroblock(&mut self, b: &mut Bits, version: u8) -> Option<()> {
-        let inter = self.head.kind == Kind::P;
+
+    fn ms_blocks(&mut self, b: &mut Bits, coded: usize, version: u8) -> Option<()> {
+        for n in 0..6 {
+            self.ms_block(b, n, coded >> (5 - n) & 1 != 0, version)?
+        }
+        Some(())
+    }
+    fn old_type(&mut self, b: &mut Bits, version: u8, inter: bool) -> Option<usize> {
         let mut coded;
         if inter {
-            if self.ms.skips && b.flag()? {
-                self.ms_skip();
-                return Some(());
-            }
             coded = if version == 2 {
                 SECOND_TYPE.read(b)?
             } else {
@@ -152,6 +158,28 @@ impl Decoder {
             (coded < 4).then_some(())?;
             self.mb.intra = true
         }
+
+        Some(coded)
+    }
+    fn old_vectors(&mut self, b: &mut Bits) -> Option<()> {
+        let near = self.expect(0, false);
+        for (i, base) in near.into_iter().enumerate() {
+            let v = VECTOR.read(b)? as i32;
+            let v = if v != 0 && b.flag()? { -v } else { v };
+            self.mb.vectors[0][0][i] = wrap(base + v)
+        }
+
+        Some(())
+    }
+    fn old_macroblock(&mut self, b: &mut Bits, version: u8) -> Option<()> {
+        let inter = self.head.kind == Kind::P;
+
+        if inter && self.ms.skips && b.flag()? {
+            self.ms_skip();
+            return Some(());
+        }
+
+        let mut coded = self.old_type(b, version, inter)?;
         if self.mb.intra {
             self.mb.kind = INTRA;
             self.mb.ac = version == 2 && b.flag()?;
@@ -165,17 +193,10 @@ impl Decoder {
             if version == 1 || coded & 3 != 3 {
                 coded ^= 0x3c
             }
-            let near = self.expect(0, false);
-            for i in 0..2 {
-                let v = VECTOR.read(b)? as i32;
-                let v = if v != 0 && b.flag()? { -v } else { v };
-                self.mb.vectors[0][0][i] = wrap(near[i] + v)
-            }
+
+            self.old_vectors(b)?;
         }
-        for n in 0..6 {
-            self.ms_block(b, n, coded >> (5 - n) & 1 != 0, version)?
-        }
-        Some(())
+        self.ms_blocks(b, coded, version)
     }
     /// Coded blocks of a macroblock in an intra picture.
     fn ms_coded(&mut self, b: &mut Bits) -> Option<usize> {
@@ -227,10 +248,7 @@ impl Decoder {
             let near = self.expect(0, false);
             self.mb.vectors[0][0] = self.ms_vector(b, near)?
         }
-        for n in 0..6 {
-            self.ms_block(b, n, coded >> (5 - n) & 1 != 0, version)?
-        }
-        Some(())
+        self.ms_blocks(b, coded, version)
     }
     fn ms_intra(&mut self, b: &mut Bits, coded: usize) -> Option<()> {
         self.mb.kind = INTRA;
@@ -239,137 +257,6 @@ impl Decoder {
             self.ms.direction = DIRECTION.read(b)?
         }
         self.local_books(b, coded)
-    }
-    fn windows_macroblock(&mut self, b: &mut Bits) -> Option<()> {
-        self.ms.windows.kinds = [0; 6];
-        self.ms.windows.shift = false;
-        let coded = if self.head.kind == Kind::P {
-            if self.ms.windows.map.get(self.index()) == Some(&true) {
-                self.ms_skip();
-                return Some(());
-            }
-            (b.pos < b.data.len() * 8).then_some(())?;
-            let v = TYPES[self.ms.type_book - 102].read(b)?;
-            self.mb.intra = v & 64 != 0;
-            v & 63
-        } else {
-            self.mb.intra = true;
-            (b.pos < b.data.len() * 8).then_some(())?;
-            self.ms_coded(b)?
-        };
-        if self.mb.intra {
-            self.ms_intra(b, coded)?;
-            for n in 0..6 {
-                self.ms_block(b, n, coded >> (5 - n) & 1 != 0, 5)?
-            }
-            return Some(());
-        }
-        self.ms_clean();
-        let near = self.windows_expect(b)?;
-        self.local_books(b, coded)?;
-        let mut split = self.ms.windows.split;
-        if coded != 0 && split.is_none() && !b.flag()? {
-            split = Some(third(b)?)
-        }
-        let v = self.ms_vector(b, near)?;
-        self.mb.vectors[0][0] = v;
-        let w = &mut self.ms.windows;
-        w.shift = w.smooth && (v[0] | v[1]) & 1 != 0 && b.flag()?;
-        for n in 0..6 {
-            if coded >> (5 - n) & 1 != 0 {
-                self.windows_block(b, n, split)?
-            }
-        }
-        Some(())
-    }
-    /// The vector to expect, which may be chosen by a bit.
-    fn windows_expect(&mut self, b: &mut Bits) -> Option<Vector> {
-        let i = self.corner(0);
-        let stride = self.memory[0].stride;
-        let read = |i: usize| self.now.vectors[i].map(i32::from);
-        let [left, above] = [read(i - 1), read(i - stride)];
-        let w = &self.ms.windows;
-        let far = (0..2).any(|k| (left[k] - above[k]).abs() >= 8);
-        if self.at[0] > 0 && !self.first && !w.smooth && w.choose_vector && far {
-            return Some(if b.flag()? { above } else { left });
-        }
-        if self.first {
-            return Some(left);
-        }
-        let right = read(i + 2 - stride);
-        Some([0, 1].map(|k| median(left[k], above[k], right[k])))
-    }
-    /// A block that may be split into two halves with transforms of their own.
-    fn windows_block(&mut self, b: &mut Bits, n: usize, split: Option<usize>) -> Option<()> {
-        let split = match split {
-            Some(s) => s,
-            None => third(b)?,
-        };
-        if split == 0 {
-            return self.ms_block(b, n, true, 5);
-        }
-        self.ms.windows.kinds[n] = split;
-        self.mb.coded[n] = true;
-        let scan = if split == 1 { &WIDE } else { &TALL };
-        let halves = [2, 3, 1][third(b)?];
-        let q = self.quant;
-        let how = || Reader {
-            version: 5,
-            quant: q,
-            book: &RUNS[1 + 2 * self.ms.books[0]],
-            scan,
-            from: (0, 1),
-            scale: (2 * q, (q - 1) | 1),
-        };
-        let mut lengths = self.ms.lengths;
-        if halves & 1 != 0 {
-            read(b, &mut self.blocks[n], how(), &mut lengths)?
-        }
-        if halves & 2 != 0 {
-            let mut c = [0; 64];
-            read(b, &mut c, how(), &mut lengths)?;
-            // The second half takes the free places of the first one.
-            for (i, v) in c.into_iter().enumerate().filter(|(_, v)| *v != 0) {
-                self.blocks[n][i + if split == 1 { 32 } else { 4 }] = v
-            }
-        }
-        self.ms.lengths = lengths;
-        Some(())
-    }
-    /// Undo the split transforms.
-    pub fn windows_split(&mut self, n: usize) -> bool {
-        let c = &mut self.blocks[n];
-        let mut d = [0; 64];
-        match self.ms.windows.kinds[n] {
-            1 => {
-                d[..32].copy_from_slice(&c[32..]);
-                transform::wide(c);
-                transform::wide(&mut d);
-                c[32..].copy_from_slice(&d[..32])
-            }
-            2 => {
-                for (d, c) in d
-                    .as_chunks_mut::<8>()
-                    .0
-                    .iter_mut()
-                    .zip(c.as_chunks::<8>().0.iter())
-                {
-                    d[..4].copy_from_slice(&c[4..])
-                }
-                transform::tall(c);
-                transform::tall(&mut d);
-                for (d, c) in d
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(c.as_chunks_mut::<8>().0.iter_mut())
-                {
-                    c[4..].copy_from_slice(&d[..4])
-                }
-            }
-            _ => return false,
-        }
-        true
     }
 }
 /// How to read coefficients.
@@ -382,88 +269,4 @@ struct Reader<'a> {
     from: (usize, usize),
     /// Factor of the levels and their distance from zero.
     scale: (i32, i32),
-}
-/// Lengths of levels and runs, which stay the same in the whole picture.
-fn widths(b: &mut Bits, quant: i32) -> Option<(usize, usize)> {
-    let mut n;
-    if quant < 8 {
-        n = b.get(3)?;
-        if n == 0 {
-            n = 8 + b.get(1)?
-        }
-    } else {
-        n = 2;
-        while n < 8 && !b.flag()? {
-            n += 1
-        }
-    }
-    Some((n, 3 + b.get(2)?))
-}
-fn read(
-    b: &mut Bits,
-    c: &mut Block,
-    how: Reader,
-    lengths: &mut Option<(usize, usize)>,
-) -> Option<()> {
-    let Reader {
-        version,
-        book,
-        scan,
-        ..
-    } = how;
-    let (mut i, more) = how.from;
-    let (factor, away) = how.scale;
-    loop {
-        let e = Entry(book.read(b)?);
-        let (mut level, mut run) = (e.level(), e.run());
-        let mut last = e.last();
-        let mut minus = None;
-        if level == 0 {
-            if version > 1 && b.flag()? {
-                let e = Entry(book.read(b)?);
-                (level, run, last) = (e.level() + e.top(), e.run(), e.last());
-                (e.level() > 0).then_some(())?
-            } else if version > 1 && b.flag()? {
-                let e = Entry(book.read(b)?);
-                (level, last) = (e.level(), e.last());
-                run = e.run() + e.reach() + more - 1;
-                (level > 0).then_some(())?
-            } else {
-                last = b.flag()?;
-                if version < 4 {
-                    run = b.get(6)?;
-                    let v = b.get(8)? as i32;
-                    level = v - (v & 128) * 2
-                } else {
-                    let (n, runs) = match *lengths {
-                        Some(l) => l,
-                        None => *lengths.insert(widths(b, how.quant)?),
-                    };
-                    run = b.get(runs)?;
-                    let v = b.flag()?;
-                    level = b.get(n)? as i32;
-                    if v {
-                        level = -level
-                    }
-                }
-                minus = Some(level <= 0);
-                level = level.abs()
-            }
-        }
-        let minus = match minus {
-            Some(m) => m,
-            None => b.flag()?,
-        };
-        i += run;
-        if i > 63 {
-            // Encoders wrote too many, and other players do not mind.
-            return (b.pos <= b.data.len() * 8).then_some(());
-        }
-        let v = level * factor + away;
-        c[scan[i] as usize] = if minus { -v } else { v };
-        if last {
-            return Some(());
-        }
-        i += 1
-    }
 }

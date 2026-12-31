@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure Rust lines exercised by unit tests and complete codec playback."""
+"""Measure Rust line coverage from unit tests and real playback scenarios."""
 
 import argparse
 import hashlib
@@ -14,6 +14,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HUNK = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
 LIMITS = {"overall": 80, "changed": 85}
+SCENARIOS = {
+    "desktop": ("bin",),
+    "worker": ("bin", "worker"),
+    "repair": ("repair",),
+    "vc1": ("rgb", "seek"),
+    "survey": ("survey",),
+}
+TIMEOUTS = {"desktop": 900, "worker": 600, "repair": 2400, "vc1": 7200}
 WRAPPER = """#!/usr/bin/env python3
 import os
 import sys
@@ -21,7 +29,7 @@ import sys
 rustc, *args = sys.argv[1:]
 if "--crate-name" in args:
     crate = args[args.index("--crate-name") + 1]
-    if crate in ("bear_player", "survey"):
+    if crate in ("bear_player", "survey", "repair", "rgb", "seek"):
         args.extend(["-C", "instrument-coverage"])
 os.execvp(rustc, [rustc, *args])
 """
@@ -114,20 +122,24 @@ def binaries(messages):
     return found
 
 
-def survey_binary(messages):
+def executable(messages, name, kind="example"):
     programs = []
     for line in messages.splitlines():
         item = json.loads(line)
         if item["reason"] != "compiler-artifact":
             continue
         target = item["target"]
-        if target["kind"] != ["example"] or target["name"] != "survey":
+        if target["kind"] != [kind] or target["name"] != name:
             continue
         if item["executable"] and not item["profile"]["test"]:
             programs.append(Path(item["executable"]))
     if len(programs) != 1:
-        raise ValueError("Expected one survey executable")
+        raise ValueError(f"Expected one {name} executable")
     return programs[0]
+
+
+def survey_binary(messages):
+    return executable(messages, "survey")
 
 
 def compile_targets(env, *targets):
@@ -144,7 +156,7 @@ def compile_targets(env, *targets):
     return result.stdout
 
 
-def build(folder, unit_only=False):
+def build(folder, unit_only=False, scenarios=("survey",)):
     wrapper = folder / "coverage-rustc"
     wrapper.write_text(WRAPPER)
     wrapper.chmod(0o700)
@@ -153,32 +165,81 @@ def build(folder, unit_only=False):
         env, "test", "--no-run", "--lib", "--bin", "bear-player"
     )
     programs = binaries(tests)
-    if not unit_only:
-        survey = compile_targets(env, "build", "--example", "survey")
-        programs["survey"] = survey_binary(survey)
+    if unit_only:
+        return programs
+    examples = sorted({
+        target for suite in scenarios for target in SCENARIOS[suite]
+        if target not in ("worker", "bin")
+    })
+    if examples:
+        flags = [arg for name in examples for arg in ("--example", name)]
+        results = compile_targets(env, "build", *flags)
+        for name in examples:
+            programs[name] = executable(results, name)
     return programs
 
 
-def run_tests(folder, programs):
+def worker_binary(path):
+    # The sandbox intentionally strips launch variables and bars file writes.
+    # Measure the Rust parent. Give the sandbox a regular desktop executable.
+    if path is None:
+        plain = compile_targets(
+            dict(os.environ), "build", "--bin", "bear-player"
+        )
+        path = executable(plain, "bear-player", "bin")
+    path = path.resolve(strict=True)
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"Invalid decoder worker {path}")
+    return path
+
+
+def command(kind, paths):
+    if kind in ("lib", "bin"):
+        return [paths[kind]]
+    if kind == "survey":
+        return [
+            sys.executable, ROOT / "tests/compat.py", "--program", paths[kind],
+        ]
+    return [
+        sys.executable, "-u", ROOT / "tools/coverage_scenarios.py", kind,
+        *(paths[role] for role in SCENARIOS[kind]),
+    ]
+
+
+def run_suite(folder, kind, paths):
+    env = dict(os.environ)
+    env.setdefault("SDL_VIDEODRIVER", "dummy")
+    env.setdefault("SDL_AUDIODRIVER", "dummy")
+    pattern = f"{kind}-%m-%p.profraw"
+    if kind in ("survey", "repair", "vc1"):
+        pattern = f"{kind}-%4m.profraw"
+    if kind == "survey":
+        env["BEAR_SURVEY_PROGRESS"] = "1"
+        env.setdefault("JOBS", "4")
+    env["LLVM_PROFILE_FILE"] = str(folder / pattern)
+    print(f"Measuring {kind}", flush=True)
+    subprocess.run(
+        command(kind, paths), cwd=ROOT, env=env, check=True,
+        timeout=TIMEOUTS.get(kind, 7200),
+    )
+    files = sorted(folder.glob(f"{kind}-*.profraw"))
+    if not files or not all(p.stat().st_size for p in files):
+        raise ValueError(f"Missing {kind} coverage data")
+    return files
+
+
+def run_tests(folder, programs, scenarios=None, worker=None):
+    paths = dict(programs)
+    if scenarios is None:
+        scenarios = ["survey"] if "survey" in programs else []
+    if "worker" in scenarios:
+        paths["worker"] = worker_binary(worker)
     inputs = []
-    for kind, path in programs.items():
-        env = dict(os.environ)
-        env.setdefault("SDL_VIDEODRIVER", "dummy")
-        env.setdefault("SDL_AUDIODRIVER", "dummy")
-        pattern = f"{kind}-%m-%p.profraw"
-        command = [path]
-        if kind == "survey":
-            # Merge processes into a pool instead of one file per codec.
-            pattern = "survey-%4m.profraw"
-            command = [
-                sys.executable, ROOT / "tests/compat.py", "--program", path,
-            ]
-        env["LLVM_PROFILE_FILE"] = str(folder / pattern)
-        subprocess.run(command, cwd=ROOT, env=env, check=True)
-        files = sorted(folder.glob(f"{kind}-*.profraw"))
-        if not files or not all(p.stat().st_size for p in files):
-            raise ValueError(f"Missing {kind} coverage data")
-        inputs.extend(files)
+    for kind in ("lib", "bin"):
+        if kind in paths:
+            inputs.extend(run_suite(folder, kind, paths))
+    for kind in scenarios:
+        inputs.extend(run_suite(folder, kind, paths))
     return inputs
 
 
@@ -188,9 +249,10 @@ def export(folder, tools, programs, profiles):
         tools / "llvm-profdata", "merge", "-sparse", "-failure-mode=any",
         "-o", data, *profiles,
     ], cwd=ROOT, check=True)
-    objects = ["-object", programs["bin"]]
-    if "survey" in programs:
-        objects.extend(["-object", programs["survey"]])
+    objects = []
+    for role, path in programs.items():
+        if role != "lib":
+            objects.extend(["-object", path])
     return output(
         tools / "llvm-cov", "export", "-format=lcov", "-skip-functions",
         f"-instr-profile={data}", programs["lib"], *objects,
@@ -285,11 +347,31 @@ def arguments():
     parser.add_argument("--base", required=True)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--measurements", type=Path)
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
         "--unit-only", action="store_true",
         help="Measure Rust unit tests alone for local diagnosis",
     )
-    return parser.parse_args()
+    group.add_argument(
+        "--scenario", choices=SCENARIOS, action="append",
+        help="Include this workload with unit tests. Repeat to combine.",
+    )
+    parser.add_argument("--worker", type=Path, help="Built Linux player path")
+    args = parser.parse_args()
+    args.scenarios = workloads(args)
+    if args.worker and "worker" not in args.scenarios:
+        parser.error("--worker requires the worker scenario")
+    return args
+
+
+def workloads(args):
+    if args.unit_only:
+        return []
+    if args.scenario:
+        return list(dict.fromkeys(args.scenario))
+    if sys.platform == "linux":
+        return list(SCENARIOS)
+    return ["repair", "vc1", "survey"]
 
 
 def main():
@@ -301,16 +383,16 @@ def main():
     print(f"Coverage for {head} on {host} against {base}", flush=True)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        programs = build(folder, unit_only=args.unit_only)
+        programs = build(folder, args.unit_only, args.scenarios)
         print("Coverage programs", ", ".join(programs), flush=True)
-        profiles = run_tests(folder, programs)
+        profiles = run_tests(folder, programs, args.scenarios, args.worker)
         hits = parse_lcov(export(folder, tools, programs, profiles))
     if resolve("HEAD") != head or snapshot(base)[1] != digest:
         raise ValueError("Sources changed during coverage measurement")
     report = measure(hits, changes)
     report.update(
         base=base, head=head, host=host, diff_sha256=digest,
-        programs=list(programs),
+        programs=list(programs), scenarios=args.scenarios,
     )
     if args.measurements:
         text = json.dumps(measurements(report), indent=2)
@@ -323,5 +405,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None

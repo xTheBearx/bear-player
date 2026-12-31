@@ -23,17 +23,35 @@ impl Decoder {
             if !coded {
                 return Some(());
             }
-            self.mb.coded[n] = true;
-            let how = Reader {
-                version,
-                quant: q,
-                book: &RUNS[1 + 2 * self.ms.books[0]],
-                scan: if version > 3 { &WMV_INTER } else { &ZIGZAG },
-                from: (0, usize::from(version != 2)),
-                scale: (2 * q, away),
-            };
-            return read(b, &mut self.blocks[n], how, &mut self.ms.lengths);
+
+            return self.ms_inter_coefficients(b, n, version);
         }
+        let (dc, above, step) = self.ms_predict_dc(b, n, version)?;
+        if coded {
+            self.ms_intra_coefficients(b, n, version, above)?;
+        }
+        self.predict_ac(n, above);
+        let c = &mut self.blocks[n];
+        c[0] = (dc * step) as i16 as i32;
+        texture::scale(c, q, away);
+        Some(())
+    }
+
+    fn ms_inter_coefficients(&mut self, b: &mut Bits, n: usize, version: u8) -> Option<()> {
+        let q = self.quant;
+        let away = (q - 1) | 1;
+        self.mb.coded[n] = true;
+        let how = Reader {
+            version,
+            quant: q,
+            book: &RUNS[1 + 2 * self.ms.books[0]],
+            scan: if version > 3 { &WMV_INTER } else { &ZIGZAG },
+            from: (0, usize::from(version != 2)),
+            scale: (2 * q, away),
+        };
+        read(b, &mut self.blocks[n], how, &mut self.ms.lengths)
+    }
+    fn ms_predict_dc(&mut self, b: &mut Bits, n: usize, version: u8) -> Option<(i32, bool, i32)> {
         let step = self.ms_steps(version)[usize::from(n > 3)];
         let d = self.ms_dc(b, n, version)?;
         let (mut dc, above) = if version == 1 {
@@ -49,35 +67,38 @@ impl Decoder {
         if dc > 256 * step && !self.ms.directed {
             return None;
         }
-        if coded {
-            let scan = match (version > 3, self.mb.ac, above) {
-                (false, false, _) => &ZIGZAG,
-                (false, true, true) => &FROM_ABOVE,
-                (false, true, false) => &FROM_LEFT,
-                (true, false, _) => &WMV_INTRA,
-                (true, true, true) => &WMV_FROM_ABOVE,
-                (true, true, false) => &WMV_FROM_LEFT,
-            };
-            let book = if n < 4 {
-                &RUNS[2 * self.ms.books[0]]
-            } else {
-                &RUNS[1 + 2 * self.ms.books[1]]
-            };
-            let how = Reader {
-                version,
-                quant: q,
-                book,
-                scan,
-                from: (1, usize::from(version > 3)),
-                scale: (1, 0),
-            };
-            read(b, &mut self.blocks[n], how, &mut self.ms.lengths)?
-        }
-        self.predict_ac(n, above);
-        let c = &mut self.blocks[n];
-        c[0] = (dc * step) as i16 as i32;
-        texture::scale(c, q, away);
-        Some(())
+
+        Some((dc, above, step))
+    }
+    fn ms_intra_coefficients(
+        &mut self,
+        b: &mut Bits,
+        n: usize,
+        version: u8,
+        above: bool,
+    ) -> Option<()> {
+        let scan = match (version > 3, self.mb.ac, above) {
+            (false, false, _) => &ZIGZAG,
+            (false, true, true) => &FROM_ABOVE,
+            (false, true, false) => &FROM_LEFT,
+            (true, false, _) => &WMV_INTRA,
+            (true, true, true) => &WMV_FROM_ABOVE,
+            (true, true, false) => &WMV_FROM_LEFT,
+        };
+        let book = if n < 4 {
+            &RUNS[2 * self.ms.books[0]]
+        } else {
+            &RUNS[1 + 2 * self.ms.books[1]]
+        };
+        let how = Reader {
+            version,
+            quant: self.quant,
+            book,
+            scan,
+            from: (1, usize::from(version > 3)),
+            scale: (1, 0),
+        };
+        read(b, &mut self.blocks[n], how, &mut self.ms.lengths)
     }
     /// The difference of a DC value.
     fn ms_dc(&self, b: &mut Bits, n: usize, version: u8) -> Option<i32> {
@@ -101,15 +122,22 @@ impl Decoder {
         let v = v as i32;
         Some(if v != 0 && b.flag()? { -v } else { v })
     }
-    /// Complete a DC value. Returns whether it is like the one above.
-    fn ms_expect_dc(&mut self, n: usize, d: i32, step: i32, version: u8) -> (i32, bool) {
-        let (k, i) = self.place(n);
+
+    fn ms_near_dc(&self, n: usize, version: u8, k: usize, i: usize) -> [i32; 3] {
         let m = &self.memory[k];
         let mut near = [i - 1, i - 1 - m.stride, i - m.stride].map(|i| m.dc[i] as i32);
         if self.first && n & 2 == 0 && version < 4 {
             near[1] = 1024;
             near[2] = 1024
         }
+
+        near
+    }
+    /// Complete a DC value. Returns whether it is like the one above.
+    fn ms_expect_dc(&mut self, n: usize, d: i32, step: i32, version: u8) -> (i32, bool) {
+        let (k, i) = self.place(n);
+
+        let near = self.ms_near_dc(n, version, k, i);
         let [mut a, b, mut c] = near.map(|v| (v + (step >> 1)) / step);
         let above = if version < 4 {
             (a - b).abs() <= (b - c).abs()

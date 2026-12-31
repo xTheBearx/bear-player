@@ -37,34 +37,37 @@ impl Decoder {
             &mut self.now.vectors
         };
         let read = |v: &[[i16; 2]], i: usize| v[i].map(i32::from);
-        let a = read(v, i - 1);
+        let mut a = read(v, i - 1);
         let c = i - stride + [2, 1, 1, 0][n] - usize::from(n == 3);
-        let middle = |a: Vector, b: Vector, c: Vector| [0, 1].map(|k| median(a[k], b[k], c[k]));
         if self.first && n < 3 {
             let begins = self.at[0] == self.start[0];
             if n == 2 {
-                let a = if begins {
+                if begins {
                     v[i - 1] = [0; 2];
-                    [0; 2]
-                } else {
-                    a
-                };
-                return middle(a, read(v, i - stride), read(v, c));
+                    a = [0; 2];
+                }
+                return Self::middle_vector(a, read(v, i - stride), read(v, c));
             }
             if n == 0 && begins {
                 return [0; 2];
             }
             if self.at[0] + 1 == self.start[0] && matches!(self.flavour, Flavour::Mpeg4(_)) {
-                let c = read(v, c);
-                return if n == 0 && self.at[0] == 0 {
-                    c
-                } else {
-                    middle(a, [0; 2], c)
-                };
+                return Self::before_start(n, self.at[0], a, read(v, c));
             }
             return a;
         }
-        middle(a, read(v, i - stride), read(v, c))
+        Self::middle_vector(a, read(v, i - stride), read(v, c))
+    }
+
+    fn middle_vector(a: Vector, b: Vector, c: Vector) -> Vector {
+        [0, 1].map(|k| median(a[k], b[k], c[k]))
+    }
+    fn before_start(n: usize, x: usize, a: Vector, c: Vector) -> Vector {
+        if n == 0 && x == 0 {
+            c
+        } else {
+            Self::middle_vector(a, [0; 2], c)
+        }
     }
     /// One component of a vector as a difference.
     pub(super) fn component(&mut self, b: &mut Bits, near: i32, code: usize) -> Option<i32> {

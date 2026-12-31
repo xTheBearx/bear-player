@@ -77,8 +77,7 @@ def segment(kind, seconds, data):
     return head + bytes([kind]) + len(data).to_bytes(2, "big") + data
 
 
-def others(folder):
-    """Files that films have beside them or in them."""
+def _sidecars():
     lines = [
         "1\n00:00:00,000 --> 00:00:01,000\nHello <i>you</i>\n\n",
         "2\n00:00:01,500 --> 00:00:02,000\nTwo\n",
@@ -104,10 +103,10 @@ def others(folder):
         ),
         "a.chapters": "00:01:30.25 Intro\n100 Next\n",
     }
-    found = []
-    for name, text in texts.items():
-        (folder / name).write_text(text)
-        found.append(folder / name)
+    return texts
+
+
+def _pgs(folder, found):
     size = bytes([0, 64, 0, 48])
     sup = [
         segment(
@@ -119,30 +118,8 @@ def others(folder):
         segment(
             0x15,
             1,
-            bytes(
-                [
-                    0,
-                    1,
-                    0,
-                    192,
-                    0,
-                    0,
-                    14,
-                    0,
-                    8,
-                    0,
-                    2,
-                    0,
-                    0x88,
-                    1,
-                    0,
-                    0,
-                    0,
-                    8,
-                    0,
-                    0,
-                ]
-            ),
+            bytes([0, 1, 0, 192, 0, 0, 14, 0, 8, 0, 2,
+                   0, 0x88, 1, 0, 0, 0, 8, 0, 0]),
         ),
         segment(0x80, 1, b""),
         segment(0x16, 3, size + bytes([0, 0, 1, 0, 0, 0, 0])),
@@ -150,6 +127,9 @@ def others(folder):
     ]
     (folder / "a.sup").write_bytes(b"".join(sup))
     found.append(folder / "a.sup")
+
+
+def _vobsub(folder, found):
     # Captions of a DVD: a picture of two by two in two halves.
     spu = bytes.fromhex(
         "001e00069 0a00000000601033210 "
@@ -166,6 +146,17 @@ def others(folder):
         "timestamp: 00:00:02:500, filepos: 000000000\n"
     )
     found.append(sub / "a.idx")
+
+
+def others(folder):
+    """Files that films have beside them or in them."""
+    texts = _sidecars()
+    found = []
+    for name, text in texts.items():
+        (folder / name).write_text(text)
+        found.append(folder / name)
+    _pgs(folder, found)
+    _vobsub(folder, found)
     fonts = [
         "truetype/dejavu/DejaVuSansMono.ttf",
         "opentype/inter/Inter-Thin.otf",
@@ -175,30 +166,35 @@ def others(folder):
     ]
 
 
-def run(program, files, first, count, folder):
+def _read_events(got, faults, results):
+    case = name = None
+    for line in got.stdout.split("\n"):
+        if not line:
+            continue
+        if line.startswith("! "):
+            faults.append((case, name, line[2:]))
+        elif line.startswith("= "):
+            results["played"] += line != "= 0 0"
+        elif line.startswith("- "):
+            results["refused"] += 1
+        else:
+            number, name = line.split(" ", 1)
+            case = int(number)
+    return case, name
+
+
+def run(program, files, batch, folder):
     """Play the cases and go on after one that ends the program."""
     faults = []
     results = collections.Counter()
-    end = first + count
+    first, end = batch
     while first < end:
         work = pathlib.Path(tempfile.mkdtemp(dir=folder))
         command = [program, work, first, end - first, *files]
         got = subprocess.run(
             [str(v) for v in command], capture_output=True, text=True
         )
-        case = name = None
-        for line in got.stdout.split("\n"):
-            if not line:
-                continue
-            if line.startswith("! "):
-                faults.append((case, name, line[2:]))
-            elif line.startswith("= "):
-                results["played"] += line != "= 0 0"
-            elif line.startswith("- "):
-                results["refused"] += 1
-            else:
-                number, name = line.split(" ", 1)
-                case = int(number)
+        case, name = _read_events(got, faults, results)
         if got.returncode == 0:
             break
         if case is None:
@@ -234,7 +230,7 @@ def summaries(faults):
         yield f"{len(cases):5} {key}\n      {some}"
 
 
-def main():
+def _arguments():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cases", type=int, default=3000)
     parser.add_argument("--first", type=int, default=0)
@@ -247,6 +243,11 @@ def main():
         build = ["cargo", "build", "--release", "--example", "hostile"]
         subprocess.run(build, cwd=ROOT, check=True)
         program = ROOT / "target/release/examples/hostile"
+    return options, program
+
+
+def main():
+    options, program = _arguments()
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         (folder / "seeds").mkdir()
@@ -256,7 +257,9 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
             last = options.first + options.cases
             work = [
-                pool.submit(run, program, files, n, min(STEP, last - n), folder)
+                pool.submit(
+                    run, program, files, (n, min(n + STEP, last)), folder
+                )
                 for n in range(options.first, last, STEP)
             ]
             for w in work:

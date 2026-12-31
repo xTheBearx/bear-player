@@ -40,12 +40,13 @@ fn partition(i: usize) -> (usize, usize) {
                 18..=21 | 27..=30 => distance > 0,
                 _ => false,
             };
-            if sent {
-                if n == i {
-                    return (angle, distance);
-                }
-                n += 1
+            if !sent {
+                continue;
             }
+            if n == i {
+                return (angle, distance);
+            }
+            n += 1
         }
     }
     (0, 1)
@@ -98,6 +99,22 @@ impl Worker<'_> {
                 shift = 6
             }
         }
+        let list = self.copy_neighbors(u, most, large);
+        let mut v = if index < most { list[index] } else { list[0] };
+        if !merge {
+            v = (v.snap(shift) + delta.map(|v| v << shift)).wrap()
+        }
+        if large {
+            remember(&mut self.state.copies, v, |a, b| a == b)
+        }
+        let m = Motion {
+            v: [v, Vector::ZERO],
+            ..Motion::INTRA
+        };
+        self.store(u.area(), m);
+        self.plan = Plan::Copy(v)
+    }
+    fn copy_neighbors(&self, u: &Cu, most: usize, large: bool) -> [Vector; 8] {
         // Neighbours on the left and above come first, then earlier vectors.
         let mut list = [Vector::ZERO; 8];
         let mut count = 0;
@@ -122,19 +139,7 @@ impl Worker<'_> {
                 count += 1
             }
         }
-        let mut v = if index < most { list[index] } else { list[0] };
-        if !merge {
-            v = (v.snap(shift) + delta.map(|v| v << shift)).wrap()
-        }
-        if large {
-            remember(&mut self.state.copies, v, |a, b| a == b)
-        }
-        let m = Motion {
-            v: [v, Vector::ZERO],
-            ..Motion::INTRA
-        };
-        self.store(u.area(), m);
-        self.plan = Plan::Copy(v)
+        list
     }
     pub fn store(&mut self, area: [usize; 4], m: Motion) {
         Side::fill(&mut self.pic.motion, self.side.cols, area, m)
@@ -198,26 +203,9 @@ impl Worker<'_> {
         })
     }
     /// Prediction of a sent vector, H.266 8.5.2.8.
-    fn predicted(&self, u: &Cu, l: usize, index: usize, shift: u32, choice: usize) -> Vector {
+    fn predicted(&self, u: &Cu, (l, index): (usize, usize), shift: u32, choice: usize) -> Vector {
         let poc = self.refs.list[l][index].poc;
-        let (x, y) = (u.x as isize, u.y as isize);
-        let (w, h) = (u.w as isize, u.h as isize);
-        let first = |places: &[(isize, isize)]| {
-            places
-                .iter()
-                .find_map(|&(x, y)| self.towards(&self.motion(x, y, INTER)?, l, poc))
-                .map(|v| v.snap(shift))
-        };
-        let a = first(&[(x - 1, y + h), (x - 1, y + h - 1)]);
-        let b = first(&[(x + w, y - 1), (x + w - 1, y - 1), (x - 1, y - 1)]);
-        let mut list = [Vector::ZERO; 2];
-        let mut n = 0;
-        for v in a.into_iter().chain(b) {
-            if n == 0 || list[0] != v {
-                list[n] = v;
-                n += 1
-            }
-        }
+        let (mut list, mut n) = self.predicted_neighbors(u, l, poc, shift);
         if n > choice {
             return list[choice];
         }
@@ -238,13 +226,34 @@ impl Worker<'_> {
         }
         list[choice]
     }
+    fn predicted_neighbors(&self, u: &Cu, l: usize, poc: i32, shift: u32) -> ([Vector; 2], usize) {
+        let (x, y) = (u.x as isize, u.y as isize);
+        let (w, h) = (u.w as isize, u.h as isize);
+        let first = |places: &[(isize, isize)]| {
+            places
+                .iter()
+                .find_map(|&(x, y)| self.towards(&self.motion(x, y, INTER)?, l, poc))
+                .map(|v| v.snap(shift))
+        };
+        let a = first(&[(x - 1, y + h), (x - 1, y + h - 1)]);
+        let b = first(&[(x + w, y - 1), (x + w - 1, y - 1), (x - 1, y - 1)]);
+        let mut list = [Vector::ZERO; 2];
+        let mut n = 0;
+        for v in a.into_iter().chain(b) {
+            if n == 0 || list[0] != v {
+                list[n] = v;
+                n += 1
+            }
+        }
+        (list, n)
+    }
     /// Motion of the same place in an earlier picture, H.266 8.5.2.11.
     pub fn temporal(&self, u: &Cu, l: usize, index: usize) -> Option<Vector> {
         if !self.h.temporal || u.w * u.h <= 32 {
             return None;
         }
         self.below_right(u, l, index)
-            .or_else(|| self.collocated(u.x + u.w / 2, u.y + u.h / 2, l, index, false))
+            .or_else(|| self.collocated((u.x + u.w / 2, u.y + u.h / 2), l, index, false))
     }
     pub fn below_right(&self, u: &Cu, l: usize, index: usize) -> Option<Vector> {
         let (x, y) = (u.x + u.w, u.y + u.h);
@@ -252,14 +261,13 @@ impl Worker<'_> {
         if u.y >> self.s.ctb != y >> self.s.ctb || x >= right || y >= bottom {
             return None;
         }
-        self.collocated(x, y, l, index, false)
+        self.collocated((x, y), l, index, false)
     }
     /// Motion at a place of the collocated picture, scaled for a reference
     /// of this picture, H.266 8.5.2.12.
     pub fn collocated(
         &self,
-        x: usize,
-        y: usize,
+        (x, y): (usize, usize),
         l: usize,
         index: usize,
         subblock: bool,
@@ -267,18 +275,7 @@ impl Worker<'_> {
         let c = self.refs.collocated.as_deref()?;
         let (x, y) = (x & !7, y & !7);
         let m = &c.motion[c.cell(x, y)];
-        let k = match (m.refs[0] >= 0, m.refs[1] >= 0) {
-            (false, false) => return None,
-            (true, true) if subblock || self.refs.past => l,
-            (true, true) => self.sh.collocated.0 as usize,
-            (first, _) => {
-                let k = !first as usize;
-                if subblock && k != l && !self.refs.past {
-                    return None;
-                }
-                k
-            }
-        };
+        let k = self.motion_list(m, l, subblock)?;
         let block = (y >> c.ctb) * c.ctbs + (x >> c.ctb);
         let slice = c.slices.get(c.slice[block] as usize)?;
         let (poc, long) = slice.refs[k][m.refs[k] as usize];
@@ -293,6 +290,21 @@ impl Worker<'_> {
         } else {
             v.stretch(to, from)
         })
+    }
+    fn motion_list(&self, m: &Motion, l: usize, subblock: bool) -> Option<usize> {
+        let k = match (m.refs[0] >= 0, m.refs[1] >= 0) {
+            (false, false) => return None,
+            (true, true) if subblock || self.refs.past => l,
+            (true, true) => self.sh.collocated.0 as usize,
+            (first, _) => {
+                let k = !first as usize;
+                if subblock && k != l && !self.refs.past {
+                    return None;
+                }
+                k
+            }
+        };
+        Some(k)
     }
 }
 /// Move an entry to the end of a short history.

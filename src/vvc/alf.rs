@@ -211,6 +211,37 @@ fn class(sum: [u32; 4], count: u32, depth: usize) -> (usize, usize) {
     }
     (class, TURN[first * 2 + (second >> 1)] as usize)
 }
+mod region;
+use region::source;
+#[derive(Clone, Copy)]
+struct Region {
+    size: (usize, usize),
+    from: usize,
+    bound: usize,
+    depth: usize,
+}
+struct Band {
+    size: usize,
+    top: usize,
+    last: usize,
+}
+impl Band {
+    fn limit(&self, dy: usize, luma: bool) -> usize {
+        let size = self.size;
+        let last = self.last;
+        if luma {
+            if last <= size - 4 {
+                usize::MAX / 2
+            } else {
+                size - 4
+            }
+        } else if last < size - 4 {
+            usize::MAX / 2
+        } else {
+            (size >> dy) - 2
+        }
+    }
+}
 impl Frame<'_> {
     pub fn alf(&mut self, row: usize, strips: &mut Strips) {
         if !self.s.alf {
@@ -232,81 +263,19 @@ impl Frame<'_> {
                 continue;
             }
             for a in self.areas(x, row) {
-                self.adapt(&v, &slices[slice as usize], a, row, strips)
+                self.adapt((&v, &slices[slice as usize]), a, row, strips)
             }
         }
         self.pic.slices = slices
     }
-    /// Split a tree block at virtual boundaries.
-    fn areas(&self, cx: usize, cy: usize) -> Vec<Area> {
-        let cols = self.pic.ctbs;
-        let rows = self.pic.slice.len() / cols;
-        let block = cy * cols + cx;
-        let size = 1 << self.s.ctb;
-        let shut = |x: usize, y: usize| {
-            // One tree block further to avoid negative places.
-            (1..=cols).contains(&x)
-                && (1..=rows).contains(&y)
-                && !self.joined(block, (y - 1) * cols + x - 1, false)
-        };
-        let split = |at: usize, end: usize, bounds: &[usize], outer: [bool; 2]| {
-            let mut list = vec![];
-            let mut start = (at, outer[0] || bounds.contains(&at));
-            for &b in bounds {
-                if b > at && b < end {
-                    list.push(([start.0, b], [start.1, true]));
-                    start = (b, true)
-                }
-            }
-            let last = outer[1] || bounds.contains(&(at + size));
-            list.push(([start.0, end], [start.1, last]));
-            list
-        };
-        let p = &self.pic.planes[0];
-        let (x0, y0) = (cx * size, cy * size);
-        let (x1, y1) = ((x0 + size).min(p.w), (y0 + size).min(p.h));
-        let across = split(
-            x0,
-            x1,
-            &self.bounds[0],
-            [shut(cx, cy + 1), shut(cx + 2, cy + 1)],
-        );
-        let down = split(
-            y0,
-            y1,
-            &self.bounds[1],
-            [shut(cx + 1, cy), shut(cx + 1, cy + 2)],
-        );
-        // Only slices may leave out a corner.
-        let slices = &self.pic.slice;
-        let other = |x: usize, y: usize| {
-            !self.p.across_slices
-                && (1..=cols).contains(&x)
-                && (1..=rows).contains(&y)
-                && slices[(y - 1) * cols + x - 1] != slices[block]
-        };
-        let corner = [other(cx, cy), other(cx + 2, cy + 2)];
-        let mut list = Vec::with_capacity(1);
-        for &(y, dv) in &down {
-            for &(x, dh) in &across {
-                list.push(Area {
-                    x,
-                    y,
-                    closed: [dh, dv],
-                    corner: [
-                        corner[0] && x[0] == x0 && y[0] == y0 && !dh[0] && !dv[0],
-                        corner[1] && x[1] == x0 + size && y[1] == y0 + size && !dh[1] && !dv[1],
-                    ],
-                })
-            }
-        }
-        list
-    }
-    fn adapt(&mut self, v: &Choice, info: &SliceInfo, a: Area, row: usize, strips: &mut Strips) {
+    fn adapt(
+        &mut self,
+        (v, info): (&Choice, &SliceInfo),
+        a: Area,
+        row: usize,
+        strips: &mut Strips,
+    ) {
         let planes = self.pic.planes.len();
-        let plain = a.closed == [[false; 2]; 2] && a.corner == [false; 2];
-        let depth = self.s.depth;
-        let size = 1 << self.s.ctb;
         for c in 0..planes {
             let (dx, dy) = if c > 0 { (self.dx, self.dy) } else { (0, 0) };
             let area = Area {
@@ -318,62 +287,50 @@ impl Frame<'_> {
             if !v.on[c] && !crossing {
                 continue;
             }
-            let (w, h) = (area.x[1] - area.x[0], area.y[1] - area.y[0]);
-            let top = (row * size) >> dy;
-            // Rows of tree blocks are separated by a line inside.
-            let last = self.pic.planes[0].h - row * size;
             if v.on[c] {
-                let src = source(&strips.alf[c], &mut strips.patch, area, plain);
-                let p = &mut self.pic.planes[c];
-                let start = area.y[0] * p.stride + area.x[0];
-                let out = &mut p.data[start..];
-                let stride = p.stride;
-                let from = area.y[0] - top;
-                if c == 0 {
-                    let bound = if last <= size - 4 {
-                        usize::MAX / 2
-                    } else {
-                        size - 4
-                    };
-                    let set = v.set as usize;
-                    let own = set.checked_sub(16).and_then(|i| info.luma.get(i));
-                    luma::luma(
-                        (out, stride),
-                        (w, h),
-                        &src,
-                        (from, bound),
-                        (own.map(|f| &**f), set),
-                        depth,
-                    )
-                } else if let Some(t) = info
-                    .chroma
-                    .as_ref()
-                    .and_then(|f| f.chroma.get(v.other[c - 1] as usize))
-                {
-                    let bound = if last < size - 4 {
-                        usize::MAX / 2
-                    } else {
-                        (size >> dy) - 2
-                    };
-                    let clip = t.clip.map(|i| limit(i, depth));
-                    for y in 0..h {
-                        let (d, shift) = reach(y + from, bound);
-                        chroma_line(
-                            &mut out[y * stride..][..w],
-                            (src.d, src.at + y * src.stride, src.stride),
-                            d,
-                            &t.value,
-                            &clip,
-                            shift,
-                            ((1i32 << depth) - 1) as i16,
-                        )
-                    }
-                }
+                self.adapt_component((v, info), area, (c, row, dy), strips);
             }
-            if !crossing {
-                continue;
+            if crossing {
+                self.cross_component((v, info), (a, area), (c, row), strips);
             }
-            self.cross_component((v, info), (a, area), (c, row), strips);
+        }
+    }
+    fn band(&self, row: usize, dy: usize) -> Band {
+        let size = 1 << self.s.ctb;
+        let top = (row * size) >> dy;
+        // Rows of tree blocks are separated by a line inside.
+        let last = self.pic.planes[0].h - row * size;
+
+        Band { size, top, last }
+    }
+    fn adapt_component(
+        &mut self,
+        (v, info): (&Choice, &SliceInfo),
+        area: Area,
+        (c, row, dy): (usize, usize, usize),
+        strips: &mut Strips,
+    ) {
+        let band = self.band(row, dy);
+        let region = Region {
+            size: area.size(),
+            from: area.y[0] - band.top,
+            bound: band.limit(dy, c == 0),
+            depth: self.s.depth,
+        };
+        let src = source(&strips.alf[c], &mut strips.patch, area);
+        let p = &mut self.pic.planes[c];
+        let start = area.y[0] * p.stride + area.x[0];
+        let output = (&mut p.data[start..], p.stride);
+        if c == 0 {
+            let set = v.set as usize;
+            let own = set.checked_sub(16).and_then(|i| info.luma.get(i));
+            luma::luma(output, region, &src, (own.map(|f| &**f), set))
+        } else if let Some(t) = info
+            .chroma
+            .as_ref()
+            .and_then(|f| f.chroma.get(v.other[c - 1] as usize))
+        {
+            chroma(output, region, &src, t)
         }
     }
     fn cross_component(
@@ -383,26 +340,59 @@ impl Frame<'_> {
         (c, row): (usize, usize),
         strips: &mut Strips,
     ) {
-        let (dx, dy) = (self.dx, self.dy);
-        let depth = self.s.depth;
-        let size = 1 << self.s.ctb;
-        let last = self.pic.planes[0].h - row * size;
-        let top = (row * size) >> dy;
-        let plain = a.closed == [[false; 2]; 2] && a.corner == [false; 2];
-        let (w, h) = (area.x[1] - area.x[0], area.y[1] - area.y[0]);
+        let band = self.band(row, self.dy);
         let Some(f) = info.cross[c - 1]
             .as_ref()
             .and_then(|f| f.cross[c - 1].get(v.cross[c - 1] as usize - 1))
         else {
             return;
         };
-        let src = source(&strips.alf[0], &mut strips.patch, a, plain);
-        let bound = if last <= size - 4 {
-            usize::MAX / 2
-        } else {
-            size - 4
-        };
+        let src = source(&strips.alf[0], &mut strips.patch, a);
         let p = &mut self.pic.planes[c];
+        let sub = (self.dx, self.dy);
+        let region = Cross {
+            band,
+            sub,
+            depth: self.s.depth,
+            area,
+        };
+        region.apply(p, &src, f);
+    }
+}
+fn chroma((out, stride): (&mut [u16], usize), region: Region, src: &Source, t: &Taps<6>) {
+    let Region {
+        size: (w, h),
+        depth,
+        bound,
+        from,
+    } = region;
+    let clip = t.clip.map(|i| limit(i, depth));
+    for y in 0..h {
+        let (d, shift) = reach(y + from, bound);
+        chroma_line(
+            &mut out[y * stride..][..w],
+            (src.d, src.at + y * src.stride, src.stride),
+            d,
+            &t.value,
+            &clip,
+            shift,
+            ((1i32 << depth) - 1) as i16,
+        )
+    }
+}
+struct Cross {
+    band: Band,
+    sub: (usize, usize),
+    depth: usize,
+    area: Area,
+}
+impl Cross {
+    fn apply(&self, p: &mut Plane, src: &Source, f: &[i16; 7]) {
+        let (dx, dy) = self.sub;
+        let (top, size) = (self.band.top, self.band.size);
+        let bound = self.band.limit(dy, true);
+        let (area, depth) = (self.area, self.depth);
+        let (w, h) = area.size();
         for y in 0..h {
             let luma = (y + area.y[0] - top) << dy;
             if dy == 0 && (luma == size - 3 || luma == size - 4) {
@@ -426,42 +416,18 @@ impl Frame<'_> {
 fn limit(i: u8, depth: usize) -> i16 {
     (1i32 << (depth - [0, 3, 5, 7][i as usize & 3])).min(i16::MAX as i32) as i16
 }
-/// Samples of an area, or a copy with all that is beyond its limits replaced.
-fn source<'a>(strip: &'a Strip, patch: &'a mut Vec<u16>, a: Area, plain: bool) -> Source<'a> {
-    if plain {
-        return Source {
-            d: &strip.data,
-            at: strip.at(a.x[0], a.y[0]),
-            stride: strip.stride,
-        };
-    }
-    const M: usize = 4;
-    let (w, h) = (a.x[1] - a.x[0], a.y[1] - a.y[0]);
-    let stride = w + 2 * M;
-    patch.resize(stride * (h + 2 * M), 0);
-    let start = strip.at(a.x[0], a.y[0]) - M * strip.stride - M;
-    for (y, out) in patch.chunks_exact_mut(stride).enumerate() {
-        let mut from = y;
-        if a.closed[1][0] {
-            from = from.max(M)
-        }
-        if a.closed[1][1] {
-            from = from.min(M + h - 1)
-        }
-        out.copy_from_slice(&strip.data[start + from * strip.stride..][..stride]);
-        if a.closed[0][0] || a.corner[0] && y < M {
-            let v = out[M];
-            out[..M].fill(v)
-        }
-        if a.closed[0][1] || a.corner[1] && y >= M + h {
-            let v = out[M + w - 1];
-            out[M + w..].fill(v)
-        }
-    }
-    Source {
-        d: patch,
-        at: M * stride + M,
-        stride,
-    }
-}
 mod luma;
+
+#[test]
+fn last_row_luma_and_chroma_bounds_differ_at_exactly_four_lines() {
+    let band = Band {
+        top: 0,
+        size: 64,
+        last: 60,
+    };
+    assert_eq!(band.limit(1, true), usize::MAX / 2);
+    assert_eq!(band.limit(1, false), 30);
+    let band = Band { last: 61, ..band };
+    assert_eq!(band.limit(1, true), 60);
+    assert_eq!(band.limit(0, false), 62);
+}

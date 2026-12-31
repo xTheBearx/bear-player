@@ -38,6 +38,22 @@ def survey_artifact():
 
 
 class SurveyCoverageTests(unittest.TestCase):
+    def test_native_reference_commands_are_bounded(self):
+        for tool in ("ffmpeg", "ffprobe", "survey"):
+            with patch.object(compat.sp, "run") as run:
+                compat.run([tool, "media"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 400)
+
+    def test_reference_timeouts_fail_the_named_case(self):
+        case = {"name": "fragment.mp4", "path": Path("video")}
+        for tool in ("ffmpeg", "ffprobe", "survey"):
+            error = subprocess.TimeoutExpired([tool, "video"], 400)
+            with patch.object(compat, "_compare", side_effect=error):
+                row = compat.compare(case, Path("."))
+            self.assertFalse(row["ok"])
+            self.assertEqual(row["name"], case["name"])
+            self.assertIn(tool + " timed out", row["error"])
+
     def test_only_the_non_test_survey_binary_is_accepted(self):
         survey = survey_artifact()
         answer = coverage.survey_binary(survey + "\n" + artifact("lib"))
@@ -229,7 +245,8 @@ end_of_record
                 coverage.binaries(incomplete)
 
     def test_only_workspace_player_crates_receive_instrumentation(self):
-        crates = ["bear_player", "survey", "build_script_build", "dependency"]
+        local = ["bear_player", "survey", "repair", "rgb", "seek"]
+        crates = [*local, "build_script_build", "dependency", "pcm"]
         for name in crates:
             args = ["wrapper", "rustc", "--crate-name", name]
             with (
@@ -240,7 +257,7 @@ end_of_record
             command = run.call_args.args[1]
             self.assertEqual(
                 "instrument-coverage" in command,
-                name in ("bear_player", "survey"),
+                name in local,
             )
 
     def test_missing_llvm_tools_and_omitted_base_fail(self):

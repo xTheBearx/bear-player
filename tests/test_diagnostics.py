@@ -7,8 +7,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import av1_matrix
 import desktop_check
 import graphics
+import lossless
+import quick
+import stumble
 import sync
 import threads
 
@@ -74,3 +78,53 @@ class DeviceChecks(unittest.TestCase):
         self.assertEqual(early[1][1], "-0.06")
         self.assertEqual(late[1][1], "0.06")
         self.assertEqual(sync._audio_layout("aht.mkv", True)[-1], 202 / 48)
+
+
+class MatrixCases(unittest.TestCase):
+    def test_av1_delta_and_motion_modes_remain_distinct(self):
+        args = SimpleNamespace(full=True, motion=False, delta_lf=True)
+        with patch.object(av1_matrix, "check") as check:
+            av1_matrix.run_matrix(args, Path("."))
+            self.assertEqual(check.call_count, 18)
+            self.assertTrue(all(c.args[2].delta for c in check.call_args_list))
+            check.reset_mock()
+            args.delta_lf, args.motion = False, True
+            with self.assertRaises(SystemExit) as outcome:
+                av1_matrix.run_matrix(args, Path("."))
+            self.assertEqual(outcome.exception.code, 0)
+            effects = [c.args[2].motion for c in check.call_args_list]
+            self.assertEqual(effects, ["rotate", "zoom", "pan"])
+
+    def test_lossless_fixture_count_and_alpha_removal(self):
+        self.assertEqual(len(lossless.CASES), 111)
+        frames = b"Y" * 6 + b"A" * 4 + b"Z" * 6 + b"B" * 4
+        self.assertEqual(
+            lossless._strip_alpha(frames, "2x2", "yuva420p"),
+            b"Y" * 6 + b"Z" * 6,
+        )
+
+    def test_unequal_playback_durations_are_intentional(self):
+        self.assertEqual(len(stumble.JOBS), 16)
+        self.assertIn(
+            "d=6 -f lavfi -i sine=f=440:r=48000:d=2", stumble.JOBS["sound-ends"]
+        )
+        self.assertIn(
+            "d=2 -f lavfi -i sine=f=440:r=48000:d=6",
+            stumble.JOBS["picture-ends"],
+        )
+
+    def test_worker_rejects_a_zero_test_result(self):
+        self.assertEqual(len(quick.JOBS), 30)
+        programs = ("library", "desktop", "player")
+        done = SimpleNamespace(returncode=0, stdout="0 passed", stderr="")
+        with patch.object(quick.subprocess, "run", return_value=done) as run:
+            result = quick._check("avc.mkv", ".", "sample.srt", programs)
+            self.assertIn("sample.srt", run.call_args_list[0].args[0])
+            self.assertFalse(result[1])
+            done.stdout = "test result: ok. 1 passed"
+            name = next(iter(quick.ISOLATED))
+            result = quick._check(name, ".", "sample.srt", programs)
+            self.assertTrue(result[1])
+            self.assertEqual(
+                run.call_args.kwargs["env"]["BEAR_TEST_WORKER"], "player"
+            )

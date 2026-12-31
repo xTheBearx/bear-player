@@ -651,6 +651,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/mpeg4/h263/header.rs`](../src/mpeg4/h263/header.rs) | H.263 baseline, extended, Intel and Spark picture headers. |
 | [`src/mpeg4/h263/preview.rs`](../src/mpeg4/h263/preview.rs) | Read and restore adjacent macroblock state for overlapped prediction. |
 | [`src/mpeg4/h263.rs`](../src/mpeg4/h263.rs) | H.263 with the annexes of its later versions, and Sorenson Spark. |
+| [`src/mpeg4/headers/encoder.rs`](../src/mpeg4/headers/encoder.rs) | Encoder signatures and decoder compatibility flags. |
 | [`src/mpeg4/headers/layer.rs`](../src/mpeg4/headers/layer.rs) | Video object layer geometry, matrices and coding tools. |
 | [`src/mpeg4/headers/picture.rs`](../src/mpeg4/headers/picture.rs) | Video object plane headers, timing and resynchronisation markers. |
 | [`src/mpeg4/headers/tests.rs`](../src/mpeg4/headers/tests.rs) | Check layer and picture parsing, including state on incomplete bitstreams. |
@@ -661,11 +662,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/mpeg4/layer/vectors.rs`](../src/mpeg4/layer/vectors.rs) | Bidirectional and global motion vector derivation. |
 | [`src/mpeg4/layer.rs`](../src/mpeg4/layer.rs) | Macroblocks of MPEG-4 Part 2, whole or in partitions. |
 | [`src/mpeg4/mod.rs`](../src/mpeg4/mod.rs) | The family of video formats around H.263: MPEG-4 Part 2 (Xvid, DivX), H.263 with its later annexes, Sorenson Spark, and the MPEG-4 variants of Microsoft up to Windows Media Video 8. |
+| [`src/mpeg4/motion/fields.rs`](../src/mpeg4/motion/fields.rs) | Prediction of luma and chroma for each interlaced field. |
 | [`src/mpeg4/motion/filters.rs`](../src/mpeg4/motion/filters.rs) | Fractional motion filters for half, quarter and sixteenth samples. |
 | [`src/mpeg4/motion/global.rs`](../src/mpeg4/motion/global.rs) | Affine sprite motion and global translation. |
 | [`src/mpeg4/motion.rs`](../src/mpeg4/motion.rs) | Motion compensation: half and quarter sample filters, fields, overlapped blocks and global motion. |
 | [`src/mpeg4/ms/coefficients.rs`](../src/mpeg4/ms/coefficients.rs) | Decode MS-MPEG4 blocks and predict DC from earlier samples. |
 | [`src/mpeg4/ms/header.rs`](../src/mpeg4/ms/header.rs) | Picture configuration, header fields and slice counts for MS-MPEG4 and WMV. |
+| [`src/mpeg4/ms/runs.rs`](../src/mpeg4/ms/runs.rs) | Microsoft run-level codes and explicit escape lengths. |
+| [`src/mpeg4/ms/windows.rs`](../src/mpeg4/ms/windows.rs) | Windows macroblocks, vector selection and half-block transforms. |
 | [`src/mpeg4/ms.rs`](../src/mpeg4/ms.rs) | Microsoft's variants: MS-MPEG4 1 to 3 and Windows Media Video 7 and 8. |
 | [`src/mpeg4/predictors.rs`](../src/mpeg4/predictors.rs) | Per-block quantizers, neighbour access and predictor state. |
 | [`src/mpeg4/reconstruct.rs`](../src/mpeg4/reconstruct.rs) | Picture reconstruction, filtering, concealment and presentation. |
@@ -674,6 +678,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/mpeg4/tables.rs`](../src/mpeg4/tables.rs) | Numbers that the formats prescribe. |
 | [`src/mpeg4/texture.rs`](../src/mpeg4/texture.rs) | Coefficients: their codes, prediction and scaling. |
 | [`src/mpeg4/transform.rs`](../src/mpeg4/transform.rs) | Inverse transforms of the MPEG-4 family. |
+| [`src/mpeg4/x8/coefficients.rs`](../src/mpeg4/x8/coefficients.rs) | Windows X8 run codes, quantization and scan order. |
 | [`src/mpeg4/x8/edges.rs`](../src/mpeg4/x8/edges.rs) | Collect and extend edge pixels for directional WMV8 predictions. |
 | [`src/mpeg4/x8.rs`](../src/mpeg4/x8.rs) | The other kind of intra pictures in Windows Media Video 8, whose blocks are predicted from the pixels around them. |
 | [`src/network.rs`](../src/network.rs) | Open remote media and stream radio packets through bounded buffers. |
@@ -719,6 +724,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/qmf.rs`](../src/qmf.rs) | Synthesis window and offset tables for quadrature mirror filtering. |
 | [`src/range.rs`](../src/range.rs) | Boolean decoder of VP8 (RFC 6386 section 7) and VP9 (section 9.2). |
 | [`src/repair/avc/pictures.rs`](../src/repair/avc/pictures.rs) | Refine reference counts, weighting, quantizers and crop from decoded AVC pictures. |
+| [`src/repair/avc/ranking.rs`](../src/repair/avc/ranking.rs) | Rank frame numbering and candidate H.264 headers before decoding any pixels. |
 | [`src/repair/avc/trials.rs`](../src/repair/avc/trials.rs) | Size H.264 repair workspaces and keep parallel trials in priority order. |
 | [`src/repair/avc.rs`](../src/repair/avc.rs) | Find the parameters of H.264 pictures from the pictures alone. |
 | [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
@@ -733,6 +739,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/depth/report.rs`](../src/repair/depth/report.rs) | Describe evidence separately from whether a second output is viable. |
 | [`src/repair/depth/verify.rs`](../src/repair/depth/verify.rs) | Verify the staged repair with the player's readers before publication. |
 | [`src/repair/depth.rs`](../src/repair/depth.rs) | Carry HEVC depth decisions with one repair, never across recordings. |
+| [`src/repair/guess/timing.rs`](../src/repair/guess/timing.rs) | Estimate recording rates from the longest uninterrupted packet run. |
 | [`src/repair/guess.rs`](../src/repair/guess.rs) | Tracks described from settings that were found rather than given: in the media data, in its remains, or by trying. |
 | [`src/repair/hdr/static_hdr.rs`](../src/repair/hdr/static_hdr.rs) | Preserve mastering display and content light level SEI and their MP4 forms. |
 | [`src/repair/hdr.rs`](../src/repair/hdr.rs) | Keep surviving HEVC colour metadata without deriving HDR from bit depth. |
@@ -754,6 +761,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/scan/units.rs`](../src/repair/scan/units.rs) | Distinguish start codes from similarly sized MP4 units. |
 | [`src/repair/scan.rs`](../src/repair/scan.rs) | A map of the parts of a file that hold media data, whatever its name or its first bytes say. |
 | [`src/repair/settings.rs`](../src/repair/settings.rs) | Choose matching track descriptions before collecting movie packets. |
+| [`src/repair/sound/gaps.rs`](../src/repair/sound/gaps.rs) | Locate sound between self-contained JPEG or ProRes pictures. |
+| [`src/repair/sound/samples.rs`](../src/repair/sound/samples.rs) | Identify the byte order, bit depth and channel count of raw PCM. |
 | [`src/repair/sound.rs`](../src/repair/sound.rs) | Recognise sound between pictures, or in a file of its own. |
 | [`src/repair/tests.rs`](../src/repair/tests.rs) | Rebuild media indexes and reject noise without leaving partial files. |
 | [`src/repair/wrap/assemble.rs`](../src/repair/wrap/assemble.rs) | Interleave recovered stretches once and feed packets to both files. |
@@ -857,6 +866,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/vp9/transform.rs`](../src/vp9/transform.rs) | Inverse transforms (section 8.7). |
 | [`src/vvc/affine.rs`](../src/vvc/affine.rs) | Units with motion that varies inside them, H.266 8.5.5. |
 | [`src/vvc/alf/luma.rs`](../src/vvc/alf/luma.rs) | Choose and rotate a luma filter for each 4x4 block. |
+| [`src/vvc/alf/region.rs`](../src/vvc/alf/region.rs) | Split tree blocks at virtual boundaries and extend missing neighbours. |
 | [`src/vvc/alf.rs`](../src/vvc/alf.rs) | Adaptive loop filter with its use of luma for chroma, H.266 8.8.5. |
 | [`src/vvc/aps.rs`](../src/vvc/aps.rs) | Adaptation parameter sets: loop filter coefficients, the luma mapping and scaling lists, H.266 7.3.2.6 and 7.3.2.18 to 7.3.2.20. |
 | [`src/vvc/cabac.rs`](../src/vvc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.266 9.3.4.3. |
@@ -886,6 +896,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/vvc/residual/plain.rs`](../src/vvc/residual/plain.rs) | Coefficients coded without a transform. |
 | [`src/vvc/residual.rs`](../src/vvc/residual.rs) | Transform coefficient levels, H.266 7.3.11.11 and 9.3.4.2.6 to 9.3.4.2.10. |
 | [`src/vvc/samples/resample.rs`](../src/vvc/samples/resample.rs) | Reference resampling and reduced-precision search windows. |
+| [`src/vvc/samples/tests.rs`](../src/vvc/samples/tests.rs) | Reference interpolation and edge handling tests. |
+| [`src/vvc/samples/window.rs`](../src/vvc/samples/window.rs) | Bounded reference reads with edge extension and panorama wrapping. |
 | [`src/vvc/samples.rs`](../src/vvc/samples.rs) | Samples of reference pictures at fractional positions, H.266 8.5.6.3, and the ways to join two predictions, 8.5.6.6 and 8.5.7.2. |
 | [`src/vvc/sao.rs`](../src/vvc/sao.rs) | Sample adaptive offset, H.266 8.8.4. |
 | [`src/vvc/show.rs`](../src/vvc/show.rs) | Finished pictures: gaps, output and a description, and the packets that containers store. |
@@ -898,6 +910,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/vvc/taps.rs`](../src/vvc/taps.rs) | Filters for positions between samples, H.266 tables 27 to 35: for equal sizes, for references about 1.5 times and for those about twice as large. |
 | [`src/vvc/tests.rs`](../src/vvc/tests.rs) | Exercise VVC picture decoding and recovery with reference streams. |
 | [`src/vvc/texture/prediction.rs`](../src/vvc/texture/prediction.rs) | Intra prediction of luma and chroma with available neighbours. |
+| [`src/vvc/texture/quantization.rs`](../src/vvc/texture/quantization.rs) | Sample addition, inverse quantization and matrix selection. |
 | [`src/vvc/texture/reconstruction.rs`](../src/vvc/texture/reconstruction.rs) | Inverse quantization, transforms and reconstruction of each piece. |
 | [`src/vvc/texture.rs`](../src/vvc/texture.rs) | Transform units, H.266 7.3.11.9 and 7.3.11.10, their residuals, 8.7.2 to 8.7.4, and the reconstruction of units. |
 | [`src/vvc/transform.rs`](../src/vvc/transform.rs) | Inverse transforms, H.266 8.7.4. |
@@ -1022,6 +1035,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_codec_parity.py`](../tests/test_codec_parity.py) | Prove the old and new decoder comparison catches output and error changes. |
 | [`tests/test_codec_vectors.py`](../tests/test_codec_vectors.py) | Verify bit-level boundaries used by the independent codec fixtures. |
 | [`tests/test_coverage.py`](../tests/test_coverage.py) | Guard line counting, Git diff selection and missing coverage inputs. |
+| [`tests/test_coverage_scenarios.py`](../tests/test_coverage_scenarios.py) | Keep non-interactive player coverage tied to real, successful workloads. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_diagnostics.py`](../tests/test_diagnostics.py) | Exercise CLI reports with no graphics device or physical display. |
 | [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
@@ -1031,6 +1045,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, lint failures and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
 | [`tests/test_release.py`](../tests/test_release.py) | Exercise release metadata and verification using local package fixtures. |
+| [`tests/test_repair_encoders.py`](../tests/test_repair_encoders.py) | Keep optional encoding separate from independent decoding. |
 | [`tests/test_restless.py`](../tests/test_restless.py) | The menu and focus stress driver requires a real completion signal. |
 | [`tests/test_rtp_video.py`](../tests/test_rtp_video.py) | Check late UDP joins without depending on socket or build timing. |
 | [`tests/test_rust_graph.py`](../tests/test_rust_graph.py) | Exercise module discovery, dependency direction and cycle evidence. |
@@ -1053,7 +1068,8 @@ changing an opening description. Edit the source for changes below.
 | [`tests/wma_cases/fixtures.py`](../tests/wma_cases/fixtures.py) | Inventory SDK formats and generate, capture or verify each fixture. |
 | [`tests/wma_corpus.py`](../tests/wma_corpus.py) | Replay original Windows encoder test signals from a local WaxFlow checkout. |
 | [`tools/code_map.py`](../tools/code_map.py) | Build the source index from opening descriptions and check its freshness. |
-| [`tools/coverage.py`](../tools/coverage.py) | Measure Rust lines exercised by unit tests and complete codec playback. |
+| [`tools/coverage.py`](../tools/coverage.py) | Measure Rust line coverage from unit tests and real playback scenarios. |
+| [`tools/coverage_scenarios.py`](../tools/coverage_scenarios.py) | Run isolated coverage workloads with prebuilt programs. |
 | [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and Clippy diagnostics across Cargo targets. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |
 | [`tools/release.py`](../tools/release.py) | Assemble changes and verify release artifacts and test records. |

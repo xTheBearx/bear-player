@@ -73,6 +73,32 @@ impl PaletteMap {
         }
         runs
     }
+    fn omitted(
+        &self,
+        state: &Run,
+        (i, from, at): (usize, usize, usize),
+        runs: &[(bool, bool); 16],
+    ) -> usize {
+        // The same colour would have continued the last run.
+        let before = self.place(i - 1);
+        let was_above = if i > from {
+            runs[i - from - 1].1
+        } else {
+            state.before_above
+        };
+        let taken = if was_above {
+            at.checked_sub(self.across).map_or(u8::MAX, |a| self.map[a])
+        } else {
+            self.map[before]
+        };
+        taken as usize
+    }
+
+    fn next_index(&self, c: &mut Cabac, state: &mut Run) {
+        let range = self.last - !state.first as usize;
+        state.index = if range > 0 { c.truncated(range) } else { 0 };
+        state.first = false;
+    }
     fn indices(
         &mut self,
         c: &mut Cabac,
@@ -89,23 +115,10 @@ impl PaletteMap {
                 continue;
             }
             if self.last > 0 && !copy {
-                let range = self.last - !state.first as usize;
-                state.index = if range > 0 { c.truncated(range) } else { 0 };
-                state.first = false;
+                self.next_index(c, state);
                 if i > 0 {
-                    // The same colour would have continued the last run.
-                    let before = self.place(i - 1);
-                    let was_above = if i > from {
-                        runs[i - from - 1].1
-                    } else {
-                        state.before_above
-                    };
-                    let taken = if was_above {
-                        at.checked_sub(self.across).map_or(u8::MAX, |a| self.map[a])
-                    } else {
-                        self.map[before]
-                    };
-                    state.index += (state.index >= taken as usize) as usize
+                    let taken = self.omitted(state, (i, from, at), runs);
+                    state.index += (state.index >= taken) as usize;
                 }
                 if state.index > self.last {
                     return None;
@@ -143,40 +156,60 @@ impl PaletteMap {
         Some(())
     }
 }
+
+fn retain_colours(colours: &mut Vec<Colour>, list: Vec<Colour>, used: Vec<bool>, room: usize) {
+    for (v, used) in list.into_iter().zip(used) {
+        if !used && colours.len() < room {
+            colours.push(v)
+        }
+    }
+}
 impl Worker<'_> {
-    pub fn palette_unit(&mut self, u: &mut Cu) -> Option<()> {
-        let (tree, chroma) = (u.tree, u.tree == Tree::Chroma);
-        // Luma and chroma share colours unless the whole slice has two trees.
-        let shared = tree != Tree::Single && !self.dual();
-        let parts = match tree {
-            Tree::Single => 0..self.s.planes(),
-            Tree::Luma => 0..1,
-            Tree::Chroma => 1..3,
-        };
-        let most = if tree == Tree::Single { 31 } else { 15 };
-        let list = std::mem::take(&mut self.state.palette.lists[(chroma && !shared) as usize]);
-        let (mut colours, used) = self.palette_colours(&list, most, parts.clone())?;
-        let escapes = colours.is_empty() || self.c.bypass();
-        let last = colours.len() + escapes as usize - 1;
+    fn palette_size(&self, u: &Cu) -> (usize, usize) {
+        let chroma = u.tree == Tree::Chroma;
+        let (dx, dy) = (self.dx, self.dy);
+        if chroma {
+            (u.w >> dx, u.h >> dy)
+        } else {
+            (u.w, u.h)
+        }
+    }
+    fn palette_map(&mut self, u: &Cu, count: usize) -> Option<PaletteMap> {
+        let tree = u.tree;
+        let escapes = count == 0 || self.c.bypass();
+        let last = count + escapes as usize - 1;
         let turned = last > 0 && self.c.bin(TRANSPOSE);
         if escapes {
             self.escape_quantizers(tree)?;
         }
-        let (dx, dy) = (self.dx, self.dy);
-        let (w, h) = if chroma {
-            (u.w >> dx, u.h >> dy)
-        } else {
-            (u.w, u.h)
-        };
+        let (w, h) = self.palette_size(u);
         // Work on lines in scanning direction.
         let across = if turned { h } else { w };
-        let mut palette = PaletteMap {
+        let palette = PaletteMap {
             last,
             turned,
             across,
             map: vec![0; w * h],
             escaped: vec![[0; 3]; if escapes { w * h } else { 0 }],
         };
+        Some(palette)
+    }
+    fn palette_parts(&self, tree: Tree) -> Range<usize> {
+        match tree {
+            Tree::Single => 0..self.s.planes(),
+            Tree::Luma => 0..1,
+            Tree::Chroma => 1..3,
+        }
+    }
+    pub fn palette_unit(&mut self, u: &mut Cu) -> Option<()> {
+        let (tree, chroma) = (u.tree, u.tree == Tree::Chroma);
+        // Luma and chroma share colours unless the whole slice has two trees.
+        let shared = tree != Tree::Single && !self.dual();
+        let parts = self.palette_parts(tree);
+        let most = if tree == Tree::Single { 31 } else { 15 };
+        let list = std::mem::take(&mut self.state.palette.lists[(chroma && !shared) as usize]);
+        let (mut colours, used) = self.palette_colours(&list, most, parts.clone())?;
+        let mut palette = self.palette_map(u, colours.len())?;
         palette.decode(self, tree, parts.clone())?;
         self.no_residuals(u);
         self.finish_unit(u);
@@ -190,11 +223,7 @@ impl Worker<'_> {
         } else {
             31
         };
-        for (v, used) in list.into_iter().zip(used) {
-            if !used && colours.len() < room {
-                colours.push(v)
-            }
-        }
+        retain_colours(&mut colours, list, used, room);
         if !self.dual() {
             self.state.palette.lists[1] = vec![]
         }
@@ -202,13 +231,7 @@ impl Worker<'_> {
         Some(())
     }
 
-    fn palette_colours(
-        &mut self,
-        list: &[Colour],
-        most: usize,
-        parts: Range<usize>,
-    ) -> Option<(Vec<Colour>, Vec<bool>)> {
-        let depth = self.s.depth;
+    fn reuse_colours(&mut self, list: &[Colour], most: usize) -> Option<(Vec<Colour>, Vec<bool>)> {
         let mut used = vec![false; list.len()];
         let mut colours: Vec<Colour> = Vec::with_capacity(64);
         let mut i = 0;
@@ -222,6 +245,16 @@ impl Worker<'_> {
             colours.push(list[i]);
             i += 1
         }
+        Some((colours, used))
+    }
+    fn palette_colours(
+        &mut self,
+        list: &[Colour],
+        most: usize,
+        parts: Range<usize>,
+    ) -> Option<(Vec<Colour>, Vec<bool>)> {
+        let depth = self.s.depth;
+        let (mut colours, used) = self.reuse_colours(list, most)?;
         let reused = colours.len();
         if reused < most {
             let more = self.c.golomb(0)?;
@@ -247,18 +280,7 @@ impl Worker<'_> {
         }
         Some(())
     }
-    fn paint_colour(&mut self, u: &Cu, c: usize, palette: &PaletteMap, colours: &[Colour]) {
-        let chroma = u.tree == Tree::Chroma;
-        let depth = self.s.depth;
-        let (turned, across) = (palette.turned, palette.across);
-        let (map, escaped) = (&palette.map, &palette.escaped);
-        let (dx, dy) = (self.dx, self.dy);
-        let (w, h) = if chroma {
-            (u.w >> dx, u.h >> dy)
-        } else {
-            (u.w, u.h)
-        };
-        let (sx, sy) = if c > 0 && !chroma { (dx, dy) } else { (0, 0) };
+    fn escape_scale(&self, u: &Cu, c: usize) -> u64 {
         let quantiser = if c == 0 {
             u.unit.qp
         } else {
@@ -266,7 +288,15 @@ impl Worker<'_> {
         } as i32
             + self.s.low();
         let q = quantiser.max(self.s.min_skip_qp) as usize;
-        let scale = [40u64, 45, 51, 57, 64, 72][q % 6] << (q / 6);
+        [40u64, 45, 51, 57, 64, 72][q % 6] << (q / 6)
+    }
+    fn paint_colour(&mut self, u: &Cu, c: usize, palette: &PaletteMap, colours: &[Colour]) {
+        let chroma = u.tree == Tree::Chroma;
+        let depth = self.s.depth;
+        let (dx, dy) = (self.dx, self.dy);
+        let (w, h) = self.palette_size(u);
+        let (sx, sy) = if c > 0 && !chroma { (dx, dy) } else { (0, 0) };
+        let scale = self.escape_scale(u, c);
         let top = (1u64 << depth) - 1;
         let p = &mut self.pic.planes[c];
         let (px, py) = if c > 0 {
@@ -278,17 +308,35 @@ impl Worker<'_> {
             let row = &mut p.data[(py + y) * p.stride + px..][..w >> sx];
             for (x, v) in row.iter_mut().enumerate() {
                 let (x, y) = (x << sx, y << sy);
-                let at = if turned {
-                    x * across + y
-                } else {
-                    y * across + x
-                };
-                let i = map[at] as usize;
+                let at = palette.index(x, y);
+                let i = palette.map[at] as usize;
                 *v = match colours.get(i) {
                     Some(colour) => colour[c],
-                    None => ((escaped[at][c] as u64 * scale + 32) >> 6).min(top) as u16,
+                    None => ((palette.escaped[at][c] as u64 * scale + 32) >> 6).min(top) as u16,
                 }
             }
         }
     }
+}
+
+impl PaletteMap {
+    fn index(&self, x: usize, y: usize) -> usize {
+        let (turned, across) = (self.turned, self.across);
+        if turned {
+            x * across + y
+        } else {
+            y * across + x
+        }
+    }
+}
+#[test]
+fn predictor_keeps_unused_colours_in_original_order_until_full() {
+    let mut colours = vec![[4; 3], [1; 3]];
+    retain_colours(
+        &mut colours,
+        vec![[1; 3], [2; 3], [3; 3]],
+        vec![true, false, false],
+        3,
+    );
+    assert_eq!(colours, [[4; 3], [1; 3], [2; 3]]);
 }

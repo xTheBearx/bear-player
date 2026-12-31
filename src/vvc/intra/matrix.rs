@@ -4,19 +4,47 @@ use super::*;
 /// Matrix based prediction from a few averages of the border.
 pub fn matrix(
     b: &Border,
-    (w, h): (usize, usize),
+    (w, h, depth): (usize, usize, usize),
     (mode, turned): (usize, bool),
-    depth: usize,
-    out: &mut [u16],
-    stride: usize,
+    (out, stride): (&mut [u16], usize),
 ) {
     let class = match (w, h) {
         (4, 4) => 0,
         (4, _) | (_, 4) | (8, 8) => 1,
         _ => 2,
     };
-    let few = if class == 0 { 2 } else { 4 };
     let size = if class == 2 { 8 } else { 4 };
+    let (input, base, offset) = reduce_border(b, (w, h), turned, (class, depth));
+    let most = (1 << depth) - 1;
+    let mut small = [0i32; 64];
+    for (i, d) in small[..size * size].iter_mut().enumerate() {
+        let row: &[u8] = match class {
+            0 => &MIP_SMALL[mode][i],
+            1 => &MIP_MIDDLE[mode][i],
+            _ => &MIP_LARGE[mode][i],
+        };
+        let sum: i32 = row.iter().zip(&input).map(|(&m, &v)| m as i32 * v).sum();
+        *d = (((sum + offset) >> 6) + base).clamp(0, most)
+    }
+    if turned {
+        transpose(&mut small, size);
+    }
+    expand(b, (w, h), (&small, size), (out, stride));
+}
+fn transpose(small: &mut [i32; 64], size: usize) {
+    for y in 0..size {
+        for x in 0..y {
+            small.swap(y * size + x, x * size + y)
+        }
+    }
+}
+fn reduce_border(
+    b: &Border,
+    (w, h): (usize, usize),
+    turned: bool,
+    (class, depth): (usize, usize),
+) -> ([i32; 8], i32, i32) {
+    let few = if class == 0 { 2 } else { 4 };
     let reduce = |row: &[u16], out: &mut [i32]| {
         let n = row.len() / few;
         for (d, s) in out.iter_mut().zip(row.chunks_exact(n)) {
@@ -30,6 +58,10 @@ pub fn matrix(
     reduce(if turned { left } else { top }, first);
     reduce(if turned { top } else { left }, &mut second[..few]);
     let base = input[0];
+    let offset = normalize(&mut input, (base, depth), class, few);
+    (input, base, offset)
+}
+fn normalize(input: &mut [i32; 8], (base, depth): (i32, usize), class: usize, few: usize) -> i32 {
     let count = 2 * few - (class == 2) as usize;
     if class == 2 {
         for i in 0..7 {
@@ -41,28 +73,8 @@ pub fn matrix(
             *v -= base
         }
     }
-    let offset = 32 - 32 * input[..count].iter().sum::<i32>();
-    let most = (1 << depth) - 1;
-    let mut small = [0i32; 64];
-    for (i, d) in small[..size * size].iter_mut().enumerate() {
-        let row: &[u8] = match class {
-            0 => &MIP_SMALL[mode][i],
-            1 => &MIP_MIDDLE[mode][i],
-            _ => &MIP_LARGE[mode][i],
-        };
-        let sum: i32 = row.iter().zip(&input).map(|(&m, &v)| m as i32 * v).sum();
-        *d = (((sum + offset) >> 6) + base).clamp(0, most)
-    }
-    if turned {
-        for y in 0..size {
-            for x in 0..y {
-                small.swap(y * size + x, x * size + y)
-            }
-        }
-    }
-    expand(b, (w, h), (&small, size), (out, stride));
+    32 - 32 * input[..count].iter().sum::<i32>()
 }
-
 fn expand(
     b: &Border,
     (w, h): (usize, usize),
@@ -85,17 +97,40 @@ fn expand(
         }
     }
     if down > 1 {
-        for x in 0..w {
-            let mut before = b.top[x + 1] as i32;
-            for y in 0..size {
-                let v = out[((y + 1) * down - 1) * stride + x] as i32;
-                for i in 1..down {
-                    let sum = (down - i) as i32 * before + i as i32 * v;
-                    out[(y * down + i - 1) * stride + x] =
-                        ((sum + down as i32 / 2) >> down.ilog2()) as u16
-                }
-                before = v
+        expand_down(b, (w, size), down, (out, stride))
+    }
+}
+fn expand_down(
+    b: &Border,
+    (w, size): (usize, usize),
+    down: usize,
+    (out, stride): (&mut [u16], usize),
+) {
+    for x in 0..w {
+        let mut before = b.top[x + 1] as i32;
+        for y in 0..size {
+            let v = out[((y + 1) * down - 1) * stride + x] as i32;
+            for i in 1..down {
+                let sum = (down - i) as i32 * before + i as i32 * v;
+                out[(y * down + i - 1) * stride + x] =
+                    ((sum + down as i32 / 2) >> down.ilog2()) as u16
             }
+            before = v
+        }
+    }
+}
+
+#[test]
+fn turned_and_regular_matrices_preserve_a_neutral_border() {
+    let mut b = Border::default();
+    b.left.fill(512);
+    b.top.fill(512);
+    for (w, h) in [(4, 4), (8, 4), (8, 8), (16, 16), (8, 16)] {
+        for turned in [false, true] {
+            let mut out = [0; 16 * 16];
+            matrix(&b, (w, h, 10), (0, turned), (&mut out, w));
+            assert!(out[..w * h].iter().all(|&v| v == 512));
+            assert!(out[w * h..].iter().all(|&v| v == 0));
         }
     }
 }

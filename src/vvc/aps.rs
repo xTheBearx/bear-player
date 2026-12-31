@@ -304,8 +304,6 @@ impl Scaling {
         Some(())
     }
 }
-/// Diagonal scan of a block whose sides are powers of two up to eight, or a
-
 const fn diagonal(w: usize, h: usize) -> [[u8; 2]; 64] {
     let mut out = [[0; 2]; 64];
     let (mut i, mut line) = (0, 0);
@@ -323,6 +321,7 @@ const fn diagonal(w: usize, h: usize) -> [[u8; 2]; 64] {
     }
     out
 }
+/// Diagonal scan of a block whose sides are powers of two up to eight, or a
 /// sub-block with one longer side.
 pub fn scan(w: usize, h: usize) -> &'static [[u8; 2]; 64] {
     static SCANS: [[[[u8; 2]; 64]; 5]; 5] = {

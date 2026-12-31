@@ -21,16 +21,10 @@ impl Decoder {
         self.mb = keep
     }
     fn preview(&mut self, b: &mut Bits) -> Option<()> {
-        let bits = loop {
-            if b.flag()? {
-                self.mb.kind = EMPTY;
-                self.fill([0; 2], false);
-                return Some(());
-            }
-            let v = INTER_TYPE.read(b)?;
-            if v != 20 {
-                break v;
-            }
+        let Some(bits) = inter_type(b)? else {
+            self.mb.kind = EMPTY;
+            self.fill([0; 2], false);
+            return Some(());
         };
         if bits & 4 != 0 {
             self.mb.kind = INTRA;

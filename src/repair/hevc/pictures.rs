@@ -9,36 +9,12 @@ pub(super) fn pictures(
 ) -> Option<Plan> {
     let area = plan.size[0] * plan.size[1];
     let parsed = plan.parsed()?;
-    let fresh = units.iter().any(|u| u.fresh());
-    let reel = Reel::new(sample, &Codec::Hevc, |b| {
-        let u = Piece::new(b).filter(|u| u.kind < 32)?;
-        let (_, kind) = u.count(&parsed, 0)?;
-        Some((
-            2 - kind.min(2),
-            u.leads,
-            if fresh { u.fresh() } else { u.key() },
-        ))
-    });
+    let reel = build_reel(sample, units, &parsed);
     for rank in [1, 2] {
         if reel.count(rank) == 0 {
             continue;
         }
-        let rated = |list: Vec<Plan>| {
-            let of = |u: &&Unit| u.leads && u.count(&parsed, 0).is_some_and(|c| c.1 == 2 - rank);
-            let rate = |p: Plan| {
-                let v = share(valid(units.iter().filter(of), &p.parsed()?));
-                (v > 0.85).then_some((v, p))
-            };
-            let mut list: Vec<_> = list.into_iter().filter_map(rate).collect();
-            list.sort_by(|a, b| b.0.total_cmp(&a.0));
-            list.into_iter().map(|p| p.1).collect::<Vec<_>>()
-        };
-        // The slices before may have settled all of it.
-        let mut heads = rated(vec![plan.clone()]);
-        heads.extend(rated(headers(&plan, rank)));
-        heads.dedup();
-        heads.truncate(48);
-
+        let heads = rated_headers(units, &parsed, rank, &plan);
         let plans = splits(&plan, &heads, told);
         plan = reel.choose(plans, Plan::sets, rank)?;
         index::active()?
@@ -49,6 +25,43 @@ pub(super) fn pictures(
         return Some(plan);
     }
 
+    smooth(&reel, plan, units, area)
+}
+
+fn build_reel(sample: &Sample, units: &[Unit], parsed: &Parsed) -> Reel {
+    let fresh = units.iter().any(|u| u.fresh());
+    Reel::new(sample, &Codec::Hevc, |b| {
+        let u = Piece::new(b).filter(|u| u.kind < 32)?;
+        let (_, kind) = u.count(parsed, 0)?;
+        Some((
+            2 - kind.min(2),
+            u.leads,
+            if fresh { u.fresh() } else { u.key() },
+        ))
+    })
+}
+
+fn rated_headers(units: &[Unit], parsed: &Parsed, rank: usize, plan: &Plan) -> Vec<Plan> {
+    let rated = |list: Vec<Plan>| {
+        let of = |u: &&Unit| u.leads && u.count(parsed, 0).is_some_and(|c| c.1 == 2 - rank);
+        let rate = |p: Plan| {
+            let v = share(valid(units.iter().filter(of), &p.parsed()?));
+            (v > 0.85).then_some((v, p))
+        };
+        let mut list: Vec<_> = list.into_iter().filter_map(rate).collect();
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+        list.into_iter().map(|p| p.1).collect::<Vec<_>>()
+    };
+    // The slices before may have settled all of it.
+    let mut heads = rated(vec![plan.clone()]);
+    heads.extend(rated(headers(plan, rank)));
+    heads.dedup();
+    heads.truncate(48);
+
+    heads
+}
+
+fn smooth(reel: &Reel, mut plan: Plan, units: &[Unit], area: usize) -> Option<Plan> {
     plan.chroma = chroma(&plan, units)?;
     let smooth = Plan {
         strong: !plan.strong,
@@ -72,12 +85,12 @@ fn splits(plan: &Plan, heads: &[Plan], told: bool) -> Vec<Plan> {
     } else {
         &[0, 1, 2, 3]
     };
+    let modes = [false, true]
+        .into_iter()
+        .filter(|&amp| !told || amp == plan.amp);
     for head in heads {
         for &n in splits {
-            for amp in [false, true] {
-                if told && amp != plan.amp {
-                    continue;
-                }
+            for amp in modes.clone() {
                 let split = [n, plan.split[1]];
                 plans.push(Plan {
                     split,

@@ -80,42 +80,20 @@ fn blend(out: &mut [u8], src: &[u8], stride: usize, n: usize, rows: usize, low: 
 /// Quarter sample positions of a square block.
 pub(super) fn quarter(
     t: &mut Target,
-    src: &[u8],
-    stride: usize,
+    (src, stride): (&[u8], usize),
     [dx, dy]: [usize; 2],
-    low: u16,
-    old: bool,
+    (low, old): (u16, bool),
 ) {
     let n = t.w;
     if dx | dy == 0 {
         return half(t, src, stride, [false; 2], 0);
     }
     let mut out = [0; 16 * 17];
-    let signed = low as i16;
     if dx & 1 == 1 && dy != 0 && old {
-        return ancient(t, src, stride, [dx, dy], low);
+        return ancient(t, (src, stride), [dx, dy], low);
     }
-    if dy == 0 {
-        across(&mut out, src, stride, n, n, signed);
-        if dx != 2 {
-            blend(&mut out, &src[dx / 2..], stride, n, n, low)
-        }
-    } else if dx == 0 {
-        down(&mut out, src, stride, n, signed);
-        if dy != 2 {
-            blend(&mut out, &src[dy / 2 * stride..], stride, n, n, low)
-        }
-    } else {
-        let mut rows = [0; 16 * 17];
-        across(&mut rows, src, stride, n, n + 1, signed);
-        if dx != 2 {
-            blend(&mut rows, &src[dx / 2..], stride, n, n + 1, low)
-        }
-        down(&mut out, &rows, 16, n, signed);
-        if dy != 2 {
-            blend(&mut out, &rows[dy / 2 * 16..], 16, n, n, low)
-        }
-    }
+
+    interpolate(&mut out, (src, stride), [dx, dy], (n, low));
     for (o, s) in t
         .data
         .chunks_mut(t.stride)
@@ -125,9 +103,39 @@ pub(super) fn quarter(
         o[..n].copy_from_slice(&s[..n])
     }
 }
+
+fn interpolate(
+    out: &mut [u8; 16 * 17],
+    (src, stride): (&[u8], usize),
+    [dx, dy]: [usize; 2],
+    (n, low): (usize, u16),
+) {
+    let signed = low as i16;
+    if dy == 0 {
+        across(out, src, stride, n, n, signed);
+        if dx != 2 {
+            blend(out, &src[dx / 2..], stride, n, n, low)
+        }
+    } else if dx == 0 {
+        down(out, src, stride, n, signed);
+        if dy != 2 {
+            blend(out, &src[dy / 2 * stride..], stride, n, n, low)
+        }
+    } else {
+        let mut rows = [0; 16 * 17];
+        across(&mut rows, src, stride, n, n + 1, signed);
+        if dx != 2 {
+            blend(&mut rows, &src[dx / 2..], stride, n, n + 1, low)
+        }
+        down(out, &rows, 16, n, signed);
+        if dy != 2 {
+            blend(out, &rows[dy / 2 * 16..], 16, n, n, low)
+        }
+    }
+}
 /// Diagonal positions as libavcodec had them before 2003: the mean of all
 /// four neighbours.
-fn ancient(t: &mut Target, src: &[u8], stride: usize, [dx, dy]: [usize; 2], low: u16) {
+fn ancient(t: &mut Target, (src, stride): (&[u8], usize), [dx, dy]: [usize; 2], low: u16) {
     let n = t.w;
     let signed = low as i16;
     let [mut rows, mut columns, mut both] = [[0; 16 * 17]; 3];
@@ -210,7 +218,12 @@ pub(super) fn cubic(out: &mut [u8; 256], src: &[u8], stride: usize, x: usize, y:
 }
 }
 /// Samples along any affine path.
-pub(super) fn warp(out: &mut [u8], n: usize, p: &Plane, at: [i32; 2], w: &Warp, round: i32) {
+pub(super) fn warp(
+    (out, n): (&mut [u8], usize),
+    p: &Plane,
+    at: [i32; 2],
+    (w, round): (&Warp, i32),
+) {
     let bits = w.accuracy + 1;
     let s = 1 << bits;
     let [right, bottom] = p.size.map(|v| v - 1);
@@ -226,6 +239,27 @@ pub(super) fn warp(out: &mut [u8], n: usize, p: &Plane, at: [i32; 2], w: &Warp, 
             let row = |r: &[u8]| r[x0 as usize] as i32 * (s - f[0]) + r[x1 as usize] as i32 * f[0];
             *o = ((row(s0) * (s - f[1]) + row(s1) * f[1] + round) >> (2 * bits)) as u8;
             v = [0, 1].map(|k| v[k].wrapping_add(w.delta[k][0]))
+        }
+    }
+}
+
+#[test]
+fn all_quarter_positions_preserve_flat_block_and_row_padding() {
+    let src = [97; SIDE * SIDE];
+    for pos in 0..16 {
+        for old in [true, false] {
+            let mut out = [0; 80];
+            let mut t = Target {
+                data: &mut out,
+                stride: 10,
+                w: 8,
+                h: 8,
+            };
+            quarter(&mut t, (&src, SIDE), [pos % 4, pos / 4], (0, old));
+            for row in out.as_chunks::<10>().0 {
+                assert_eq!(&row[..8], &[97; 8]);
+                assert_eq!(&row[8..], &[0; 2]);
+            }
         }
     }
 }

@@ -16,7 +16,7 @@ def pack(bits):
     return int(bits, 2).to_bytes(len(bits) // 8, "big")
 
 
-def generate(path, seconds):
+def _sequence_headers():
     start = b"\x00\x00\x00\x01"
     sps = (
         start
@@ -40,6 +40,10 @@ def generate(path, seconds):
         + bytes([104])
         + pack(ue(0) * 2 + "00" + ue(0) * 3 + "000" + ue(0) * 3 + "1001")
     )
+    return start, sps, pps
+
+
+def _pixel_stream(seconds):
     src = sp.Popen(
         [
             "ffmpeg",
@@ -55,6 +59,10 @@ def generate(path, seconds):
         ],
         stdout=sp.PIPE,
     )
+    return src
+
+
+def _mux(path, seconds):
     mux = sp.Popen(
         [
             "ffmpeg",
@@ -78,24 +86,35 @@ def generate(path, seconds):
         ],
         stdin=sp.PIPE,
     )
+    return mux
+
+
+def _fill_blocks(src, blocks):
+    pixels = np.frombuffer(
+        src.stdout.read(960 * 544 * 3 // 2), dtype=np.uint8
+    )
+    # No start-code emulation in studio-range sample bytes.
+    assert pixels.size == 960 * 544 * 3 // 2 and pixels.min() > 3
+    offset, col = 0, 2
+    for n in (16, 8, 8):
+        end = offset + 34 * 60 * n * n
+        blocks[:, col : col + n * n] = (
+            pixels[offset:end]
+            .reshape(34, n, 60, n)
+            .transpose(0, 2, 1, 3)
+            .reshape(-1, n * n)
+        )
+        offset, col = end, col + n * n
+
+
+def generate(path, seconds):
+    start, sps, pps = _sequence_headers()
+    src = _pixel_stream(seconds)
+    mux = _mux(path, seconds)
     blocks = np.empty((34 * 60, 386), dtype=np.uint8)
     blocks[:, :2] = [13, 0]  # byte-aligned mb_type = 25
     for i in range(seconds * 20):
-        pixels = np.frombuffer(
-            src.stdout.read(960 * 544 * 3 // 2), dtype=np.uint8
-        )
-        # No start-code emulation in studio-range sample bytes.
-        assert pixels.size == 960 * 544 * 3 // 2 and pixels.min() > 3
-        offset, col = 0, 2
-        for n in (16, 8, 8):
-            end = offset + 34 * 60 * n * n
-            blocks[:, col : col + n * n] = (
-                pixels[offset:end]
-                .reshape(34, n, 60, n)
-                .transpose(0, 2, 1, 3)
-                .reshape(-1, n * n)
-            )
-            offset, col = end, col + n * n
+        _fill_blocks(src, blocks)
         header = (
             ue(0) + ue(2) + ue(0) + "0000" + ue(i % 2) + "00" + ue(0) + ue(1)
         )

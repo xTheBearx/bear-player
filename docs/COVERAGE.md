@@ -28,24 +28,55 @@ the checkout unchanged during the run. Use the same test environment on
 each comparison. With no display or audio driver selected, the tool uses
 SDL's dummy drivers.
 
+## Workloads
+
+Every run starts with the library and desktop unit tests. On Linux the
+default run adds all five workloads below. The other hosts run the last
+three by default. Each workload runs in a temporary directory.
+
+- `desktop` captures a hidden SDL window and checks the PNG signature.
+  Seed 1 exercises menus and focus changes with generated videos and
+  stand-ins for dialogs and network tools. A short stress test switches
+  among video, animation, still images and audio. The dummy drivers
+  leave hardware acceleration and real window managers untested.
+- `worker` runs the six decoder process tests and switches decoder modes
+  through the Video menu. The sandbox clears its launch environment
+  and restricts writes. The coverage report measures the instrumented
+  parent and its communication with a real, uninstrumented worker.
+  The tool builds a regular player for this purpose unless `--worker`
+  supplies an executable from the same revision.
+- `repair` runs six comparisons with generated recordings. These include
+  AVC and HEVC with a supplied reference, AVC with a nearby or absent
+  reference, and recovery of disconnected pieces from MP4 and MPEG-TS.
+- `vc1` compares RGB output with FFmpeg and checks seeking across Simple,
+  Main and Advanced profile material, including interlaced pictures.
+- `survey` runs every registered case with `tests/compat.py --program`.
+  It logs progress and fails on skipped, missing or failed comparisons.
+  Each encoder, probe and playback subprocess has a 400-second timeout.
+  The survey defaults to four concurrent jobs. Set `JOBS` to adjust it.
+  Keep the regular release survey as a separate check.
+
+To diagnose a failure, repeat `--scenario` to select individual workloads.
+Pass `--unit-only` by itself to omit all five. Both modes keep the same
+thresholds. Use the full run for the local gate.
+
+```sh
+python3 tools/coverage.py --base "$base" --scenario desktop \
+  --scenario worker --worker target/release/bear-player
+python3 tools/coverage.py --base "$base" --scenario repair --scenario vc1
+python3 tools/coverage.py --base "$base" --unit-only
+```
+
 ## Scope
 
-A temporary Cargo workspace wrapper instruments the library, desktop
-binary and survey example with `-C instrument-coverage`. Cargo builds
-the two unit test executables and the survey with the locked dependencies.
-The coverage run passes the instrumented executable to
-`tests/compat.py --program`. The survey plays every registered case,
-compares its outputs with FFmpeg, and fails on skipped, missing or failed
-cases. The regular release survey remains a separate check.
-
-Each program writes a separate set of temporary profiles. LLVM merges
-the survey subprocesses into a pool of four files to bound disk use.
-The tool merges all sets, exports LCOV records from all three executables,
-and removes the profiles and wrapper on exit.
-
-For a faster diagnostic run, pass `--unit-only` to `tools/coverage.py`.
-This measures just the library and desktop unit tests with the same
-thresholds. The full local gate always includes the survey.
+A temporary workspace wrapper adds `-C instrument-coverage` to the
+library, desktop and selected examples (`repair`, `rgb`, `seek` and
+`survey`). Cargo builds these programs with locked dependencies.
+The tool checks that selected ignored tests ran and that each workload
+produced nonempty profiles. LLVM uses a pool of four profile files per
+program for repair, VC-1 and survey comparisons to bound disk use.
+The tool merges the profiles, exports LCOV records from all measured
+executables and removes temporary files on exit.
 
 Each mapped Rust line under `src/` counts once. A hit from any executable
 covers that line. The overall target is 80%. The changed target is 85% of
@@ -56,14 +87,14 @@ its new path. Both thresholds use the exact counts before rounding.
 
 The scope includes Rust unit test bodies. It excludes dependencies,
 examples, external scripts, integration harnesses outside `src/` and
-targets or features absent from the host binaries. Ignored tests remain
-ignored. Report platform-specific gaps separately and retain direct
+targets or features absent from the host binaries. Other ignored tests remain
+excluded. Report platform-specific gaps separately and retain direct
 regression tests for critical behaviour regardless of the percentage.
 
 ## Results
 
 The optional JSON report gives the host, base, HEAD, diff digest,
-programs measured, and covered and total counts for each target. It
+programs, selected workloads and coverage counts for each target. It
 also lists missed changed lines by filename and changed source files
 without host mappings. The optional measurements file contains just the
 percentages accepted by the Bear Design checker. Keep the report together
@@ -78,4 +109,4 @@ and investigate it. When Git reports no added Rust lines, only overall
 coverage applies and the changed percentage is omitted.
 
 Run the measurement regression tests independently with
-`python3 tests/test_coverage.py`.
+`python3 -m unittest discover -s tests -p 'test_coverage*.py'`.

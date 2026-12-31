@@ -53,6 +53,28 @@ impl Encoder {
     }
 }
 
+mod encoder;
+/// Coding tools signalled by the video object layer.
+#[derive(Clone, Default)]
+pub(super) struct Tools {
+    control: bool,
+    pub shape: usize,
+    /// One for static sprites and two for global motion.
+    pub sprite: usize,
+    points: usize,
+    accuracy: u32,
+    /// Quantisation with matrices for intra and other blocks.
+    pub matrices: Option<Box<[[i32; 64]; 2]>>,
+    // Bits of estimates to skip for all, P and B pictures.
+    estimates: [usize; 3],
+    pub resync: bool,
+    pub partitioned: bool,
+    pub reversible: bool,
+    pub prediction: bool,
+    pub scalable: bool,
+    enhancement: bool,
+    pub studio: bool,
+}
 /// What a stream says about all its pictures.
 #[derive(Clone)]
 pub struct Stream {
@@ -67,30 +89,14 @@ pub struct Stream {
     /// Profile and level.
     pub profile: usize,
     pub kind: usize,
-    control: bool,
+    pub(super) tools: Tools,
     pub low_delay: bool,
-    pub shape: usize,
     /// Ticks per second and per picture.
     pub rate: [i64; 2],
     clock_bits: usize,
     pub interlaced: bool,
-    /// One for static sprites and two for global motion.
-    pub sprite: usize,
-    points: usize,
-    accuracy: u32,
     quant_bits: usize,
-    /// Quantisation with matrices for intra and other blocks.
-    pub matrices: Option<Box<[[i32; 64]; 2]>>,
     pub quarter: bool,
-    // Bits of estimates to skip for all, P and B pictures.
-    estimates: [usize; 3],
-    pub resync: bool,
-    pub partitioned: bool,
-    pub reversible: bool,
-    pub prediction: bool,
-    pub scalable: bool,
-    enhancement: bool,
-    pub studio: bool,
     pub encoder: Encoder,
     /// Text of user data.
     pub text: String,
@@ -118,26 +124,13 @@ impl Default for Stream {
             full: false,
             profile: 0,
             kind: 0,
-            control: false,
+            tools: Tools::default(),
             low_delay: false,
-            shape: 0,
             rate: [0, 1],
             clock_bits: 0,
             interlaced: false,
-            sprite: 0,
-            points: 0,
-            accuracy: 0,
             quant_bits: 5,
-            matrices: None,
             quarter: false,
-            estimates: [0; 3],
-            resync: false,
-            partitioned: false,
-            reversible: false,
-            prediction: false,
-            scalable: false,
-            enhancement: false,
-            studio: false,
             encoder: Encoder::default(),
             text: String::new(),
             bugs: Bugs::default(),
@@ -172,6 +165,23 @@ pub struct Vop {
     /// Presentation time in ticks.
     pub time: i64,
 }
+impl Default for Vop {
+    fn default() -> Self {
+        Self {
+            kind: Kind::I,
+            low: false,
+            dc_limit: 0,
+            top_first: false,
+            alternate: false,
+            quant: 1,
+            codes: [1; 2],
+            warp: Warp::default(),
+            times: [0; 2],
+            field_times: [0; 2],
+            time: 0,
+        }
+    }
+}
 pub enum Header {
     Picture(Box<Vop>),
     /// A picture without content, which repeats another one.
@@ -191,18 +201,7 @@ impl Stream {
             b.pos = b.pos.next_multiple_of(8);
             let rest = &b.data[(b.pos / 8).min(b.data.len())..];
             let Some(at) = rest.windows(3).position(|w| w == [0, 0, 1]) else {
-                // One byte stands for a picture that repeats the last one.
-                return Some(match rest.len() {
-                    1 if self
-                        .encoder
-                        .divx
-                        .or(self.encoder.xvid.map(|x| (x, 0)))
-                        .is_some() =>
-                    {
-                        Header::Empty
-                    }
-                    _ => Header::None,
-                });
+                return Some(self.trailing_header(rest.len()));
             };
             let code = *rest.get(at + 3)?;
             b.pos += (at + 4) * 8;
@@ -214,31 +213,48 @@ impl Stream {
                     new.layer(b)?;
                     *self = new;
                 }
-                0xb0 => {
-                    self.profile = b.get(8)?;
-                    if self.profile >> 4 == 14 && (1..9).contains(&(self.profile & 15)) {
-                        self.studio = true
-                    }
-                }
-                0xb2 => self.user(b),
-                0xb3 => {
-                    let [h, m] = [b.get(5)?, b.get(6)?];
-                    b.skip(1);
-                    let s = b.get(6)?;
-                    self.base[0] = (h * 3600 + m * 60 + s) as i64;
-                }
-                0xb5 => self.object(b)?,
+
                 0xb6 => {
                     self.find_bugs();
                     return self.picture(b);
                 }
-                _ => (),
+                _ => self.read_metadata(code, b)?,
             }
         }
     }
+
+    fn trailing_header(&self, remaining: usize) -> Header {
+        // One byte stands for a picture that repeats the last one.
+        if remaining == 1 && (self.encoder.divx.is_some() || self.encoder.xvid.is_some()) {
+            Header::Empty
+        } else {
+            Header::None
+        }
+    }
+    fn read_metadata(&mut self, code: u8, b: &mut Bits) -> Option<()> {
+        match code {
+            0xb0 => {
+                self.profile = b.get(8)?;
+                if self.profile >> 4 == 14 && (1..9).contains(&(self.profile & 15)) {
+                    self.tools.studio = true
+                }
+            }
+            0xb2 => self.user(b),
+            0xb3 => {
+                let [h, m] = [b.get(5)?, b.get(6)?];
+                b.skip(1);
+                let s = b.get(6)?;
+                self.base[0] = (h * 3600 + m * 60 + s) as i64;
+            }
+            0xb5 => self.object(b)?,
+
+            _ => (),
+        }
+        Some(())
+    }
     // The visual object may describe colours.
     fn object(&mut self, b: &mut Bits) -> Option<()> {
-        if self.studio {
+        if self.tools.studio {
             return Some(());
         }
         if b.flag()? {
@@ -269,130 +285,30 @@ impl Stream {
                 };
                 return name.into();
             }
-            v => (
-                match v >> 4 {
-                    0 => "Simple",
-                    1 => "Simple Scalable",
-                    2 => "Core",
-                    3 => "Main",
-                    4 => "N-Bit",
-                    9 => "Advanced Real Time Simple",
-                    11 => "Advanced Coding Efficiency",
-                    14 => "Studio",
-                    15 => "Advanced Simple",
-                    _ => return String::new(),
-                },
-                level.to_string(),
-            ),
+
+            v => {
+                let Some(name) = Self::profile_family(v >> 4) else {
+                    return String::new();
+                };
+                (name, level.to_string())
+            }
         };
         format!("{name}, level {level}")
     }
-    /// Encoders sign their streams.
-    fn user(&mut self, b: &mut Bits) {
-        let rest = &b.data[(b.pos / 8).min(b.data.len())..];
-        let end = rest.windows(3).position(|w| w[..2] == [0, 0] && w[2] < 2);
-        let text = &rest[..end.unwrap_or(rest.len()).min(255)];
-        b.pos += text.len() * 8;
-        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
-        let text = String::from_utf8_lossy(&text[..end]).into_owned();
-        fn number(s: &mut &str) -> Option<u32> {
-            let n = s.bytes().take_while(u8::is_ascii_digit).count();
-            let (a, b) = s.split_at(n);
-            *s = b;
-            a.parse().ok()
-        }
-        fn list<const N: usize>(mut s: &str, between: [&str; N]) -> Option<[u32; N]> {
-            let mut out = [0; N];
-            for (o, t) in out.iter_mut().zip(between) {
-                s = s.trim_start().strip_prefix(t)?.trim_start();
-                *o = number(&mut s)?
-            }
-            Some(out)
-        }
-        let e = &mut self.encoder;
-        if let Some(mut s) = text.strip_prefix("DivX")
-            && let Some(version) = number(&mut s)
-            && let Some(mut s) = s.strip_prefix("Build").or(s.strip_prefix("b"))
-            && let Some(build) = number(&mut s)
-        {
-            e.divx = Some((version, build));
-            e.packed = s.starts_with('p');
-        }
-        let versions = |[a, b, c]: [u32; 3]| (a & 255) << 16 | (b & 255) << 8 | c & 255;
-        if let Some((_, s)) = text.strip_prefix("FFmpe").and_then(|s| s.split_once('b'))
-            && let Some([n]) = list(s, [""])
-        {
-            e.lavc = Some(n)
-        } else if let Some(v) = text.strip_prefix("FFmpeg v")
-            && let Some((_, s)) = v.split_once("build:")
-            && let Some([n]) = list(s, [""])
-        {
-            e.lavc = Some(n)
-        } else if let Some(v) = text
-            .strip_prefix("Lavc")
-            .and_then(|s| list(s, ["", ".", "."]))
-        {
-            e.lavc = Some(versions(v))
-        } else if text == "ffmpeg" {
-            e.lavc = Some(4600)
-        }
-        if let Some([n]) = text.strip_prefix("XviD").and_then(|s| list(s, [""])) {
-            e.xvid = Some(n)
-        }
-        if !text.is_empty() {
-            self.text = text
-        }
-    }
-    /// Which peculiarities follow from the versions.
-    fn find_bugs(&mut self) {
-        let e = &mut self.encoder;
-        let tag = &self.tag;
-        if e.xvid.is_none() && e.divx.is_none() && e.lavc.is_none() {
-            if [b"XVID", b"XVIX", b"RMP4", b"ZMP4", b"SIPP"].contains(&tag) {
-                e.xvid = Some(0)
-            } else if tag == b"DIVX" && self.kind == 0 && !self.control {
-                e.divx = Some((400, u32::MAX))
-            }
-        }
-        if e.xvid.is_some() {
-            e.divx = None
-        }
-        let padding = self.bugs.padding;
-        let mut n = Bugs {
-            padding,
-            field_always: tag == b"XVIX",
-            clock: tag == b"UMP4",
-            ..Bugs::default()
-        };
-        if let Some((version, build)) = e.divx {
-            let early = build < 1814 || build == u32::MAX;
-            n.quarter_chroma |= version >= 500 && early;
-            n.quarter_chroma_2 |= version > 502 && early;
-            n.direct_blocks = true;
-            n.edge |= version < 500;
-            n.half_chroma = true;
-            if (version, build) == (501, 20020416) {
-                self.padding_score = 1 << 30
-            }
-        }
-        if let Some(build) = e.xvid {
-            if build <= 3 {
-                self.padding_score = 1 << 30
-            }
-            n.quarter_chroma |= build <= 1;
-            n.edge |= build <= 12;
-            n.wide_dc |= build <= 32;
-        }
-        if let Some(build) = e.lavc {
-            n.old_quarter |= build < 4653;
-            n.direct_blocks |= build < 4655;
-            n.edge |= build < 4670;
-            n.wide_dc |= build <= 4712;
-            n.edge_overlap |= build & 255 >= 100
-                && (3621477..3752552).contains(&build)
-                && !(3752037..=3752191).contains(&build);
-        }
-        self.bugs = n
+
+    fn profile_family(family: usize) -> Option<&'static str> {
+        Some(match family {
+            0 => "Simple",
+            1 => "Simple Scalable",
+            2 => "Core",
+            3 => "Main",
+            4 => "N-Bit",
+            9 => "Advanced Real Time Simple",
+            11 => "Advanced Coding Efficiency",
+            14 => "Studio",
+            15 => "Advanced Simple",
+            _ => return None,
+        })
     }
     /// Bits of the time of a picture with a marker on each side.
     pub fn clock(&self) -> usize {

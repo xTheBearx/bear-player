@@ -257,7 +257,7 @@ fn slice_step(
         tile = tile.checked_add_signed(r.se()? as isize)?
     } else {
         tile += w;
-        if tile % cols == 0 {
+        if tile.is_multiple_of(cols) {
             tile += (h - 1) * cols
         }
     }

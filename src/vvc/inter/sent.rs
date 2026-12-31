@@ -28,12 +28,12 @@ impl Worker<'_> {
             m.weight = self.c.index(most, BCW) as u8
         }
         if affine {
-            self.sent_affine(u, m, points, sent.map(|s| (s.delta, s.second)), precise);
+            self.sent_affine(u, m, (points, precise), sent.map(|s| (s.delta, s.second)));
             return Some(());
         }
         for (l, s) in sent.iter().enumerate() {
             if let Some(i) = s.index {
-                let v = self.predicted(u, l, i, precise, s.second as usize);
+                let v = self.predicted(u, (l, i), precise, s.second as usize);
                 m.v[l] = (v + s.delta[0].map(|v| v << precise)).wrap()
             }
         }
@@ -64,6 +64,25 @@ impl Worker<'_> {
             .filter(|_| self.c.bin(SMVD));
         (uses, points, pair)
     }
+    fn reference_index(&mut self, l: usize, pair: Option<[i8; 2]>) -> usize {
+        let count = self.refs.list[l].len();
+        match pair {
+            Some(p) => p[l] as usize,
+            None => {
+                let mut n = 0;
+                while n + 1 < count
+                    && if n < 2 {
+                        self.c.bin(REFERENCE + n)
+                    } else {
+                        self.c.bypass()
+                    }
+                {
+                    n += 1
+                }
+                n
+            }
+        }
+    }
     fn motion_vectors(
         &mut self,
         uses: [bool; 2],
@@ -76,23 +95,7 @@ impl Worker<'_> {
             if !uses[l] {
                 continue;
             }
-            let count = self.refs.list[l].len();
-            let index = match pair {
-                Some(p) => p[l] as usize,
-                None => {
-                    let mut n = 0;
-                    while n + 1 < count
-                        && if n < 2 {
-                            self.c.bin(REFERENCE + n)
-                        } else {
-                            self.c.bypass()
-                        }
-                    {
-                        n += 1
-                    }
-                    n
-                }
-            };
+            let index = self.reference_index(l, pair);
             let mut delta = [Vector::ZERO; 3];
             if l == 1 && pair.is_some() {
                 delta[0] = sent[0].delta[0].map(|v| -v)

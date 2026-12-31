@@ -120,7 +120,6 @@ fn done(plan: Plan, origin: &str) -> Option<Video> {
 mod pictures;
 use pictures::pictures;
 pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Video> {
-    let deep = search.deep;
     let (units, base) = candidates(sample)?;
     if let Some(p) = x265::from_notes(sample, &units, &base, notes) {
         return done(p, "using the encoder settings");
@@ -136,61 +135,89 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
     }
     index::active()?;
 
-    let plans = orders(&units, &base)?;
-    let fresh = units.iter().any(|u| u.fresh());
-    let whole = |u: &&Unit| u.leads && if fresh { u.fresh() } else { u.key() };
+    let candidates = Ranked::new(&units, &base)?;
+    let found = candidates.find(sample, search)?;
+    done(found, "with guessed settings")
+}
 
-    let heads = rank_headers(&units, plans, whole)?;
-    let mut keys: Vec<&Unit> = units.iter().filter(whole).take(8).collect();
-    keys.sort_by_key(|u| u.len().abs_diff(100_000));
-    type Place = (Vec<u8>, i32, usize, bool);
-    let rounds: &[(bool, usize)] = if deep {
-        &[(true, 0)]
-    } else {
-        &[(false, 0), (false, 1)]
-    };
-    for &(all, k) in rounds {
-        let Some(&key) = keys.get(k) else { continue };
-        let mut tried: Vec<Place> = vec![];
-        for (_, plan) in heads.iter().take(if all { 3 } else { 12 }) {
-            let parsed = plan.parsed()?;
-            let Some(h) = key.header(&parsed, 0).filter(|h| h.fine) else {
-                continue;
-            };
-            let place = (h.place(), h.qp(), h.rows(), plan.sync);
-            if tried.contains(&place) {
-                continue;
-            }
-            tried.push(place);
-            if all {
-                (search.report)("Trying settings of HEVC, all widths…".into())
-            }
-            for p in shapes(plan, key, &h, search)? {
-                // The same shape with other headers that read this slice alike.
-                for (_, other) in heads.iter() {
-                    let plan = Plan {
-                        output: other.output,
-                        poc_bits: other.poc_bits,
-                        across: other.across,
-                        filter: other.filter,
-                        offset: other.offset,
-                        ..p.clone()
-                    };
-                    if other.sao != p.sao || other.sync != p.sync {
-                        continue;
-                    }
-                    if let Some(p) = refine(sample, &units, plan, false) {
-                        return done(p, "with guessed settings");
-                    }
-                    index::active()?;
-                    if search.late() {
-                        return None;
-                    }
+struct Ranked<'a> {
+    units: &'a [Unit],
+    keys: Vec<&'a Unit>,
+    heads: Vec<(f64, Plan)>,
+}
+
+impl<'a> Ranked<'a> {
+    fn new(units: &'a [Unit], base: &Plan) -> Option<Self> {
+        let plans = orders(units, base)?;
+        let fresh = units.iter().any(|u| u.fresh());
+        let whole = |u: &&Unit| u.leads && if fresh { u.fresh() } else { u.key() };
+        let heads = rank_headers(units, plans, whole)?;
+        let mut keys: Vec<&Unit> = units.iter().filter(whole).take(8).collect();
+        keys.sort_by_key(|u| u.len().abs_diff(100_000));
+        Some(Self { units, keys, heads })
+    }
+
+    fn find(&self, sample: &Sample, search: &Search) -> Option<Plan> {
+        let (keys, limit) = if search.deep { (1, 3) } else { (2, 12) };
+        for &key in self.keys.iter().take(keys) {
+            let mut tried = vec![];
+            for (_, plan) in self.heads.iter().take(limit) {
+                let parsed = plan.parsed()?;
+                let Some(h) = key.header(&parsed, 0).filter(|h| h.fine) else {
+                    continue;
+                };
+                let place = (h.place(), h.qp(), h.rows(), plan.sync);
+                if tried.contains(&place) {
+                    continue;
+                }
+                tried.push(place);
+                if search.deep {
+                    (search.report)("Trying settings of HEVC, all widths…".into());
+                }
+                let fits = shapes(plan, key, &h, search)?;
+                if let Some(found) = self.check_shapes(sample, search, fits)? {
+                    return Some(found);
                 }
             }
         }
+        None
     }
-    None
+
+    fn check_shapes(
+        &self,
+        sample: &Sample,
+        search: &Search,
+        fits: Vec<Plan>,
+    ) -> Option<Option<Plan>> {
+        for shape in fits {
+            // The same shape with other headers that read this slice alike.
+            for (_, other) in &self.heads {
+                if other.sao != shape.sao || other.sync != shape.sync {
+                    continue;
+                }
+                let plan = apply_header(&shape, other);
+                if let Some(p) = refine(sample, self.units, plan, false) {
+                    return Some(Some(p));
+                }
+                index::active()?;
+                if search.late() {
+                    return None;
+                }
+            }
+        }
+        Some(None)
+    }
+}
+
+fn apply_header(shape: &Plan, other: &Plan) -> Plan {
+    Plan {
+        output: other.output,
+        poc_bits: other.poc_bits,
+        across: other.across,
+        filter: other.filter,
+        offset: other.offset,
+        ..shape.clone()
+    }
 }
 
 fn orders(units: &[Unit], base: &Plan) -> Option<Vec<(f64, Plan)>> {
@@ -222,36 +249,14 @@ fn rank_headers(
     let mut heads: Vec<(f64, Plan)> = vec![];
     for (score, plan) in plans {
         for n in 0..32 {
-            let [sync, sao, across, filter, offset] = [0, 1, 2, 3, 4].map(|b| n >> b & 1 == 0);
-            let plan = Plan {
-                sync,
-                sao,
-                across,
-                filter: !filter,
-                offset: !offset,
-                ..plan.clone()
-            };
-            let parsed = plan.parsed()?;
+            let candidate = with_tools(&plan, n);
+            let parsed = candidate.parsed()?;
             let good = share(valid(units.iter().filter(whole), &parsed));
             if good < 0.8 {
                 continue;
             }
-            let rest = headers(&plan, 1).into_iter().map(|p| {
-                let list = units.iter().filter(|u| u.leads && !u.key());
-                p.parsed().map_or(0., |p| share(valid(list, &p)))
-            });
-            let rest = rest.fold(0., f64::max);
-            // Every row a part of its own is a strong sign.
-            let rows = sync
-                && units
-                    .iter()
-                    .filter(whole)
-                    .any(|u| u.header(&parsed, 0).is_some_and(|h| h.rows() > 1));
-            let rare = !filter as usize + !offset as usize * 2;
-            heads.push((
-                score + good + rest + rows as usize as f64 - 0.02 * rare as f64,
-                plan,
-            ))
+            let bonus = header_score(units, whole, &candidate, &parsed);
+            heads.push((score + good + bonus.0 + bonus.1 - bonus.2, candidate));
         }
         index::active()?
     }
@@ -259,6 +264,42 @@ fn rank_headers(
 
     Some(heads)
 }
+fn with_tools(base: &Plan, n: usize) -> Plan {
+    let [sync, sao, across, filter, offset] = [0, 1, 2, 3, 4].map(|bit| n >> bit & 1 == 0);
+    Plan {
+        sync,
+        sao,
+        across,
+        filter: !filter,
+        offset: !offset,
+        ..base.clone()
+    }
+}
+
+fn header_score(
+    units: &[Unit],
+    whole: impl Fn(&&Unit) -> bool,
+    plan: &Plan,
+    parsed: &Parsed,
+) -> (f64, f64, f64) {
+    let rest = headers(plan, 1).into_iter().map(|p| {
+        let list = units.iter().filter(|u| u.leads && !u.key());
+        p.parsed().map_or(0., |p| share(valid(list, &p)))
+    });
+    // Every row a part of its own is a strong sign.
+    let rows = plan.sync
+        && units
+            .iter()
+            .filter(whole)
+            .any(|u| u.header(parsed, 0).is_some_and(|h| h.rows() > 1));
+    let rare = plan.filter as usize + plan.offset as usize * 2;
+    (
+        rest.fold(0., f64::max),
+        rows as usize as f64,
+        0.02 * rare as f64,
+    )
+}
+
 /// The settings that iPhones and Macs share, as read from recordings of an
 /// iPhone 12 mini with 10 bits, an iPhone 15 Pro Max and a Mac.
 fn apple(sample: &Sample, units: &[Unit], base: &Plan) -> Option<Plan> {
@@ -266,29 +307,8 @@ fn apple(sample: &Sample, units: &[Unit], base: &Plan) -> Option<Plan> {
     let mut bench = Bench::new(ROOM);
     for size in SIZES {
         index::active()?;
-        let coded = size.map(|v| v.next_multiple_of(16));
-        for (depth, qp, chroma) in [(8, 26, [0; 2]), (10, 14, [0, -12])] {
-            let plan = Plan {
-                size: coded,
-                crop: [coded[0] - size[0], coded[1] - size[1]],
-                depth,
-                ctb: 5,
-                split: [1, 0],
-                scaling: true,
-                hiding: false,
-                strong: false,
-                poc_bits: 11,
-                refs: [2, 1],
-                qp,
-                qdepth: Some(2),
-                chroma,
-                // Recordings with 10 bits are HLG.
-                colours: (depth == 10).then_some(([9, 18, 9], false)),
-                sync: true,
-                across: false,
-                filter: false,
-                ..base.clone()
-            };
+        for depth in [8, 10] {
+            let plan = apple_plan(base, size, depth);
             let parsed = plan.parsed()?;
             let Some(h) = key.header(&parsed, 0).filter(|h| h.fine) else {
                 continue;
@@ -302,6 +322,36 @@ fn apple(sample: &Sample, units: &[Unit], base: &Plan) -> Option<Plan> {
     }
     None
 }
+fn apple_plan(base: &Plan, size: [usize; 2], depth: usize) -> Plan {
+    let coded = size.map(|v| v.next_multiple_of(16));
+    let (qp, chroma) = if depth == 10 {
+        (14, [0, -12])
+    } else {
+        (26, [0; 2])
+    };
+    Plan {
+        size: coded,
+        crop: [coded[0] - size[0], coded[1] - size[1]],
+        depth,
+        ctb: 5,
+        split: [1, 0],
+        scaling: true,
+        hiding: false,
+        strong: false,
+        poc_bits: 11,
+        refs: [2, 1],
+        qp,
+        qdepth: Some(2),
+        chroma,
+        // Recordings with 10 bits are HLG.
+        colours: (depth == 10).then_some(([9, 18, 9], false)),
+        sync: true,
+        across: false,
+        filter: false,
+        ..base.clone()
+    }
+}
+
 /// Plans that differ in what slices with references say in their headers,
 /// usual ones first.
 fn headers(plan: &Plan, rank: usize) -> Vec<Plan> {
@@ -339,16 +389,11 @@ use shapes::shapes;
 /// wrote down leaves less open.
 fn refine(sample: &Sample, units: &[Unit], plan: Plan, told: bool) -> Option<Plan> {
     let parsed = plan.parsed()?;
-    let fresh = units.iter().any(|u| u.fresh());
-    let keys = || {
-        units
-            .iter()
-            .filter(|u| if fresh { u.fresh() } else { u.key() })
-    };
+    let keys = key_slices(units);
     let mut bench = Bench::new(ROOM);
     let (mut good, mut count, mut end, mut bytes) = (0, 0, 0, 0);
     let mut lead = 0;
-    for u in keys().take(16) {
+    for u in keys.take(16) {
         index::active()?;
         count += 1;
         let Some(h) = u.header(&parsed, 0).filter(|h| h.fine) else {
@@ -372,6 +417,13 @@ fn refine(sample: &Sample, units: &[Unit], plan: Plan, told: bool) -> Option<Pla
     }
     pictures(sample, units, plan, told)
 }
+fn key_slices(units: &[Unit]) -> impl Iterator<Item = &Unit> {
+    let fresh = units.iter().any(|u| u.fresh());
+    units
+        .iter()
+        .filter(move |u| if fresh { u.fresh() } else { u.key() })
+}
+
 /// Slices of the first key pictures that are complete.
 fn stills(units: &[Unit]) -> Vec<&Unit> {
     let mut size = 0;
@@ -383,4 +435,29 @@ fn stills(units: &[Unit]) -> Vec<&Unit> {
     })
     .take(6)
     .collect()
+}
+
+#[test]
+fn apple_depth_trials_keep_the_coded_height_and_signal_hlg_only_for_ten_bits() {
+    let base = Plan::default();
+    for depth in [8, 10] {
+        let p = apple_plan(&base, [1920, 1080], depth);
+        assert_eq!(p.size, [1920, 1088]);
+        assert_eq!(p.crop, [0, 8]);
+        assert_eq!(p.depth, depth);
+        assert_eq!(p.colours, (depth == 10).then_some(([9, 18, 9], false)));
+        assert_eq!(p.qp, if depth == 10 { 14 } else { 26 });
+    }
+}
+
+#[test]
+fn header_search_spans_each_independent_tool_combination_once() {
+    let base = Plan::default();
+    let choices: std::collections::HashSet<_> = (0..32)
+        .map(|i| {
+            let p = with_tools(&base, i);
+            (p.sync, p.sao, p.across, p.filter, p.offset)
+        })
+        .collect();
+    assert_eq!(choices.len(), 32);
 }

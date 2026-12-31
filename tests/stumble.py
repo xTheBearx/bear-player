@@ -17,8 +17,9 @@ SRC = (
 )
 
 
-def source(s="320x180", r=24, d=6, a=48000, l=None):
-    return SRC.format(s=s, r=r, d=d, a=a, l=l or d)
+def source(s="320x180", r=24, d=6, a=48000):
+    video, audio = d if isinstance(d, tuple) else (d, d)
+    return SRC.format(s=s, r=r, d=video, a=a, l=audio)
 
 
 JOBS = {
@@ -34,8 +35,8 @@ JOBS = {
         f"{source()} {X264} -bf 0 "
         "-bsf:v setts=ts=floor(N/2)*2/24/TB -c:a aac"
     ),
-    "sound-ends": f"{source(l=2)} {X264} -c:a libopus",
-    "picture-ends": f"{source(d=2, l=6)} {X264} -c:a libopus",
+    "sound-ends": f"{source(d=(6, 2))} {X264} -c:a libopus",
+    "picture-ends": f"{source(d=(2, 6))} {X264} -c:a libopus",
     "sound-later": (
         "-f lavfi -i testsrc2=s=320x180:r=24:d=6 "
         f"-itsoffset 2 -f lavfi -i sine=d=4 {X264} -c:a aac"
@@ -77,7 +78,7 @@ def harm(name, path):
     path.write_bytes(data)
 
 
-def main():
+def _build_runner():
     build = ["cargo", "test", "--release", "--locked", "--bins", "--no-run"]
     out = subprocess.run(
         build, cwd=ROOT, capture_output=True, text=True, check=True
@@ -92,37 +93,46 @@ def main():
             [ROOT / p, "--list"], capture_output=True, text=True
         ).stdout
     )
+    return program
+
+
+def _play(name, folder, program, environ):
+    path = pathlib.Path(folder, name + ".mkv")
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        *JOBS[name].replace("'", "").split(),
+        path,
+    ]
+    subprocess.run(command, check=True)
+    harm(name, path)
+    test = [program, "keeps_playing", "--ignored", "--nocapture"]
+    run = subprocess.run(
+        test,
+        env=dict(environ, BEAR_PLAY=str(path)),
+        capture_output=True,
+        text=True,
+    )
+    text = run.stdout + run.stderr
+    found = re.search(
+        r".*rounds of.*|stands still.*|.*panicked.*\n.*", text
+    )
+    return (
+        name,
+        run.returncode == 0,
+        found.group(0) if found else text[-400:],
+    )
+
+
+def main():
+    program = _build_runner()
     environ = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     wanted = sys.argv[1:] or list(JOBS)
     with tempfile.TemporaryDirectory() as folder:
         def play(name):
-            path = pathlib.Path(folder, name + ".mkv")
-            command = [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-y",
-                *JOBS[name].replace("'", "").split(),
-                path,
-            ]
-            subprocess.run(command, check=True)
-            harm(name, path)
-            test = [program, "keeps_playing", "--ignored", "--nocapture"]
-            run = subprocess.run(
-                test,
-                env=dict(environ, BEAR_PLAY=str(path)),
-                capture_output=True,
-                text=True,
-            )
-            text = run.stdout + run.stderr
-            found = re.search(
-                r".*rounds of.*|stands still.*|.*panicked.*\n.*", text
-            )
-            return (
-                name,
-                run.returncode == 0,
-                found.group(0) if found else text[-400:],
-            )
+            return _play(name, folder, program, environ)
 
         bad = 0
         with cf.ThreadPoolExecutor(4) as pool:
@@ -137,4 +147,5 @@ def main():
     sys.exit(bool(bad))
 
 
-main()
+if __name__ == "__main__":
+    main()

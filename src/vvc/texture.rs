@@ -35,6 +35,14 @@ impl Worker<'_> {
         Some(())
     }
     fn secondary_flag(&mut self, u: &mut Cu, t: &State) {
+        if self.secondary_possible(u) && !t.spread && (u.stripes != Stripes::None || t.more) {
+            let context = LFNST + (u.tree != Tree::Single) as usize;
+            if self.c.bin(context) {
+                u.secondary = 1 + self.c.bin(LFNST + 2) as usize
+            }
+        }
+    }
+    fn secondary_possible(&self, u: &Cu) -> bool {
         let stripes = |n: usize, on: bool| if on { n / self.stripes(u) } else { n };
         let (w, h) = if u.has_luma() {
             (
@@ -47,40 +55,29 @@ impl Worker<'_> {
         let skips = |p: &Piece| (0..3).any(|i| p.coded[i] && p.plain[i]);
         let plain = self.pieces.iter().any(skips);
         let large = 1 << self.s.max_t;
-        if self.s.lfnst
+        self.s.lfnst
             && w.min(h) >= 4
             && u.unit.mode == INTRA
             && !plain
             && (u.matrix.is_none() || w.min(h) >= 16)
             && u.w.max(u.h) <= large
-            && (u.stripes != Stripes::None || t.more)
-            && !t.spread
-        {
-            let context = LFNST + (u.tree != Tree::Single) as usize;
-            if self.c.bin(context) {
-                u.secondary = 1 + self.c.bin(LFNST + 2) as usize
-            }
-        }
     }
     fn separable_flag(&mut self, u: &mut Cu, t: &State) {
         let first = self.pieces[0];
+        if self.separable_allowed(u) && !t.outside && t.several && u.has_luma() && !first.plain[0] {
+            u.select = self.c.unary(4, |i| MTS + i)
+        }
+    }
+    fn separable_allowed(&self, u: &Cu) -> bool {
         let may = match u.unit.mode {
             INTRA => self.s.mts_intra,
             INTER => self.s.mts_inter,
             _ => false,
         };
-        if may
-            && u.has_luma()
-            && u.secondary == 0
-            && !first.plain[0]
+        may && u.secondary == 0
             && u.w.max(u.h) <= 32
             && u.stripes == Stripes::None
             && u.half.is_none()
-            && !t.outside
-            && t.several
-        {
-            u.select = self.c.unary(4, |i| MTS + i)
-        }
     }
     /// Edges of a unit without coded residuals.
     pub fn no_residuals(&mut self, u: &Cu) {
@@ -123,24 +120,33 @@ impl Worker<'_> {
             return self.divide(area, &mut |s, area| s.transform_unit(u, area, 0, t));
         }
         if let Some(k) = u.half {
-            let side = if k.vertical { w } else { h };
-            let small = if k.quarter { side / 4 } else { side / 2 };
-            let first = if k.second { side - small } else { small };
-            for (part, at, size) in [(0, 0, first), (1, first, side - first)] {
-                let area = if k.vertical {
-                    [x + at, y, size, h]
-                } else {
-                    [x, y + at, w, size]
-                };
-                self.transform_unit(u, area, part, t)?
-            }
-            return Some(());
+            return self.transform_halves(u, area, k, t);
         }
         for part in 0..n {
             let area = match u.stripes {
                 Stripes::None => area,
                 Stripes::Rows => [x, y + part * h / n, w, h / n],
                 Stripes::Columns => [x + part * w / n, y, w / n, h],
+            };
+            self.transform_unit(u, area, part, t)?
+        }
+        Some(())
+    }
+    fn transform_halves(
+        &mut self,
+        u: &Cu,
+        [x, y, w, h]: [usize; 4],
+        k: Half,
+        t: &mut State,
+    ) -> Option<()> {
+        let side = if k.vertical { w } else { h };
+        let small = if k.quarter { side / 4 } else { side / 2 };
+        let first = if k.second { side - small } else { small };
+        for (part, at, size) in [(0, 0, first), (1, first, side - first)] {
+            let area = if k.vertical {
+                [x + at, y, size, h]
+            } else {
+                [x, y + at, w, size]
             };
             self.transform_unit(u, area, part, t)?
         }
@@ -181,27 +187,12 @@ impl Worker<'_> {
         Some(())
     }
     fn coded_flags(&mut self, u: &Cu, p: &mut Piece, part: usize, t: &mut State) {
-        let whole = u.stripes == Stripes::None;
-        let intra = u.unit.mode == INTRA;
         // The other half of a unit has no residual.
         let empty = u.half.is_some_and(|k| (part == 0) == k.second);
-        if p.chroma.is_some() && !empty {
-            let context = CODED_CB + u.delta[1].is_some() as usize;
-            p.coded[1] = self.c.bin(context);
-            let context = if u.delta[1].is_some() {
-                2
-            } else {
-                p.coded[1] as usize
-            };
-            p.coded[2] = self.c.bin(CODED_CR + context)
-        }
-        let colour = p.coded[1] || p.coded[2];
+        self.chroma_flags(u, p, empty);
         if p.luma {
-            let sent = if whole {
-                !empty && (intra && !u.act || colour || u.w.max(u.h) > 1 << self.s.max_t)
-            } else {
-                part + 1 < self.stripes(u) || t.any
-            };
+            let sent = self.luma_sent(u, p, (part, empty), t);
+            let whole = u.stripes == Stripes::None;
             let context = if u.delta[0].is_some() {
                 1
             } else if whole {
@@ -219,14 +210,48 @@ impl Worker<'_> {
             t.any |= p.coded[0]
         }
     }
-    fn transform_quantizers(&mut self, u: &Cu, p: &mut Piece) -> Option<()> {
+    fn luma_sent(&self, u: &Cu, p: &Piece, (part, empty): (usize, bool), t: &State) -> bool {
+        let whole = u.stripes == Stripes::None;
         let intra = u.unit.mode == INTRA;
+        let colour = p.coded[1] || p.coded[2];
+        if whole {
+            !empty && (intra && !u.act || colour || u.w.max(u.h) > 1 << self.s.max_t)
+        } else {
+            part + 1 < self.stripes(u) || t.any
+        }
+    }
+    fn chroma_flags(&mut self, u: &Cu, p: &mut Piece, empty: bool) {
+        if p.chroma.is_some() && !empty {
+            let context = CODED_CB + u.delta[1].is_some() as usize;
+            p.coded[1] = self.c.bin(context);
+            let context = if u.delta[1].is_some() {
+                2
+            } else {
+                p.coded[1] as usize
+            };
+            p.coded[2] = self.c.bin(CODED_CR + context)
+        }
+    }
+    fn transform_quantizers(&mut self, u: &Cu, p: &mut Piece) -> Option<()> {
         let large = u.w.max(u.h) > 64;
         let colour = p.coded[1] || p.coded[2];
-        if (large || p.coded[0] || colour) && p.luma && self.p.qp_delta && !self.state.delta_known {
+        let has_chroma_or_large = large || colour;
+        if (has_chroma_or_large || p.coded[0])
+            && p.luma
+            && self.p.qp_delta
+            && !self.state.delta_known
+        {
             self.quantiser()?
         }
-        if (large || colour)
+        self.chroma_delta(u, p, has_chroma_or_large);
+        if self.s.joint && p.joint_possible(u.unit.mode == INTRA) {
+            let context = 2 * p.coded[1] as usize + p.coded[2] as usize - 1;
+            p.joint = self.c.bin(JOINT_FLAG + context)
+        }
+        Some(())
+    }
+    fn chroma_delta(&mut self, u: &Cu, p: &Piece, needed: bool) {
+        if needed
             && u.tree != Tree::Luma
             && p.chroma.is_some()
             && self.sh.chroma_qp
@@ -234,31 +259,14 @@ impl Worker<'_> {
         {
             self.chroma_quantiser()
         }
-        if self.s.joint && (intra && colour || p.coded[1] && p.coded[2]) {
-            let context = 2 * p.coded[1] as usize + p.coded[2] as usize - 1;
-            p.joint = self.c.bin(JOINT_FLAG + context)
-        }
-        Some(())
     }
     fn transform_levels(&mut self, u: &Cu, p: &mut Piece, t: &mut State) {
-        let whole = u.stripes == Stripes::None;
-        let [_, _, w, h] = p.area;
         for i in 0..3 {
-            if !p.coded[i] || i == 2 && p.joint && p.coded[1] {
+            let Some((w, h)) = p.coded_size(i) else {
                 continue;
-            }
-            let (w, h) = match (i, p.chroma) {
-                (0, _) => (w, h),
-                (_, Some([_, _, w, h])) => (w, h),
-                _ => continue,
             };
             let delta = u.delta[(i > 0) as usize].is_some();
-            p.plain[i] = delta
-                || self.s.skip
-                    && w.max(h) <= 1 << self.s.max_skip
-                    && (whole || i > 0)
-                    && u.half.is_none()
-                    && self.c.bin(TRANSFORM_SKIP + (i > 0) as usize);
+            p.plain[i] = delta || self.skip_transform(u, i, (w, h));
             let k = self.coding(u, i, delta);
             let logs = (w.ilog2() as usize, h.ilog2() as usize);
             p.start[i] = self.used;
@@ -268,7 +276,7 @@ impl Worker<'_> {
                 p.extent[i] = plain(&mut self.c, logs, k, out)
             } else {
                 let history = self.s.persistent.then_some(&mut self.state.history[i]);
-                let e = levels(&mut self.c, logs, k, history, out);
+                let e = levels(&mut self.c, logs, (k, history), out);
                 t.more |= e.late && !p.plain[i];
                 t.spread |= !e.secondary;
                 t.outside |= !e.inside;
@@ -276,6 +284,14 @@ impl Worker<'_> {
                 p.extent[i] = e
             }
         }
+    }
+    fn skip_transform(&mut self, u: &Cu, i: usize, (w, h): (usize, usize)) -> bool {
+        let whole = u.stripes == Stripes::None;
+        self.s.skip
+            && w.max(h) <= 1 << self.s.max_skip
+            && (whole || i > 0)
+            && u.half.is_none()
+            && self.c.bin(TRANSFORM_SKIP + (i > 0) as usize)
     }
 }
 impl Worker<'_> {
@@ -338,133 +354,59 @@ impl Worker<'_> {
             } else {
                 u.area()
             };
-            let mut v = size(w, h);
-            for (on, bit) in [
-                (p.coded[1] || p.joint, HAS),
-                (p.coded[2] || p.joint, HAS_CR),
-                (p.joint && p.coded[1] && p.coded[2], HAS_JOINT),
-            ] {
-                if on {
-                    v |= bit
-                }
-            }
+            let v = size(w, h) | p.chroma_bits();
             Side::fill(&mut self.side.blocks[1], cols, area, v);
             self.side.mark(area, LEFT_CHROMA, LEFT_CHROMA << 1)
         }
     }
 }
-
+impl Piece {
+    fn joint_possible(&self, intra: bool) -> bool {
+        let [_, a, b] = self.coded;
+        intra && (a || b) || a && b
+    }
+    fn chroma_bits(&self) -> u16 {
+        let mut v = 0;
+        for (on, bit) in [
+            (self.coded[1] || self.joint, HAS),
+            (self.coded[2] || self.joint, HAS_CR),
+            (self.joint && self.coded[1] && self.coded[2], HAS_JOINT),
+        ] {
+            if on {
+                v |= bit
+            }
+        }
+        v
+    }
+}
 mod prediction;
+mod quantization;
 mod reconstruction;
-const SCALE: [[i32; 6]; 2] = [[40, 45, 51, 57, 64, 72], [57, 64, 72, 80, 90, 102]];
-wide! {
-    fn add(out: &mut [u16], stride: usize, size: (usize, usize), r: &transform::Block, most: i32) {
-        let (w, h) = size;
-        for (row, r) in out.chunks_mut(stride).zip(r.chunks_exact(w)).take(h) {
-            for (d, r) in row[..w].iter_mut().zip(r) {
-                *d = (*d as i32 + r).clamp(0, most) as u16
-            }
+use quantization::*;
+
+impl Piece {
+    fn coded_size(&self, i: usize) -> Option<(usize, usize)> {
+        if !self.coded[i] || i == 2 && self.joint && self.coded[1] {
+            return None;
         }
-    }
-}
-wide! {
-    /// Multiply levels by one factor. Only `n` columns and rows have any.
-    fn scale(
-        levels: &[i32],
-        out: &mut transform::Block,
-        stride: usize,
-        n: (usize, usize),
-        f: i32,
-        shift: i32,
-    ) {
-        let round = 1i32 << (shift - 1);
-        for (row, l) in out.chunks_exact_mut(stride).zip(levels.chunks_exact(stride)).take(n.1) {
-            for (d, &l) in row[..n.0].iter_mut().zip(l) {
-                *d = if f < 1 << 15 {
-                    ((l * f + round) >> shift).clamp(-32768, 32767)
-                } else {
-                    ((l as i64 * f as i64 + round as i64) >> shift).clamp(-32768, 32767) as i32
-                }
-            }
-        }
-    }
-}
-/// Scaling matrix of a block, H.266 table 38.
-fn matrix_id(intra: bool, c: usize, log: usize) -> usize {
-    match (intra, log) {
-        (true, 6) if c > 0 => 20 + c,
-        (true, _) => 6 * log + c - 10,
-        (false, 6) if c == 0 => 27,
-        (false, 6) => 23 + c,
-        (false, _) if c == 0 => 6 * log - 7,
-        (false, _) => 6 * log + c - 7,
-    }
-}
-fn matrix_scale(
-    (l, id): (&Scaling, usize),
-    levels: &[i32],
-    out: &mut transform::Block,
-    (lw, lh): (usize, usize),
-    n: (usize, usize),
-    (f, shift): (i32, i32),
-) {
-    let log = match id {
-        0..2 => 1,
-        2..8 => 2,
-        _ => 3,
-    };
-    let factors = &l.factor[id];
-    for y in 0..n.1 {
-        let row = ((y << log) >> lh) << log;
-        for x in 0..n.0 {
-            let v = levels[(y << lw) + x];
-            if v == 0 {
-                continue;
-            }
-            let m = if id > 13 && x + y == 0 {
-                l.first[id]
-            } else {
-                factors[row + ((x << log) >> lw)]
-            };
-            let v = v as i64 * (m as i32 * f) as i64;
-            out[(y << lw) + x] = ((v + (1 << (shift - 1))) >> shift).clamp(-32768, 32767) as i32
-        }
-    }
-}
-/// Levels that are differences from those on the left or above.
-fn accumulate(levels: &mut [i32], w: usize, down: bool) {
-    if down {
-        for i in w..levels.len() {
-            levels[i] = (levels[i] + levels[i - w]).clamp(-32768, 32767)
-        }
-    } else {
-        for row in levels.chunks_exact_mut(w) {
-            for i in 1..w {
-                row[i] = (row[i] + row[i - 1]).clamp(-32768, 32767)
-            }
-        }
+        let [_, _, w, h] = if i == 0 { self.area } else { self.chroma? };
+        Some((w, h))
     }
 }
 #[test]
-fn matrix_numbers() {
-    assert_eq!(
-        [2, 3, 4, 5, 6].map(|l| matrix_id(true, 0, l)),
-        [2, 8, 14, 20, 26]
-    );
-    assert_eq!(
-        [2, 3, 4, 5, 6].map(|l| matrix_id(true, 2, l)),
-        [4, 10, 16, 22, 22]
-    );
-    assert_eq!(
-        [2, 3, 4, 5, 6].map(|l| matrix_id(false, 0, l)),
-        [5, 11, 17, 23, 27]
-    );
-    assert_eq!(
-        [1, 2, 3, 4, 5, 6].map(|l| matrix_id(false, 1, l)),
-        [0, 6, 12, 18, 24, 24]
-    );
-    assert_eq!(
-        [1, 2, 3, 4, 5, 6].map(|l| matrix_id(false, 2, l)),
-        [1, 7, 13, 19, 25, 25]
-    );
+fn joint_coefficients_are_read_once_but_mark_both_chroma_edges() {
+    let mut p = Piece {
+        chroma: Some([0, 0, 4, 8]),
+        coded: [false, true, true],
+        joint: true,
+        ..Default::default()
+    };
+    assert_eq!(p.coded_size(1), Some((4, 8)));
+    assert_eq!(p.coded_size(2), None);
+    assert_eq!(p.chroma_bits(), HAS | HAS_CR | HAS_JOINT);
+    p.coded[1] = false;
+    assert_eq!(p.coded_size(2), Some((4, 8)));
+    assert_eq!(p.chroma_bits(), HAS | HAS_CR);
+    assert!(p.joint_possible(true));
+    assert!(!p.joint_possible(false));
 }

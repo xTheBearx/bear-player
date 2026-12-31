@@ -14,57 +14,82 @@ impl Decoder {
         if !coded && !intra {
             return Some(());
         }
-        let escape = self.escape();
         let q = if n < 4 {
             self.quant
         } else {
             self.chroma_quant()
         };
-        let away = (q - 1) | 1;
-        let c = &mut self.blocks[n];
         if !intra {
-            self.mb.coded[n] = true;
-            let start = b.pos;
-            let scale = (2 * q, away);
-            if !texture::read(b, c, &INTER_CODES, escape, &ZIGZAG, 0, scale)? {
-                if !self.modes.second_table {
-                    return None;
-                }
-                // Too many coefficients mean that the other table was used.
-                b.pos = start;
-                c.fill(0);
-                texture::read(b, c, &ADVANCED, escape, &ZIGZAG, 0, scale)?.then_some(())?
-            }
-            return Some(());
+            return self.h263_inter_coeffs(b, n, q);
         }
         if self.modes.advanced {
-            if coded {
-                let scan = match (self.mb.ac, self.mb.from_left) {
-                    (false, _) => &ZIGZAG,
-                    (true, true) => &FROM_LEFT,
-                    (true, false) => &FROM_ABOVE,
-                };
-                texture::read(b, c, &ADVANCED, escape, scan, 0, (1, 0))?.then_some(())?
-            }
-            self.predict_advanced(n, 2 * q);
-            texture::scale(&mut self.blocks[n], q, 0);
-            return Some(());
+            return self.advanced_coeffs(b, n, q, coded);
         }
+
+        self.baseline_coeffs(b, n, q, coded)
+    }
+    fn baseline_coeffs(&mut self, b: &mut Bits, n: usize, q: i32, coded: bool) -> Option<()> {
+        let escape = self.escape();
+        let away = (q - 1) | 1;
+        let c = &mut self.blocks[n];
         let dc = match b.get(8)? as i32 {
             255 => 128,
             v => v,
         };
         if coded {
             let book: &Lookup = &INTER_CODES;
-            texture::read(b, c, book, escape, &ZIGZAG, 1, (2 * q, away))?.then_some(())?
+            escape
+                .codes(book, &ZIGZAG)
+                .read(b, c, 1, (2 * q, away))?
+                .then_some(())?
         }
         c[0] = 8 * dc;
         Some(())
     }
-    /// Coefficients from the blocks around, by Annex I.
-    fn predict_advanced(&mut self, n: usize, step: i32) {
+
+    fn h263_inter_coeffs(&mut self, b: &mut Bits, n: usize, q: i32) -> Option<()> {
+        let escape = self.escape();
+        let away = (q - 1) | 1;
+        let c = &mut self.blocks[n];
+        self.mb.coded[n] = true;
+        let start = b.pos;
+        let scale = (2 * q, away);
+        if !escape.codes(&INTER_CODES, &ZIGZAG).read(b, c, 0, scale)? {
+            if !self.modes.second_table {
+                return None;
+            }
+            // Too many coefficients mean that the other table was used.
+            b.pos = start;
+            c.fill(0);
+            escape
+                .codes(&ADVANCED, &ZIGZAG)
+                .read(b, c, 0, scale)?
+                .then_some(())?
+        }
+        Some(())
+    }
+    fn advanced_coeffs(&mut self, b: &mut Bits, n: usize, q: i32, coded: bool) -> Option<()> {
+        let escape = self.escape();
+        let c = &mut self.blocks[n];
+        if coded {
+            let scan = match (self.mb.ac, self.mb.from_left) {
+                (false, _) => &ZIGZAG,
+                (true, true) => &FROM_LEFT,
+                (true, false) => &FROM_ABOVE,
+            };
+            escape
+                .codes(&ADVANCED, scan)
+                .read(b, c, 0, (1, 0))?
+                .then_some(())?
+        }
+        self.predict_advanced(n, 2 * q);
+        texture::scale(&mut self.blocks[n], q, 0);
+        Some(())
+    }
+
+    fn advanced_dc(&self, n: usize) -> (i32, i32) {
         let (k, i) = self.place(n);
-        let m = &mut self.memory[k];
+        let m = &self.memory[k];
         let mut a = m.dc[i - 1] as i32;
         let mut c = m.dc[i - m.stride] as i32;
         if self.first && n != 3 {
@@ -75,6 +100,14 @@ impl Decoder {
                 a = 1024
             }
         }
+
+        (a, c)
+    }
+    /// Coefficients from the blocks around, by Annex I.
+    fn predict_advanced(&mut self, n: usize, step: i32) {
+        let (a, c) = self.advanced_dc(n);
+        let (k, i) = self.place(n);
+        let m = &mut self.memory[k];
         let block = &mut self.blocks[n];
         let near = if self.mb.ac {
             let (near, from, base, step) = if self.mb.from_left {
@@ -107,7 +140,10 @@ impl Decoder {
         let escape = self.escape();
         for n in 0..6 {
             if coded >> (5 - n) & 1 != 0 {
-                texture::read(b, &mut c, &INTER_CODES, escape, &ZIGZAG, 0, (1, 0))?.then_some(())?
+                escape
+                    .codes(&INTER_CODES, &ZIGZAG)
+                    .read(b, &mut c, 0, (1, 0))?
+                    .then_some(())?
             }
         }
         Some(())
