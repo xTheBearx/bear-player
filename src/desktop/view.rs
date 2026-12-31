@@ -8,13 +8,15 @@ mod panel;
 mod present;
 mod preview;
 mod queue;
+#[cfg(test)]
+pub(super) mod seek;
 mod stage;
 pub(super) use present::present;
 use stage::stage;
 /// Size of ordinary text.
 const TEXT: f32 = 12.;
 /// Menus over the picture and their titles.
-pub(super) const TITLES: [(super::Menu, &str); 7] = [
+pub(super) const TITLES: [(super::Menu, &str); 8] = [
     (super::Menu::Files, "File"),
     (super::Menu::View, "View"),
     (super::Menu::Play, "Playback"),
@@ -22,6 +24,7 @@ pub(super) const TITLES: [(super::Menu, &str); 7] = [
     (super::Menu::Subtitles, "Captions"),
     (super::Menu::Video, "Video"),
     (super::Menu::Recent, "Recent"),
+    (super::Menu::Help, "Help"),
 ];
 /// Shown at the right end of the status bar.
 pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
@@ -56,14 +59,13 @@ fn isolated_playback_disables_only_the_decode_option() {
 pub(super) fn home(menu: super::Menu) -> super::Menu {
     use super::Menu::*;
     match menu {
-        Main => Main,
-        Disc => Disc,
-        Network | Playlist | Servers | Updates | Files | Hevc(_) => Files,
+        Main | Disc | Video => menu,
+        Network | Playlist | Servers | Files | Hevc(_) => Files,
+        Help | Guide | Updates | About => Help,
         View | Color | Size => View,
         Chapters | Play => Play,
         Audio | Sound | Devices => Audio,
         Subtitles | Style | Secondary | Find | Align => Subtitles,
-        Video => Video,
         Recent | Continue => Recent,
         _ => Library,
     }
@@ -114,6 +116,22 @@ pub(super) fn colours(planes: bear_player::Basic) {
     unsafe { SDL_SetYUVConversionMode(mode) }
 }
 impl<'a> Surface<'a> {
+    fn remember(
+        &mut self,
+        file: &std::path::Path,
+        area: Rect,
+        place: picture::Place,
+        program: bool,
+    ) {
+        // Only reuse the path. The renderer and transform can change without
+        // a resize, leaving the opening frame in the other renderer's texture.
+        let path = match self.last.take() {
+            Some((path, ..)) if path == file => path,
+            _ => file.to_owned(),
+        };
+        self.last = Some((path, area, place, program));
+    }
+
     pub(super) fn new(
         creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
     ) -> Self {

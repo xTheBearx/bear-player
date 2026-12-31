@@ -45,21 +45,10 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert_eq!(crate::antivirus::enabled(), scan);
     assert!(bindings::Bindings::parse("Ctrl+J = scan").is_err());
     assert!(bindings::Bindings::parse("WheelDown = scan").is_err());
-    let mut data = b"YUV4MPEG2 W2 H1 Cmono F1:1\n".to_vec();
-    for _ in 0..20 {
-        data.extend(b"FRAME\n\x10\xeb")
-    }
-    for name in ["a.y4m", "b.y4m", "c.y4m"] {
-        fs::write(dir.join(name), &data).unwrap()
-    }
-    fs::write(
-        dir.join("a.en.srt"),
-        "1\n00:00:00,000 --> 00:00:03,000\nExample",
-    )
-    .unwrap();
-    fs::write(dir.join("a.chapters"), "0 Introduction\n00:04 Scene").unwrap();
+    let data = view::seek::clips(&dir);
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
+    view::seek::exercise(p, ctx, &font);
     modal::exercise(ctx, c.window().id());
     awake::exercise(p, ctx);
     assert_eq!(p.list.len(), 3);

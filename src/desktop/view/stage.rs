@@ -226,17 +226,15 @@ fn video(
         key,
     };
     if let Some(planes) = program {
-        image.program(surface, c, planes)
+        image.program(surface, c, planes);
+        if surface.failed {
+            // draw_film will retry this frame through SDL.
+            return Ok(());
+        }
     } else {
         image.sdl(surface, c, p)?;
     }
-    if surface
-        .last
-        .as_ref()
-        .is_none_or(|l| l.1 != area || l.0 != p.list[p.idx])
-    {
-        surface.last = Some((p.list[p.idx].clone(), area, place, program.is_some()))
-    }
+    surface.remember(&p.list[p.idx], area, place, program.is_some());
     inspect(c, f, p, m, zoom::units(area));
 
     comparison(surface, c, f, p, m, (half, units), inside)?;

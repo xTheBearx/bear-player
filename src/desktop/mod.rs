@@ -125,10 +125,12 @@ enum Menu {
     View,
     Play,
     Defaults,
+    Help,
+    Guide,
+    About,
     Updates,
 }
-/// A file dialog, and what it is about. Playback goes on meanwhile and may
-/// have come to another file when it is answered.
+/// Playback can advance to another file while the dialog is open.
 struct Asking {
     dialog: Dialog,
     answer: std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>,
@@ -733,9 +735,7 @@ impl Player {
         let mut all = self.ui.titles.iter();
         all.find(|(r, _)| r.contains_point((x, y))).map(|t| t.1)
     }
-    /// The menu that opens because the mouse came to its title while another
-    /// one was open. Text that is being typed, the equalizer and the choice of
-    /// file types stay until they are closed.
+    /// Switch menus on hover, except while editing or answering prompts.
     fn next_title(&self, x: i32, y: i32) -> Option<Menu> {
         let open = self.ui.menu?;
         let home = view::home(open);

@@ -8,6 +8,7 @@
 | Handle focus changes, Alt+Tab, drops or keys | `src/desktop/events.rs` in `run` and `handle` |
 | Add or change a menu command | `src/desktop/commands.rs` in `Player::action` and the row builders in `src/desktop/view/menus.rs` |
 | Change drawing, hit targets or overlays | `src/desktop/view/present.rs` in `present` and `layout` |
+| Keep the last picture visible while seeking | `src/desktop/view/stage.rs` in `stage` and `video`, tested in `src/desktop/view/seek.rs` |
 | Debug transport, seeking or cancellation | `src/engine.rs` in `open` and `src/engine/producer.rs` in `produce_segment` |
 | Change decoder worker messages | `src/engine/isolated.rs` in `send_part` and `read_news`, then the worker tests beside them |
 | Add a media type or find a decoder | `src/lib.rs` in `Media::open`, the format reader in `src/demux/` and the codec module below |
@@ -193,12 +194,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
+| [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/panel.rs`](../src/desktop/view/panel.rs) | Switches and sliders, and the panel for the sound. |
 | [`src/desktop/view/present.rs`](../src/desktop/view/present.rs) | Compose the frame and publish the hit targets for the next input pass. |
 | [`src/desktop/view/preview.rs`](../src/desktop/view/preview.rs) | Place both decodes of the same HEVC frame at equal scale. |
 | [`src/desktop/view/queue.rs`](../src/desktop/view/queue.rs) | The queue: its title row with what can be done to it, and its files. |
+| [`src/desktop/view/seek.rs`](../src/desktop/view/seek.rs) | Check the picture on screen between a timeline click and decoding. |
 | [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
 | [`src/desktop/view.rs`](../src/desktop/view.rs) | Share rendering state, geometry and text measurements between desktop views. |
 | [`src/desktop/windows.rs`](../src/desktop/windows.rs) | A hidden top-level window receives tray callbacks and the shell's TaskbarCreated broadcast. |

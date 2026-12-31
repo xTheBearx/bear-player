@@ -16,7 +16,7 @@ On the [latest release page](https://github.com/xTheBearx/bear-player/releases/l
 
 On Windows you can also download `bear-player.exe` and run it without installing. Installing Bear Player leaves your [default apps](#default-applications) unchanged.
 
-**To update**, choose **File → Check for updates…** and then **Open installer and quit**. Bear Player verifies the download before closing. Confirm the upgrade in the installer. If verification fails, the player stays open. If a release has just appeared, the installers may still be uploading.
+**To update**, choose **Help → Check for updates…** and then **Open installer and quit**. In version 0.6.6, look under **File** instead. Bear Player verifies the download before closing. Confirm the upgrade in the installer. If verification fails, the player stays open. If a release has just appeared, the installers may still be uploading.
 
 ## Protection against harmful media files
 
@@ -60,10 +60,12 @@ Bear Player uses a self-signed certificate, so Windows may show an unknown publi
 ## Playback
 
 1. Drag a file onto the window, or press **Ctrl+O** to open files. **Ctrl+D** opens a folder in name order without including subfolders.
-2. Press **Space** to pause or resume. Hover over the timeline for a preview of a local video, then click or drag to jump to a different point, even while paused.
+2. Press **Space** to pause or resume. Hover over the timeline for a preview of a local video, then click or drag to jump to a different point, even while paused. The last frame stays on screen until the new one is ready.
 3. Double-click the picture for fullscreen, even while you're working in another program. Move the mouse to bring the controls back. Press **Esc** to leave fullscreen.
 
 **Open** replaces the queue. To add more files without clearing it, drag them onto the window or press **Ctrl+A**.
+
+Press **F1** or choose **Help → How to use Bear Player** for a quick guide. **Help → Playback statistics** shows playback details, and **Help → About Bear Player** shows the installed version.
 
 ### What can I play?
 
@@ -80,6 +82,7 @@ Files with the same extension can use different audio and video formats. If a fi
 
 | Action | Shortcut |
 |---|---|
+| Open the quick guide | **F1** |
 | Play or pause / stop | **Space** / **S** |
 | Jump back or forward 5 seconds | **←** / **→** |
 | Jump back or forward 1 minute | **Ctrl+←** / **Ctrl+→** |

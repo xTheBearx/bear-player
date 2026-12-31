@@ -403,6 +403,7 @@ F3 shows the latest chunk decode time, ready frames, local decoded queue memory,
 
 | Action | Keys |
 |---|---|
+| Open the in-app guide | F1 |
 | Split, Cinema, Compact | 1, 2, 3 |
 | Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S or Ctrl+Y |
 | Show queue, remove current, shuffle | Q, Delete, X |

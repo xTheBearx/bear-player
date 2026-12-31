@@ -71,13 +71,19 @@ impl Player {
             K::Num3 => Action::View(Layout::Compact),
             K::Q => Action::ToggleQueue,
             K::Delete => Action::Remove,
-            K::F4 => Action::Menu(Menu::Find),
-            K::V => Action::Menu(Menu::Video),
-            K::J => Action::Menu(Menu::Chapters),
-            K::T => Action::Menu(Menu::Subtitles),
-            K::A => Action::Menu(Menu::Audio),
-            _ => Action::Key(k),
+            _ => Self::menu_shortcut(k),
         }
+    }
+    fn menu_shortcut(k: K) -> Action {
+        Action::Menu(match k {
+            K::F1 => Menu::Guide,
+            K::F4 => Menu::Find,
+            K::V => Menu::Video,
+            K::J => Menu::Chapters,
+            K::T => Menu::Subtitles,
+            K::A => Menu::Audio,
+            _ => return Action::Key(k),
+        })
     }
     /// Whether the mouse is on the bare picture.
     pub(super) fn on_film(&self, x: i32, y: i32) -> bool {
@@ -132,10 +138,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     draw(p, c);
     assert!(p.press_film(film.0, film.1, 2).is_none());
     // An open menu follows the mouse along the menu bar.
-    let title = |p: &Player, m: Menu| {
-        let (r, _) = p.ui.titles.iter().find(|t| t.1 == m).unwrap();
-        (r.center().x, r.center().y)
-    };
+    help_menu(p, c, font);
     let (files, video) = (title(p, Menu::Files), title(p, Menu::Video));
     assert_eq!(p.next_title(video.0, video.1), None);
     for (open, at, next) in [
@@ -143,7 +146,8 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         (Menu::Files, files, None),
         (Menu::Files, film, None),
         (Menu::Color, video, Some(Menu::Video)),
-        (Menu::Updates, files, None),
+        (Menu::Updates, files, Some(Menu::Files)),
+        (Menu::Updates, title(p, Menu::Help), None),
         // These would lose what was typed, or are no menus of the bar.
         (Menu::Network, video, None),
         (Menu::Find, files, None),
@@ -191,6 +195,55 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.full = false;
     (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
     draw(p, c);
+}
+
+#[cfg(test)]
+fn title(p: &Player, m: Menu) -> (i32, i32) {
+    let (r, _) = p.ui.titles.iter().find(|t| t.1 == m).unwrap();
+    (r.center().x, r.center().y)
+}
+
+#[cfg(test)]
+fn help_menu(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+    let check = |p: &Player| {
+        p.ui.buttons
+            .iter()
+            .any(|b| matches!(b.1, Action::CheckUpdate))
+    };
+    for full in [false, true] {
+        p.ui.full = full;
+        p.ui.menu = Some(Menu::Files);
+        view::draw(c, font, p).unwrap();
+        assert!(!check(p));
+        p.ui.menu = full.then_some(Menu::Main);
+        view::draw(c, font, p).unwrap();
+        enter_menu(p, c, font, Menu::Help);
+        assert!(check(p));
+        enter_menu(p, c, font, Menu::About);
+        enter_menu(p, c, font, Menu::Help);
+        enter_menu(p, c, font, Menu::Guide);
+        enter_menu(p, c, font, Menu::Help);
+        p.action(p.shortcut(K::F1, Mod::NOMOD), c).unwrap();
+        assert_eq!(p.ui.menu, Some(Menu::Guide));
+        assert!(!p.ui.updates.busy());
+    }
+    p.ui.full = false;
+    p.ui.menu = None;
+    view::draw(c, font, p).unwrap();
+}
+
+#[cfg(test)]
+fn enter_menu(p: &mut Player, c: &mut WindowCanvas, font: &Font, menu: Menu) {
+    let (area, _) =
+        p.ui.buttons
+            .iter()
+            .rev()
+            .find(|b| matches!(b.1, Action::Menu(m) if m == menu))
+            .unwrap();
+    let at = area.center();
+    p.action(p.hit(at.x, at.y).unwrap(), c).unwrap();
+    assert_eq!(p.ui.menu, Some(menu));
+    view::draw(c, font, p).unwrap();
 }
 
 #[cfg(test)]
