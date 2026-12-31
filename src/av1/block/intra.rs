@@ -83,10 +83,13 @@ impl Tile<'_, '_> {
         if angles && largest <= 16 && self.h.screen {
             self.palette_info();
         }
-        if self.s.filter_intra && mode == DC && self.b.mi.palette[0] == 0 && largest <= 8 {
-            if self.c.sym.flag(&mut self.c.cdf.filter_intra[size]) {
-                self.b.filter_intra = Some(self.c.sym.read(&mut self.c.cdf.filter_intra_mode));
-            }
+        if self.s.filter_intra
+            && mode == DC
+            && self.b.mi.palette[0] == 0
+            && largest <= 8
+            && self.c.sym.flag(&mut self.c.cdf.filter_intra[size])
+        {
+            self.b.filter_intra = Some(self.c.sym.read(&mut self.c.cdf.filter_intra_mode));
         }
     }
     fn intra_segment(&mut self) {

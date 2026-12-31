@@ -45,6 +45,9 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
     v[..n].copy_from_slice(take(b, n)?);
     Some(u32::from_le_bytes(v) as usize)
 }
+/// Start, length, end, key-frame flag and bidirectional prediction flag.
+type PictureSpan = (u64, usize, u64, bool, bool);
+
 /// The pictures or the sound of a file.
 #[derive(Clone)]
 struct Parser {
@@ -59,7 +62,7 @@ struct Parser {
     first_ms: Option<usize>,
     frame_prefix: Option<u32>,
     startup: [Option<usize>; 3],
-    pictures: Option<Vec<(u64, usize, u64, bool, bool)>>,
+    pictures: Option<Vec<PictureSpan>>,
     id: usize,
     track: Track,
     fmt: Vec<u8>,
@@ -496,7 +499,7 @@ impl Reader {
                 let stride = short(&p.fmt, 12)?;
                 if stride == 0
                     || stride != short(&p.fmt, 2)? * short(&p.fmt, 14)?.div_ceil(8)
-                    || end % stride as u64 != 0
+                    || !end.is_multiple_of(stride as u64)
                     || stride > 16
                 {
                     return None;
@@ -630,9 +633,7 @@ impl Pictures {
         let mut held = None;
         for (i, (start, _, end, key, bidir)) in frames.into_iter().enumerate() {
             if bidir {
-                if held.is_none() {
-                    return None;
-                }
+                held?;
                 display.push(i);
             } else {
                 if let Some(old) = held.take() {
@@ -769,17 +770,18 @@ impl Video {
         self.quick.as_ref().map_or(known, |q| q.duration(known))
     }
     pub(crate) fn sample(&mut self, m: &mut Media, n: usize) -> Option<()> {
-        if let Some((audio, count)) = &mut self.audio {
-            if (n as u64) < *count && (n < m.origin || n - m.origin >= m.samples.len()) {
-                if n < audio.delay {
-                    m.rate = audio.rate;
-                    m.origin = n;
-                    m.samples.clear();
-                    m.samples.resize(32768.min(audio.delay - n));
-                } else {
-                    audio.load(m, n - audio.delay)?;
-                    m.origin = m.origin.checked_add(audio.delay)?;
-                }
+        if let Some((audio, count)) = &mut self.audio
+            && (n as u64) < *count
+            && (n < m.origin || n - m.origin >= m.samples.len())
+        {
+            if n < audio.delay {
+                m.rate = audio.rate;
+                m.origin = n;
+                m.samples.clear();
+                m.samples.resize(32768.min(audio.delay - n));
+            } else {
+                audio.load(m, n - audio.delay)?;
+                m.origin = m.origin.checked_add(audio.delay)?;
             }
         }
         Some(())

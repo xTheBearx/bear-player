@@ -89,7 +89,7 @@ fn predictor_seed_bounds() {
         ..Filter::default()
     };
     // Five count bits, four width bits, then two six-bit weights.
-    let data = 0b00001_0100_000100_111110_00000000000u32.to_be_bytes();
+    let data = 0b0000_1010_0000_1001_1111_0000_0000_0000_u32.to_be_bytes();
     for end in 0..=21 {
         let mut b = Bits::new(&data);
         b.end = end;

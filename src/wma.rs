@@ -621,7 +621,7 @@ impl Track {
                 let current = if frame == self.frames {
                     vec![[0.; 2]; self.n]
                 } else {
-                    self.frame(&mut bits, &mut history, frame >= first + 1)?
+                    self.frame(&mut bits, &mut history, frame > first)?
                 };
                 frame += 1;
                 if frame <= first + 1 {

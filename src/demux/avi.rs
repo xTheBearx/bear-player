@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use crate::{le, short, wave_format};
+mod finish;
 mod indexes;
 mod streams;
 const LOST: &str = "Unknown";
@@ -40,8 +41,8 @@ impl State {
         &mut self,
         t: &mut Track,
         chunks: &mut Vec<(u64, u64, u32)>,
-        pos: u64,
-        n: usize,
+
+        (pos, n): (u64, usize),
         broken: bool,
     ) {
         let time = self.time(t);
@@ -172,76 +173,53 @@ impl Reader {
 
     fn metadata(&mut self, input: &mut Input, header: Chunk, kind: &[u8]) -> Option<bool> {
         let Chunk { id, n, next } = header;
-        let end = self.end;
-        let Self {
-            layout,
-            pos,
-            frames,
-            places,
-            after,
-            ..
-        } = self;
         match &id {
             b"RIFF" if matches!(kind, b"AVI " | b"AVIX" | b"AVI\x19") => {
                 if n > 4 {
-                    layout.expected = layout.expected.max(*pos + 8 + n)
+                    self.layout.expected = self.layout.expected.max(self.pos + 8 + n)
                 }
-                *pos += 12;
-                Some(true)
+                self.pos += 12;
             }
             b"LIST" if matches!(kind, b"movi" | b"rec " | b"hdrl" | b"odml") => {
-                if kind == b"movi" && places[0].is_none() {
-                    places[0] = Some(*pos + 8);
-                    *after = next
+                if kind == b"movi" && self.places[0].is_none() {
+                    self.places[0] = Some(self.pos + 8);
+                    self.after = next
                 }
-                *pos += 12;
-                Some(true)
+                self.pos += 12;
             }
-            b"avih" if n >= 40 => {
-                let b = input.get(*pos + 8, 40)?;
-                *frames = le(b, 16)?;
-                *pos = next;
-                Some(true)
-            }
-            b"dmlh" if n >= 4 => {
-                *frames = (*frames).max(le(input.get(*pos + 8, 4)?, 0)?);
-                *pos = next;
-                Some(true)
-            }
-
+            _ => return self.metadata_value(input, header, kind),
+        }
+        Some(true)
+    }
+    fn metadata_value(&mut self, input: &mut Input, header: Chunk, kind: &[u8]) -> Option<bool> {
+        let Chunk { id, n, next } = header;
+        match &id {
+            b"avih" if n >= 40 => self.frames = le(input.get(self.pos + 8, 40)?, 16)?,
+            b"dmlh" if n >= 4 => self.frames = self.frames.max(le(input.get(self.pos + 8, 4)?, 0)?),
             b"LIST" if kind == b"strl" && (4..1 << 24).contains(&n) && self.seen == 0 => {
                 self.described = true;
-                let data = input.get(*pos + 12, n as usize - 4)?;
-                self.stream_header(data);
-                self.pos = next;
-                Some(true)
+                self.stream_header(input.get(self.pos + 12, n as usize - 4)?);
             }
             b"LIST" if kind == b"INFO" && (4..1 << 20).contains(&n) => {
-                let data = input.get(*pos + 12, n as usize - 4)?;
-                info(layout, data);
-                *pos = next;
-                Some(true)
+                info(&mut self.layout, input.get(self.pos + 12, n as usize - 4)?);
             }
-            b"idx1" if places[1].is_none() && next <= end + 1 => {
-                places[1] = Some((*pos + 8) | n << 40);
-                *pos = next;
-                Some(true)
+            b"idx1" if self.places[1].is_none() && next <= self.end + 1 => {
+                self.places[1] = Some((self.pos + 8) | n << 40)
             }
+            _ if !self.skip(header) => return Some(false),
+            _ => (),
+        }
+        self.pos = next;
+        Some(true)
+    }
+    fn skip(&self, header: Chunk) -> bool {
+        match &header.id {
             b"JUNK" | b"LIST" | b"idx1" | b"RIFF" | b"INFO" | b"vprp" | b"strn" | b"indx"
-            | b"IDIT" | b"strh" | b"strf" | b"strd"
-                if next <= end + 1 =>
-            {
-                *pos = next;
-                Some(true)
-            }
-            [b'i', b'x', b'0'..=b'9', b'0'..=b'9'] => {
-                *pos = next;
-                Some(true)
-            }
-            _ => Some(false),
+            | b"IDIT" | b"strh" | b"strf" | b"strd" => header.next <= self.end + 1,
+            [b'i', b'x', b'0'..=b'9', b'0'..=b'9'] => true,
+            _ => false,
         }
     }
-
     fn stream_header(&mut self, data: &[u8]) {
         let Self {
             layout,
@@ -354,8 +332,7 @@ impl Reader {
         s.chunk(
             t,
             &mut chunks[i],
-            *pos + 8,
-            n.min((end - *pos - 8) as usize),
+            (*pos + 8, n.min((end - *pos - 8) as usize)),
             broken,
         );
         *pos = next;
@@ -416,77 +393,6 @@ impl Reader {
 
         Some(())
     }
-    fn finish(self, input: &mut Input) -> Option<Layout> {
-        let Self {
-            mut layout,
-            mut states,
-            end,
-            frames,
-            seen,
-            mut chunks,
-            places,
-            mut lost,
-            ..
-        } = self;
-        // The index still knows the chunks that are missing. With fewer than were
-        // found it is that of another file.
-        if layout.damaged
-            && let Some(at) = places[1]
-            && (at >> 44) as usize >= seen
-            && let Some(found) = indexed(input, &mut layout, &mut states, places[0], at)
-        {
-            chunks = found;
-            lost.clear()
-        }
-        let expected = layout.expected;
-        if frames > 0
-            && let Some(s) = states
-                .iter()
-                .zip(&layout.tracks)
-                .find(|(_, t)| t.codec.video())
-        {
-            let total = frames.max(s.0.length) as f64 * s.0.scale / s.0.rate;
-            if expected > end + 1 || layout.damaged {
-                layout.duration = total
-            }
-        }
-        spread(&mut layout, &lost, end);
-        if expected > end + 1 {
-            layout.truncated(end, expected)
-        }
-        for ((t, s), chunks) in layout.tracks.iter_mut().zip(&states).zip(chunks) {
-            let framed = matches!(t.codec, Codec::Mpa | Codec::Dolby | Codec::Dts)
-                || t.codec == Codec::Aac && t.private.len() < 2;
-            if framed {
-                t.joined = Some(Joined::Chunks(chunks));
-                let times: Vec<_> = t.packets.iter().map(|p| (p.time, p.broken)).collect();
-                frames::sound(input, t, &times, s.size > 0)?
-            } else if matches!(
-                t.codec,
-                Codec::Avc
-                    | Codec::Hevc
-                    | Codec::Vvc
-                    | Codec::Mpeg
-                    | Codec::Vp8
-                    | Codec::Vp6(_)
-                    | Codec::Vp9
-                    | Codec::Av1
-                    | Codec::Vc1
-                    | Codec::Mpeg4(_)
-            ) {
-                frames::order(input, t)?
-            }
-        }
-        let tapes = layout.tracks.iter().filter(|t| t.tag == "iavs");
-        let sound: Option<Vec<_>> = tapes.map(|t| dv::voices(input, t)).collect();
-        layout.tracks.extend(sound?.into_iter().flatten());
-        layout.origin = layout.damaged.then_some(0.);
-        layout
-            .tracks
-            .iter()
-            .any(|t| !t.packets.is_empty())
-            .then_some(layout)
-    }
 }
 impl Walk for Reader {
     fn step(&mut self, input: &mut Input) -> Option<bool> {
@@ -525,53 +431,4 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut reader = Reader::new(input);
     while reader.step(input)? {}
     reader.finish(input)
-}
-/// Without an index only the size of a missing part tells how long it was.
-/// Move what follows it by that time, all tracks together.
-fn spread(layout: &mut Layout, lost: &[(u64, u64)], end: u64) {
-    let place = |t: &Track, at: u64| t.packets.partition_point(|p| p.pos < at);
-    // Runs of data with their time in every track.
-    let starts = [0].into_iter().chain(lost.iter().map(|l| l.1));
-    let ends = lost.iter().map(|l| l.0).chain([end]);
-    let runs: Vec<(u64, u64, f64)> = starts
-        .zip(ends)
-        .map(|(a, b)| {
-            let time = |t: &Track| {
-                let p = &t.packets[place(t, a)..place(t, b)];
-                p.last()
-                    .map_or(0., |l| l.time + l.length as f64 - p[0].time)
-            };
-            (a, b, layout.tracks.iter().map(time).fold(0., f64::max))
-        })
-        .collect();
-    let missing: u64 = lost.iter().map(|l| l.1 - l.0).sum();
-    let known: f64 = runs.iter().map(|r| r.2).sum();
-    if missing == 0 || known <= 0. {
-        return;
-    }
-    let rate = if layout.duration > known {
-        (layout.duration - known) / missing as f64
-    } else {
-        known / runs.iter().map(|r| r.1 - r.0).sum::<u64>().max(1) as f64
-    };
-    let mut clock = 0.;
-    for (k, &(a, b, length)) in runs.iter().enumerate() {
-        if k > 0 {
-            clock += (lost[k - 1].1 - lost[k - 1].0) as f64 * rate;
-            for t in &mut layout.tracks {
-                let part = place(t, a)..place(t, b);
-                let part = &mut t.packets[part];
-                let Some(first) = part.first().map(|p| p.time) else {
-                    continue;
-                };
-                for p in part {
-                    p.time += clock - first
-                }
-            }
-        }
-        clock += length
-    }
-    if layout.duration == 0. {
-        layout.duration = clock
-    }
 }

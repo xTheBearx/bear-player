@@ -422,15 +422,15 @@ impl Media {
             .as_ref()
             .is_some_and(|s| matches!(s.layout, Layout::Wmv(_)))
         {
-            if index < self.origin || index - self.origin >= self.samples.len() {
-                if let Some(mut stream) = self.stream.take() {
-                    let ok = match &mut stream.layout {
-                        Layout::Wmv(v) => v.sample(self, index),
-                        _ => None,
-                    };
-                    self.stream = Some(stream);
-                    ok.ok_or("Invalid ASF audio")?;
-                }
+            if (index < self.origin || index - self.origin >= self.samples.len())
+                && let Some(mut stream) = self.stream.take()
+            {
+                let ok = match &mut stream.layout {
+                    Layout::Wmv(v) => v.sample(self, index),
+                    _ => None,
+                };
+                self.stream = Some(stream);
+                ok.ok_or("Invalid ASF audio")?;
             }
         } else {
             self.prepare(index)?;

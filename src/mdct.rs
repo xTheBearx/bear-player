@@ -41,7 +41,7 @@ impl Plan {
         while left > 1 {
             let p = [4, 2, 3, 5]
                 .into_iter()
-                .find(|p| left % p == 0)
+                .find(|p| left.is_multiple_of(*p))
                 .expect("transform length");
             let tw = (0..done)
                 .flat_map(|k| (1..p).map(move |q| turn((k * q) as f64 / (done * p) as f64)))

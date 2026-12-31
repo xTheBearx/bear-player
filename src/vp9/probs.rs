@@ -213,8 +213,8 @@ fn merge(now: &mut [u8], old: &[u8], counts: &[[u32; 2]], limit: u64, factor: u6
         let [a, b] = c.map(u64::from);
         let n = a + b;
         *now = old;
-        if n > 0 {
-            let p = ((a * 256 + n / 2) / n).clamp(1, 255);
+        if let Some(p) = (a * 256 + n / 2).checked_div(n) {
+            let p = p.clamp(1, 255);
             let weight = factor * n.min(limit) / limit;
             *now = ((old as u64 * (256 - weight) + p * weight + 128) >> 8) as u8;
         }

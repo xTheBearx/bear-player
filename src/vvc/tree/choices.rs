@@ -2,6 +2,11 @@
 use super::*;
 
 impl Node {
+    fn incompatible_shape(&self, vertical: bool) -> bool {
+        self.depth > 0 && self.part == 1 && self.parent == Split::Three(vertical)
+            || vertical && self.w <= 64 && self.h > 64
+            || !vertical && self.w > 64 && self.h <= 64
+    }
     fn crosses_boundary(
         &self,
         vertical: bool,
@@ -41,9 +46,7 @@ impl Worker<'_> {
                 || chroma && (cw * ch <= 16 || cw == 4 && vertical)
                 || area == 32 && n.allowed == Allowed::Inter
                 || n.crosses_boundary(vertical, (right, below), l.min_qt)
-                || n.depth > 0 && n.part == 1 && n.parent == Split::Three(vertical)
-                || vertical && n.w <= 64 && n.h > 64
-                || !vertical && n.w > 64 && n.h <= 64)
+                || n.incompatible_shape(vertical))
         };
         let three = |vertical: bool| {
             let side = if vertical { n.w } else { n.h };

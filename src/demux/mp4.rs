@@ -4,6 +4,9 @@ use super::*;
 mod codecs;
 mod descriptions;
 mod samples;
+
+mod fragments;
+mod metadata;
 use crate::{
     be, chapters,
     containers::{atom, atoms},
@@ -12,6 +15,8 @@ use crate::{
 pub use codecs::picture;
 use codecs::sound;
 use descriptions::describe;
+use fragments::fragment;
+use metadata::{details, limits, priming};
 use samples::samples;
 fn word(b: &[u8], p: usize) -> Option<usize> {
     Some(u16::from_be_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
@@ -219,7 +224,7 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
             }
             b"moof" if found => {
                 let data = input.get(b.body, (b.end - b.body) as usize)?.to_vec();
-                if fragment(&mut layout, &mut states, &data, b.start, input.len).is_none() {
+                if fragment(&mut layout, &mut states, &data, b.start..input.len).is_none() {
                     layout.damaged = true
                 }
             }
@@ -379,218 +384,6 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
         }
     }
     (!layout.tracks.is_empty()).then_some(())
-}
-/// Encoder names, titles and other text in the user data of a movie.
-fn details(layout: &mut Layout, b: &[u8]) {
-    for (_, data) in atoms(b).filter(|(k, _)| *k == b"udta") {
-        for (key, value) in atoms(data) {
-            // Classic QuickTime text: length, language and characters.
-            if key[0] == 0xa9
-                && let Some(n) = word(value, 0)
-                && let Some(v) = value.get(4..4 + n)
-            {
-                layout.tag(label(key), text(v))
-            }
-        }
-        if let Some(meta) = atom(data, b"meta") {
-            let meta = if atom(meta, b"hdlr").is_some() {
-                meta
-            } else {
-                meta.get(4..).unwrap_or_default()
-            };
-            items(layout, meta)
-        }
-    }
-    if let Some(meta) = atom(b, b"meta") {
-        items(layout, meta)
-    }
-}
-fn label(key: &[u8]) -> &'static str {
-    match key {
-        b"\xa9nam" => "Title",
-        b"\xa9ART" => "Artist",
-        b"\xa9alb" => "Album",
-        b"\xa9day" => "Date",
-        b"\xa9too" | b"\xa9enc" => "Encoder",
-        b"\xa9swr" => "Software",
-        b"\xa9cmt" => "Comment",
-        b"\xa9gen" => "Genre",
-        b"\xa9wrt" => "Composer",
-        b"\xa9mak" => "Device maker",
-        b"\xa9mod" => "Device model",
-        b"desc" | b"\xa9des" => "Description",
-        b"cprt" | b"\xa9cpy" => "Copyright",
-        b"\xa9xyz" => "Location",
-        _ => "",
-    }
-}
-fn items(layout: &mut Layout, meta: &[u8]) {
-    let keys: Vec<String> = atom(meta, b"keys")
-        .and_then(|k| k.get(8..))
-        .map(|k| atoms(k).map(|(_, v)| text(v)).collect())
-        .unwrap_or_default();
-    for (key, value) in atoms(atom(meta, b"ilst").unwrap_or_default()) {
-        let Some(data) = atom(value, b"data").filter(|d| be(d, 0) == Some(1)) else {
-            continue;
-        };
-        let value = text(&data[8.min(data.len())..]);
-        let named = keys.get(number(key).wrapping_sub(1) as usize);
-        let name = match named.and_then(|k| k.rsplit('.').next()) {
-            Some("software") => "Software",
-            Some("make") => "Device maker",
-            Some("model") => "Device model",
-            Some("creationdate") => "Date",
-            Some("title") => "Title",
-            _ => label(key),
-        };
-        if !name.is_empty() {
-            layout.tag(name, value)
-        }
-    }
-}
-/// Apple's gapless metadata: encoder delay and padding in samples.
-fn priming(b: &[u8]) -> Option<(usize, usize)> {
-    let meta = atom(atom(b, b"udta")?, b"meta")?;
-    for (_, tag) in atoms(atom(meta.get(4..)?, b"ilst")?).filter(|(k, _)| *k == b"----") {
-        if atom(tag, b"name")?.get(4..)? == b"iTunSMPB" {
-            let data = std::str::from_utf8(atom(tag, b"data")?.get(8..)?).ok()?;
-            let mut words = data.split_whitespace().skip(1);
-            let mut next = || usize::from_str_radix(words.next()?, 16).ok();
-            let pair = (next()?, next()?);
-            return (pair.0 <= 16384 && pair.1 <= 16384).then_some(pair);
-        }
-    }
-    None
-}
-/// Apply the ends of an edit list. Only a single range is honoured.
-fn limits(t: &mut Track, s: &State, e: &[u8], movie: f64) {
-    let new = e.first() == Some(&1);
-    let width = if new { 20 } else { 12 };
-    let entry = |i: usize| {
-        Some(if new {
-            (long(e, 8 + width * i)?, long(e, 16 + width * i)? as i64)
-        } else {
-            (
-                be(e, 8 + width * i)? as u64,
-                be(e, 12 + width * i)? as i32 as i64,
-            )
-        })
-    };
-    let real: Vec<_> = (0..be(e, 4).unwrap_or(0).min(1 << 16))
-        .filter_map(entry)
-        .filter(|v| v.1 >= 0)
-        .collect();
-    let start = (0..be(e, 4).unwrap_or(0).min(1 << 16))
-        .filter_map(entry)
-        .take_while(|v| v.1 < 0)
-        .map(|v| v.0 as f64 / movie)
-        .sum::<f64>();
-    let Some(&(length, at)) = real.first() else {
-        return;
-    };
-    if t.codec.audio() {
-        t.skip = at as f64 / s.scale
-    }
-    if real.len() == 1 && length > 0 {
-        t.end = start + length as f64 / movie;
-        // Rounding of the movie clock must not drop a picture.
-        if t.codec.video() {
-            t.end += 1.5 / movie
-        }
-    }
-    if t.codec.video() {
-        for p in &mut t.packets {
-            p.hidden = p.time < start - 0.001 || p.time >= t.end
-        }
-        if t.packets.iter().all(|p| p.hidden) {
-            for p in &mut t.packets {
-                p.hidden = false
-            }
-        }
-    }
-}
-fn fragment(
-    layout: &mut Layout,
-    states: &mut [State],
-    data: &[u8],
-    pos: u64,
-    len: u64,
-) -> Option<()> {
-    let mut implicit = pos;
-    for (_, traf) in atoms(data).filter(|v| v.0 == b"traf") {
-        let tf = atom(traf, b"tfhd")?;
-        let flags = be(tf, 0)? & 0xffffff;
-        let id = be(tf, 4)?;
-        let mut i = 8;
-        let mut take = |bit: usize, width: usize| -> Option<Option<u64>> {
-            if flags & bit == 0 {
-                return Some(None);
-            }
-            i += width;
-            Some(Some(number(tf.get(i - width..i)?)))
-        };
-        let base = take(1, 8)?;
-        take(2, 4)?;
-        let base = base.unwrap_or(if flags & 0x20000 != 0 { pos } else { implicit });
-        let k = states.iter().position(|s| s.id == id);
-        let Some(k) = k else {
-            continue;
-        };
-        let (s, t) = (&mut states[k], &mut layout.tracks[k]);
-        let duration = take(8, 4)?.unwrap_or(s.extends[0] as u64);
-        let bytes = take(16, 4)?.unwrap_or(s.extends[1] as u64);
-        let usual = take(32, 4)?.unwrap_or(s.extends[2] as u64);
-        if let Some(dt) = atom(traf, b"tfdt") {
-            s.clock = if *dt.first()? == 1 {
-                long(dt, 4)?
-            } else {
-                be(dt, 4)? as u64
-            }
-        }
-        let mut offset = base;
-        for (_, run) in atoms(traf).filter(|v| v.0 == b"trun") {
-            let flags = be(run, 0)? & 0xffffff;
-            let count = be(run, 4)?;
-            if count + t.packets.len() > COUNT {
-                return None;
-            }
-            let mut i = 8;
-            let mut take = |bit: usize| -> Option<Option<usize>> {
-                if flags & bit == 0 {
-                    return Some(None);
-                }
-                i += 4;
-                Some(Some(be(run, i - 4)?))
-            };
-            if let Some(v) = take(1)? {
-                offset = base.checked_add_signed(v as u32 as i32 as i64)?
-            }
-            let first = take(4)?;
-            for j in 0..count {
-                let d = take(256)?.map_or(duration, |v| v as u64);
-                let n = take(512)?.unwrap_or(bytes as usize);
-                let f = take(1024)?.unwrap_or(match first {
-                    Some(f) if j == 0 => f,
-                    _ => usual as usize,
-                });
-                let shift = take(2048)?.unwrap_or(0) as u32 as i32 as i64;
-                if n > 0 && offset < len {
-                    let time = (s.clock as i64 + shift) as f64 / s.scale + s.shift;
-                    let mut p = Packet::new(offset, n, time);
-                    p.length = (d as f64 / s.scale) as f32;
-                    p.key = f & 0x10000 == 0;
-                    if let Some(f) = &t.pcm {
-                        p.length = (n / f.stride * f.unit) as f32 / t.rate.max(1) as f32
-                    }
-                    t.packets.push(p);
-                }
-                offset = offset.checked_add(n as u64)?;
-                s.clock = s.clock.checked_add(d)?
-            }
-        }
-        implicit = offset
-    }
-    Some(())
 }
 fn captions(input: &mut Input, layout: &mut Layout) {
     let mut budget = 16usize << 20;

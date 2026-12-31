@@ -357,7 +357,7 @@ impl Format {
 }
 enum Source {
     Socket(UdpSocket),
-    Control(Control),
+    Control(Box<Control>),
 }
 // Bound both the time spent waiting for a gap and the number of held datagrams.
 const GAP_WAIT: Duration = Duration::from_millis(40);
@@ -437,7 +437,7 @@ impl Stream {
             (Source::Socket(socket), fmt, String::new())
         } else {
             let (control, format, params) = Control::connect(url)?;
-            (Source::Control(control), Some(format), params)
+            (Source::Control(Box::new(control)), Some(format), params)
         };
         let mut stream = Self {
             reorder: Reorder::default(),

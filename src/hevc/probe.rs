@@ -219,7 +219,7 @@ impl Head {
         vec![self.start as u8, sao[0] as u8, sao[1] as u8]
     }
     /// The first tree block.
-    pub fn first(&self) -> usize {
+    pub fn first_tree_block(&self) -> usize {
         self.h.segment
     }
     pub fn qp(&self) -> i32 {

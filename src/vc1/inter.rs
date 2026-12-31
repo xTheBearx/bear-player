@@ -237,7 +237,7 @@ impl Work<'_> {
         };
         if slot & 1 != 0 {
             add(k, slot - 1)
-        } else if k % w != 0 {
+        } else if !k.is_multiple_of(w) {
             add(k - 1, slot + 1)
         }
         if !field && slot >= 2 {

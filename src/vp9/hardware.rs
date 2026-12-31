@@ -90,7 +90,7 @@ impl Decoder {
             (h.error_resilient as usize, 1),
             ((h.modes.intra && !h.key) as usize, 1),
             (h.modes.hp as usize, 1),
-            (h.modes.filter as usize, 3),
+            (h.modes.filter, 3),
             (h.parallel as usize, 1),
             (h.reset, 2),
             (h.keep as usize, 1),
@@ -164,7 +164,7 @@ impl Decoder {
         ]) as i32);
         b.d(h.width as u32).d(h.height as u32);
         b.b(h.format.depth - 8).b(h.format.depth - 8);
-        b.b(h.modes.filter as usize).b(0);
+        b.b(h.modes.filter).b(0);
         let name = |f: &Option<Arc<Frame>>| {
             let f = f.as_ref().filter(|f| known(f));
             f.map_or(255, |f| f.name() as usize)

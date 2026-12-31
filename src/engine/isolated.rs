@@ -730,7 +730,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
                 }
                 *report.lock().unwrap() =
                     Some(Arc::new(bear_player::details(&job.path, Some(&mut media))));
-                return prepare(media, job);
+                return prepare(*media, job);
             }
         }
     } else if dvd {

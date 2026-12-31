@@ -21,26 +21,24 @@ pub fn subtitles(s: &str) -> Vec<Cue> {
     let mut cues = vec![];
     for block in s.split("\n\n") {
         let mut lines = block.lines();
-        if let Some((start, end)) = lines.find_map(|line| line.split_once("-->")) {
-            if let (Some(a), Some(b)) = (time(start), end.split_whitespace().next().and_then(time))
-            {
-                if a < b {
-                    cues.push((a, b, lines.collect::<Vec<_>>().join("\n")))
-                }
-            }
+        if let Some((start, end)) = lines.find_map(|line| line.split_once("-->"))
+            && let (Some(a), Some(b)) = (time(start), end.split_whitespace().next().and_then(time))
+            && a < b
+        {
+            cues.push((a, b, lines.collect::<Vec<_>>().join("\n")))
         }
     }
     for line in s.lines() {
         if let Some(dialog) = line.strip_prefix("Dialogue:") {
             let parts: Vec<_> = dialog.splitn(10, ',').collect();
-            if parts.len() == 10 {
-                if let (Some(a), Some(b)) = (time(parts[1]), time(parts[2])) {
-                    let style = styles
-                        .get(parts[3].trim())
-                        .map(String::as_str)
-                        .unwrap_or("");
-                    cues.push((a, b, format!("{style}{}", parts[9].replace("\\N", "\n"))))
-                }
+            if parts.len() == 10
+                && let (Some(a), Some(b)) = (time(parts[1]), time(parts[2]))
+            {
+                let style = styles
+                    .get(parts[3].trim())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                cues.push((a, b, format!("{style}{}", parts[9].replace("\\N", "\n"))))
             }
         }
     }

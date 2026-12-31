@@ -12,7 +12,7 @@ fn example(fifty: bool, source: u8) -> Vec<u8> {
 fn code_table_is_full() {
     assert_eq!(CODES.long.len(), 1 << 16);
     assert_eq!(CODES.short.len(), 1 << 10);
-    assert!(DONE >= 64 + 62 && 127 + 1 >= DONE);
+    const { assert!(DONE >= 64 + 62 && 127 + 1 >= DONE) }
 }
 #[test]
 fn every_place_is_used_once() {

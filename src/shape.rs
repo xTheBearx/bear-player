@@ -35,7 +35,7 @@ const OLD: [f64; 15] = [
 pub(crate) fn listed(kind: usize, own: (usize, usize)) -> Option<f64> {
     let (a, b) = if kind == 255 { own } else { *KINDS.get(kind)? };
     // Kind 0 is unknown.
-    (kind > 0 && a > 0 && b > 0).then(|| a as f64 / b as f64)
+    (kind > 0 && a > 0 && b > 0).then_some(a as f64 / b as f64)
 }
 /// Shape from a sequence header of MPEG-1 or MPEG-2.
 fn sequence(b: &[u8], [w, h]: [usize; 2]) -> Option<f64> {
@@ -78,7 +78,7 @@ pub(crate) fn pixel(t: &Track, heads: &[Vec<u8>], size: [usize; 2]) -> f64 {
                 scan.read(b);
             }
             let (a, b) = scan.stream.aspect;
-            (a > 0 && b > 0).then(|| a as f64 / b as f64)
+            (a > 0 && b > 0).then_some(a as f64 / b as f64)
         }
         // High definition is always wide.
         Codec::Dv => heads
@@ -110,15 +110,15 @@ fn shapes() {
     let dvd = vec![0, 0, 1, 0xb3, 0x2d, 2, 0x40, 0x33, 0, 0, 0, 1, 0xb5, 0x14];
     let film = vec![0, 0, 1, 0xb3, 0x16, 1, 0x20, 0x83, 0, 0, 0, 1, 0xb8, 0];
     let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} {b}");
-    near(pixel(&t, &[dvd.clone()], [720, 576]), 64. / 45.);
+    near(pixel(&t, std::slice::from_ref(&dvd), [720, 576]), 64. / 45.);
     near(pixel(&t, &[film], [352, 288]), 1.0921);
     near(pixel(&t, &[], [720, 576]), 1.);
     near(pixel(&t, &[vec![0, 0, 1, 0xb3]], [720, 576]), 1.);
     // The container knows better, unless it only rounds.
     t.shape = Some(1.0005);
-    near(pixel(&t, &[dvd.clone()], [720, 576]), 1.);
+    near(pixel(&t, std::slice::from_ref(&dvd), [720, 576]), 1.);
     t.shape = Some(4. / 3.);
-    near(pixel(&t, &[dvd.clone()], [720, 576]), 4. / 3.);
+    near(pixel(&t, std::slice::from_ref(&dvd), [720, 576]), 4. / 3.);
     t.shape = Some(1000.);
     near(pixel(&t, &[dvd], [720, 576]), 1.);
     assert_eq!(listed(0, (0, 0)), None);

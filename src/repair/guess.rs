@@ -322,7 +322,7 @@ pub fn settle(parts: &mut [Part], runs: &mut [Run]) -> Option<f64> {
                 count(&parts[v], r.start, r.end).0,
                 count(&parts[s], r.start, r.end).1,
             );
-            (n > 20 && seconds > 0.5).then(|| (n as f64 / seconds, n))
+            (n > 20 && seconds > 0.5).then_some((n as f64 / seconds, n))
         });
         let mut fps = if told { 1. / parts[v].step } else { 0. };
         let mut factor = 1.;

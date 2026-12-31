@@ -114,10 +114,11 @@ impl PacketIndex {
 
 fn band_edges(rate: usize, n: usize, shift: usize, v1: bool) -> Vec<usize> {
     let size = n >> shift;
-    if shift > 0 && !v1 {
-        if let Some(edges) = short_bands(rate, size) {
-            return edges.to_vec();
-        }
+    if shift > 0
+        && !v1
+        && let Some(edges) = short_bands(rate, size)
+    {
+        return edges.to_vec();
     }
     grid(rate, size, v1)
 }

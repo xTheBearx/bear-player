@@ -3,8 +3,7 @@
 use super::*;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
-mod failure;
-pub(crate) use failure::Failure;
+pub(crate) use crate::playback_failure::Failure;
 pub(crate) mod isolated;
 mod metadata;
 mod pictures;

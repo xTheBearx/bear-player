@@ -457,7 +457,7 @@ impl Express {
         let mut value = start as f32 / ((1 << (first - 1)) - 1) as f32;
         let mut at = b.get(8) as i32;
         let mut step = *steps.get(at as usize)?;
-        let scale = (16 << self.setup.range) as f32 * 7.826_589_4e-6;
+        let scale = (16 << self.setup.range) as f32 * 7.826_589e-6;
         for v in &mut self.low {
             let code = b.get(bits + 1);
             let size = code & ((1 << bits) - 1);

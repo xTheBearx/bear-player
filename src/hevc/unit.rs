@@ -19,7 +19,7 @@ static MORTON: [u8; 256] = {
     }
     v
 };
-fn chroma_qp(qp: i32, format: usize) -> i32 {
+pub(super) fn chroma_qp(qp: i32, format: usize) -> i32 {
     if format != 1 {
         qp.min(51)
     } else if qp < 30 {

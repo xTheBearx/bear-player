@@ -101,17 +101,25 @@ fn different(a: Motion, sa: &SliceInfo, b: Motion, sb: &SliceInfo) -> bool {
         (false, true) => !swapped,
     }
 }
-/// Four lines across a luma edge. `a` steps over the edge, `b` along it.
-fn luma(
-    d: &mut [u16],
+struct Edge {
     at: usize,
-    a: usize,
-    b: usize,
-    beta: i32,
+    across: usize,
+    along: usize,
     tc: i32,
     max: i32,
     exact: [bool; 2],
-) {
+}
+
+/// Four lines across a luma edge. `a` steps over the edge, `b` along it.
+fn luma(d: &mut [u16], edge: Edge, beta: i32) {
+    let Edge {
+        at,
+        across: a,
+        along: b,
+        tc,
+        max,
+        exact,
+    } = edge;
     let v = |d: &[u16], line: usize, i: isize| {
         d[(at + line * b).wrapping_add_signed(i * a as isize)] as i32
     };
@@ -170,16 +178,15 @@ fn luma(
     }
 }
 #[allow(clippy::too_many_arguments)]
-fn chroma(
-    d: &mut [u16],
-    at: usize,
-    a: usize,
-    b: usize,
-    lines: usize,
-    tc: i32,
-    max: i32,
-    exact: [bool; 2],
-) {
+fn chroma(d: &mut [u16], edge: Edge, lines: usize) {
+    let Edge {
+        at,
+        across: a,
+        along: b,
+        tc,
+        max,
+        exact,
+    } = edge;
     for line in 0..lines {
         let i = at + line * b;
         let [p1, p0, q0, q1] = [i - 2 * a, i - a, i, i + a].map(|i| d[i] as i32);
@@ -232,43 +239,24 @@ impl Map<'_> {
                 let at = (y / dy - first) * stride + x / dx;
                 let (a, b) = if down { (stride, 1) } else { (1, stride) };
                 let scale = 1 << (depth - 8);
+                let edge = |i: i32| Edge {
+                    at,
+                    across: a,
+                    along: b,
+                    tc: TC[i as usize] as i32 * scale,
+                    max,
+                    exact,
+                };
                 if c == 0 {
                     let beta = BETA[(qp + slice.beta).clamp(0, 51) as usize] as i32 * scale;
                     let i = (qp + 2 * (bs as i32 - 1) + slice.tc).clamp(0, 53);
-                    luma(
-                        data,
-                        at,
-                        a,
-                        b,
-                        beta,
-                        TC[i as usize] as i32 * scale,
-                        max,
-                        exact,
-                    )
+                    luma(data, edge(i), beta)
                 } else {
                     let qp = qp + self.p.chroma[c - 1];
-                    let qp = if s.format == 1 && qp >= 30 {
-                        if qp > 43 {
-                            qp - 6
-                        } else {
-                            [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37]
-                                [qp as usize - 30]
-                        }
-                    } else {
-                        qp.min(51)
-                    };
+                    let qp = unit::chroma_qp(qp, s.format);
                     let i = (qp + 2 + slice.tc).clamp(0, 53);
                     let lines = 4 / if down { dx } else { dy };
-                    chroma(
-                        data,
-                        at,
-                        a,
-                        b,
-                        lines,
-                        TC[i as usize] as i32 * scale,
-                        max,
-                        exact,
-                    )
+                    chroma(data, edge(i), lines)
                 }
             }
         }
@@ -622,4 +610,19 @@ wide! {
             to[i] = (v as i32 + add as i32).clamp(0, max) as u16
         }
     }
+}
+
+#[test]
+fn chroma_respects_exact_samples_across_a_vertical_edge() {
+    let mut values = [10, 10, 30, 30, 20, 20, 40, 40];
+    let edge = Edge {
+        at: 2,
+        across: 1,
+        along: 4,
+        tc: 3,
+        max: 255,
+        exact: [true, false],
+    };
+    chroma(&mut values, edge, 2);
+    assert_eq!(values, [10, 10, 27, 30, 20, 20, 37, 40]);
 }

@@ -87,7 +87,8 @@ impl Tile<'_, '_> {
         let near = matches!(mode, NEAR | NEAR_NEAR | NEAR_NEW | NEW_NEAR);
         let mut index = near as usize;
         if near || matches!(mode, NEW | NEW_NEW) {
-            for i in index..index + 2 {
+            let first = index;
+            for i in first..first + 2 {
                 if stack.count > i + 1 {
                     if !self.c.sym.flag(&mut d.drl_mode[stack.drl_ctx(i)]) {
                         index = i;

@@ -45,14 +45,14 @@ fn input() -> io::Result<File> {
     Err(io::Error::other("Unsupported worker platform"))
 }
 
-pub fn child() -> Result<(), String> {
+pub fn child(
+    serve: impl FnOnce(File) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
     let file = input().map_err(|e| format!("Cannot isolate the decoder: {e}"))?;
     // Use a normal worker stack even for codecs with large local tables.
     std::thread::Builder::new()
         .stack_size(8 << 20)
-        .spawn(move || {
-            crate::engine::isolated::serve(file, io::stdin().lock(), io::stdout().lock())
-        })
+        .spawn(move || serve(file))
         .map_err(|e| e.to_string())?
         .join()
         .map_err(|_| "Decoder stopped".to_owned())?
@@ -99,10 +99,12 @@ fn executable() -> io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
+type ActiveRequest = (Instant, Arc<AtomicBool>);
+
 pub struct Session {
     send: Box<dyn Write + Send>,
     recv: Box<dyn Read + Send>,
-    active: Arc<Mutex<Option<(Instant, Arc<AtomicBool>)>>>,
+    active: Arc<Mutex<Option<ActiveRequest>>>,
     timeout: Arc<AtomicBool>,
     closing: mpsc::Sender<()>,
     monitor: Option<std::thread::JoinHandle<()>>,
@@ -164,8 +166,8 @@ impl Session {
         limit: Duration,
         cancel: &Arc<AtomicBool>,
         run: impl FnOnce(&mut dyn Write, &mut dyn Read) -> io::Result<T>,
-    ) -> Result<T, crate::engine::Failure> {
-        use crate::engine::Failure;
+    ) -> Result<T, crate::playback_failure::Failure> {
+        use crate::playback_failure::Failure;
         *self.active.lock().unwrap() = Some((Instant::now() + limit, cancel.clone()));
         let result = run(&mut self.send, &mut self.recv);
         *self.active.lock().unwrap() = None;

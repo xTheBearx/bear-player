@@ -64,7 +64,7 @@ vectorized! {
         // Averages of two and three samples along the edge.
         let mut two = [0u16; 97];
         let mut three = [0u16; 97];
-        if mode >= 3 && mode < 9 {
+        if (3..9).contains(&mode) {
             let from = 32 - N;
             let to = 33 + 2 * N;
             for i in from..to {

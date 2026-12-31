@@ -151,18 +151,11 @@ impl Steps {
     }
 }
 /// Coefficients of the 24 blocks of a macroblock.
+#[derive(Default)]
 pub(super) struct Coeffs {
     values: [[i16; 16]; 24],
     /// 0 for no coefficients, 1 for only the first.
     kind: [u8; 24],
-}
-impl Default for Coeffs {
-    fn default() -> Self {
-        Self {
-            values: [[0; 16]; 24],
-            kind: [0; 24],
-        }
-    }
 }
 impl Coeffs {
     /// Read a macroblock. Returns whether it has any coefficients.

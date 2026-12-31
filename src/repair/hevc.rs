@@ -342,7 +342,7 @@ fn refine(sample: &Sample, units: &[Unit], plan: Plan, told: bool) -> Option<Pla
         let o = bench.run(u, &h, &parsed);
         good += o.exact as usize;
         if o.exact {
-            end = end.max(h.first() + o.done);
+            end = end.max(h.first_tree_block() + o.done);
             lead = o.all;
             bytes += u.len()
         }

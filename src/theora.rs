@@ -171,7 +171,7 @@ pub(crate) fn shape(private: &[u8]) -> Option<f64> {
     let first = headers(private)?[0];
     let get = |at: usize| crate::demux::number(first.get(at..at + 3)?).try_into().ok();
     let (a, b): (u32, u32) = (get(30)?, get(33)?);
-    (a > 0 && b > 0).then(|| a as f64 / b as f64)
+    (a > 0 && b > 0).then_some(a as f64 / b as f64)
 }
 impl Setup {
     fn new(private: &[u8]) -> Option<Self> {

@@ -169,10 +169,11 @@ impl Cache {
             .range(reset..=first)
             .next_back()
             .map(|(&i, s)| (i, s));
-        if let Some((i, s)) = &self.tail {
-            if (reset..=first).contains(i) && best.is_none_or(|(j, _)| *i > j) {
-                best = Some((*i, s));
-            }
+        if let Some((i, s)) = &self.tail
+            && (reset..=first).contains(i)
+            && best.is_none_or(|(j, _)| *i > j)
+        {
+            best = Some((*i, s));
         }
         best.map_or_else(|| (reset, State::default()), |(i, s)| (i, s.clone()))
     }

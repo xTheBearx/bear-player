@@ -313,15 +313,12 @@ impl Frame<'_> {
                     };
                     let set = v.set as usize;
                     let own = set.checked_sub(16).and_then(|i| info.luma.get(i));
-                    luma(
-                        out,
-                        stride,
+                    luma::luma(
+                        (out, stride),
                         (w, h),
                         &src,
-                        from,
-                        bound,
-                        own.map(|f| &**f),
-                        set,
+                        (from, bound),
+                        (own.map(|f| &**f), set),
                         depth,
                     )
                 } else if let Some(t) = info
@@ -354,39 +351,55 @@ impl Frame<'_> {
             if !crossing {
                 continue;
             }
-            let Some(f) = info.cross[c - 1]
-                .as_ref()
-                .and_then(|f| f.cross[c - 1].get(v.cross[c - 1] as usize - 1))
-            else {
+            self.cross_component((v, info), (a, area), (c, row), strips);
+        }
+    }
+    fn cross_component(
+        &mut self,
+        (v, info): (&Choice, &SliceInfo),
+        (a, area): (Area, Area),
+        (c, row): (usize, usize),
+        strips: &mut Strips,
+    ) {
+        let (dx, dy) = (self.dx, self.dy);
+        let depth = self.s.depth;
+        let size = 1 << self.s.ctb;
+        let last = self.pic.planes[0].h - row * size;
+        let top = (row * size) >> dy;
+        let plain = a.closed == [[false; 2]; 2] && a.corner == [false; 2];
+        let (w, h) = (area.x[1] - area.x[0], area.y[1] - area.y[0]);
+        let Some(f) = info.cross[c - 1]
+            .as_ref()
+            .and_then(|f| f.cross[c - 1].get(v.cross[c - 1] as usize - 1))
+        else {
+            return;
+        };
+        let src = source(&strips.alf[0], &mut strips.patch, a, plain);
+        let bound = if last <= size - 4 {
+            usize::MAX / 2
+        } else {
+            size - 4
+        };
+        let p = &mut self.pic.planes[c];
+        for y in 0..h {
+            let luma = (y + area.y[0] - top) << dy;
+            if dy == 0 && (luma == size - 3 || luma == size - 4) {
                 continue;
-            };
-            let src = source(&strips.alf[0], &mut strips.patch, a, plain);
-            let bound = if last <= size - 4 {
-                usize::MAX / 2
-            } else {
-                size - 4
-            };
-            let p = &mut self.pic.planes[c];
-            for y in 0..h {
-                let luma = (y + area.y[0] - top) << dy;
-                if dy == 0 && (luma == size - 3 || luma == size - 4) {
-                    continue;
-                }
-                let (d, _) = reach(luma, bound);
-                let at = (area.y[0] + y) * p.stride + area.x[0];
-                let line = |k: usize| k.min(d) * src.stride;
-                cross_line(
-                    &mut p.data[at..][..w],
-                    src.d,
-                    src.at + (y << dy) * src.stride,
-                    line(1),
-                    line(1),
-                    line(2),
-                    dx,
-                    f,
-                    depth,
-                )
             }
+            let (d, _) = reach(luma, bound);
+            let at = (area.y[0] + y) * p.stride + area.x[0];
+            let line = |k: usize| k.min(d) * src.stride;
+            cross_line(
+                &mut p.data[at..][..w],
+                src.d,
+                src.at + (y << dy) * src.stride,
+                line(1),
+                line(1),
+                line(2),
+                dx,
+                f,
+                depth,
+            )
         }
     }
 }
@@ -431,98 +444,4 @@ fn source<'a>(strip: &'a Strip, patch: &'a mut Vec<u16>, a: Area, plain: bool) -
         stride,
     }
 }
-/// Filter luma of an area with a filter for every 4x4 block.
-fn luma(
-    out: &mut [u16],
-    stride: usize,
-    (w, h): (usize, usize),
-    src: &Source,
-    from: usize,
-    bound: usize,
-    own: Option<&Filters>,
-    set: usize,
-    depth: usize,
-) {
-    // Two-line sums of slopes, from two lines above the area on.
-    let mut sums = [[[0u16; 72]; 4]; 66];
-    let count = h / 2 + 2;
-    let half = w / 2 + 2;
-    let start = src.at - 2 * src.stride - 2;
-    for (i, sum) in sums[..count].iter_mut().enumerate() {
-        let y = from + 2 * i;
-        // The pair lies above `y`. Lines beyond the bound are not used.
-        let line = start + 2 * i * src.stride;
-        let mut ends = [src.stride; 2];
-        if y == bound {
-            ends[1] = 0
-        } else if y == bound + 2 {
-            ends[0] = 0
-        }
-        slopes(sum, src.d, line, src.stride, ends, half)
-    }
-    let top = ((1i32 << depth) - 1) as i16;
-    for by in 0..h / 4 {
-        let y = from + 4 * by;
-        // Pairs of lines that count, relative to two lines above the block.
-        let (pairs, count) = if y + 4 == bound {
-            (0..3, 3)
-        } else if y == bound {
-            (1..4, 3)
-        } else {
-            (0..4, 2)
-        };
-        let mut value = [[0i16; 128]; 12];
-        let mut clip = [[0i16; 128]; 12];
-        for bx in 0..w / 4 {
-            let mut sum = [0u32; 4];
-            for p in pairs.clone() {
-                for (s, line) in sum.iter_mut().zip(&sums[2 * by + p]) {
-                    *s += line[2 * bx..2 * bx + 4]
-                        .iter()
-                        .map(|&v| v as u32)
-                        .sum::<u32>()
-                }
-            }
-            let (class, turn) = class(sum, count, depth);
-            let turn = &TURNS[turn];
-            match own {
-                Some(f) => {
-                    let Some(t) = f.luma.get(f.class[class] as usize) else {
-                        // The set is missing.
-                        for k in 0..12 {
-                            value[k][4 * bx..4 * bx + 4].fill(0);
-                            clip[k][4 * bx..4 * bx + 4].fill(0)
-                        }
-                        continue;
-                    };
-                    for k in 0..12 {
-                        let i = turn[k] as usize;
-                        value[k][4 * bx..4 * bx + 4].fill(t.value[i]);
-                        clip[k][4 * bx..4 * bx + 4].fill(limit(t.clip[i], depth))
-                    }
-                }
-                None => {
-                    let t = &FIXED[CLASSES[set & 15][class] as usize];
-                    for k in 0..12 {
-                        value[k][4 * bx..4 * bx + 4].fill(t[turn[k] as usize] as i16);
-                        clip[k][4 * bx..4 * bx + 4].fill(limit(0, depth))
-                    }
-                }
-            }
-        }
-        for i in 0..4 {
-            let (d, shift) = reach(y + i, bound);
-            luma_line(
-                &mut out[(4 * by + i) * stride..][..w],
-                src.d,
-                src.at + (4 * by + i) * src.stride,
-                src.stride,
-                d,
-                &value,
-                &clip,
-                shift,
-                top,
-            )
-        }
-    }
-}
+mod luma;

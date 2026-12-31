@@ -259,21 +259,7 @@ impl Worker<'_> {
                     && (whole || i > 0)
                     && u.half.is_none()
                     && self.c.bin(TRANSFORM_SKIP + (i > 0) as usize);
-            let k = Coding {
-                chroma: i > 0,
-                dependent: self.sh.dependent,
-                hide: self.sh.hide,
-                short: self.s.mts && u.half.is_some(),
-                reverse: self.sh.reverse_last,
-                delta,
-                extended: self.s.rice,
-                base: match (self.s.rice, self.s.depth > 12, self.sh.kind == I) {
-                    (false, ..) => 4,
-                    (_, true, intra) => 2 - intra as u32,
-                    (_, false, intra) => 3 - intra as u32,
-                },
-                rice: self.sh.skip_rice,
-            };
+            let k = self.coding(u, i, delta);
             let logs = (w.ilog2() as usize, h.ilog2() as usize);
             p.start[i] = self.used;
             let out = &mut self.levels[self.used..][..w * h];
@@ -293,6 +279,23 @@ impl Worker<'_> {
     }
 }
 impl Worker<'_> {
+    fn coding(&self, u: &Cu, i: usize, delta: bool) -> Coding {
+        Coding {
+            chroma: i > 0,
+            dependent: self.sh.dependent,
+            hide: self.sh.hide,
+            short: self.s.mts && u.half.is_some(),
+            reverse: self.sh.reverse_last,
+            delta,
+            extended: self.s.rice,
+            base: match (self.s.rice, self.s.depth > 12, self.sh.kind == I) {
+                (false, ..) => 4,
+                (_, true, intra) => 2 - intra as u32,
+                (_, false, intra) => 3 - intra as u32,
+            },
+            rice: self.sh.skip_rice,
+        }
+    }
     pub fn quantiser(&mut self) -> Option<()> {
         let mut v = self.c.unary(5, |i| QP_DELTA + (i > 0) as usize);
         if v == 5 {

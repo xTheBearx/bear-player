@@ -130,7 +130,7 @@ impl<'a> Bits<'a> {
         }
         let parts = 1 << self.read(4)?;
         let size = count / parts;
-        if count % parts != 0 || size < order {
+        if !count.is_multiple_of(parts) || size < order {
             return None;
         }
         for p in 1..=parts {

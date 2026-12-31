@@ -224,7 +224,7 @@ pub enum Source {
     /// Complete local download. Keep the owner alive until the reader opens it.
     File(Temp),
     /// Live media that retains its streaming state.
-    Live(Media),
+    Live(Box<Media>),
 }
 /// With scanning requested, a stream must resolve to a complete download.
 /// In particular, wait to start a decoder until we know whether HLS is live.
@@ -241,7 +241,7 @@ pub fn fetch(
             if require_file {
                 return Err(unscannable.into());
             }
-            return open(path, track).map(Source::Live);
+            return open(path, track).map(Box::new).map(Source::Live);
         }
         let (guard, live) = download(url)?;
         if live.is_none() {
@@ -253,7 +253,7 @@ pub fn fetch(
         let mut m = Media::playback_track(&guard.0, track)?;
         m.hls = live;
         m.temporary = Some(guard);
-        Ok(Source::Live(m))
+        Ok(Source::Live(Box::new(m)))
     })
 }
 
@@ -332,11 +332,12 @@ impl Radio {
             radio.pos = len;
         }
         let first = radio.read()?.ok_or("Empty radio stream")?;
-        let mut m = Media::default();
-        m.rate = radio.rate;
-        m.samples = first;
-        m.radio = Some(Box::new(radio));
-        Ok(m)
+        Ok(Media {
+            rate: radio.rate,
+            samples: first,
+            radio: Some(Box::new(radio)),
+            ..Media::default()
+        })
     }
     fn ensure(&mut self, n: usize) -> Result<bool, String> {
         while self.bytes.len() - self.pos < n {

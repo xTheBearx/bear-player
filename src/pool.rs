@@ -625,7 +625,10 @@ mod tests {
             let n = 8 + i / 3 % 2;
             let w = shelf.writer(n, 0u8);
             assert_eq!(w.all().len(), n);
-            drop(crew.run(move |_| Some(drop(w))))
+            drop(crew.run(move |_| {
+                drop(w);
+                Some(())
+            }))
         }
     }
     #[test]

@@ -62,7 +62,7 @@ pub fn duration(b: &[u8]) -> Option<f64> {
     }
     let clock = [32000., 44100., 48000., 0.][b.get(2)?];
     let samples = 512 * (b.get(3)? + 1);
-    (clock > 0.).then(|| samples as f64 / clock)
+    (clock > 0.).then_some(samples as f64 / clock)
 }
 /// Loudspeakers of a mask in which some bits stand for pairs.
 fn speakers(mask: usize) -> usize {

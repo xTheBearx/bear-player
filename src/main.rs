@@ -6,6 +6,7 @@ mod antivirus;
 mod desktop;
 mod dsp;
 mod engine;
+mod playback_failure;
 mod isolation;
 mod output;
 mod transition;
@@ -341,7 +342,9 @@ fn clock(t: f64) -> String {
 fn main() -> Result<(), String> {
     bear_player::system::harden();
     if isolation::child_requested() {
-        return isolation::child();
+        return isolation::child(|file| {
+            engine::isolated::serve(file, std::io::stdin().lock(), std::io::stdout().lock())
+        });
     }
     antivirus::set(std::env::args_os().any(|s| s == "--scan"));
     let (p, c, ctx, font) = initialize()?;

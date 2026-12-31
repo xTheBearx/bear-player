@@ -45,7 +45,6 @@ impl Folding {
         }
     }
     fn prepare(&mut self, layout: &Layout, i: usize, blocks: usize) -> Source {
-        let lo = B[i] << layout.lm;
         let width = (B[i + 1] - B[i]) << layout.lm;
         let base = B[layout.start] << layout.lm;
 

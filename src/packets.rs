@@ -250,7 +250,7 @@ impl Compressed {
     fn reset(&mut self) {
         self.mp = Default::default();
         self.layer2.reset();
-        self.dolby = Default::default();
+        *self.dolby = Default::default();
         self.ad.restart();
     }
     pub(super) fn load<R: Read + Seek>(
