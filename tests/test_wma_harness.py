@@ -9,7 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import voice_corpus
 import windows_wma
+import wma_corpus
 from wma_cases import compare, fixtures
 
 
@@ -92,3 +94,67 @@ class ReplayTests(unittest.TestCase):
             summary = compare.coverage({"audio": result}, [mode])
             self.assertEqual(summary["missing"], [mode])
             self.assertEqual(summary["observed_in_failures"], {mode: ["audio"]})
+
+
+class VoiceRepackingTests(unittest.TestCase):
+    def test_split_speech_superframes_preserve_header_and_payload(self):
+        for wide in (True, False):
+            rate = 16000 if wide else 8000
+            profile = voice_corpus.VoiceFormat(
+                wide, {0: 0}, *voice_corpus._pitch_range(rate)
+            )
+            direct = "10" + ("0" * (34 if wide else 24) + "00" + "1" * 8) * 3
+            residual = "10" + "0" * (60 if wide else 48) + ("00" + "1" * 8) * 3
+            frames = [("0", 2, direct + "0" + direct), ("1", 1, residual)]
+            packets = voice_corpus._packets(frames, profile)
+            self.assertEqual(len(packets), 480)
+            for index, frame in enumerate([direct, direct, residual]):
+                raw = packets[index * 160 : (index + 1) * 160]
+                bits = f"{int.from_bytes(raw, 'big'):01280b}"
+                self.assertEqual(int(bits[:4], 2), index)
+                self.assertEqual(bits[4], "1" if index == 2 else "0")
+                self.assertEqual(bits[22:], frame.ljust(1258, "0"))
+
+    def test_reject_truncated_voice_frame_before_padding(self):
+        profile = voice_corpus.VoiceFormat(False, {0: 0}, 128, 225)
+        frame = "10" + ("0" * 26 + "1" * 8) * 3
+        with self.assertRaises(AssertionError):
+            voice_corpus._packets([("0", 1, frame[:-1])], profile)
+
+
+class PacketBoundaryTests(unittest.TestCase):
+    def test_continuation_preserves_frame_bits_and_requires_the_tail(self):
+        path = Path("tone.wma")
+        # 64-bit packets with seven-bit size fields and 51 payload bits.
+        body = "011" * 16
+        frame = f"{len(body) + 8:07b}" + body + "0"
+        first = int("0" * 13 + frame[:51], 2).to_bytes(8, "big")
+        bits = f"000100{len(frame) - 51:07b}" + frame[51:]
+        second = int(bits.ljust(64, "0"), 2).to_bytes(8, "big")
+        self.assertEqual(
+            wma_corpus.split_frames(path, first + second, 8), ([body], False)
+        )
+        with self.assertRaisesRegex(ValueError, "missing final packet"):
+            wma_corpus.split_frames(path, first, 8)
+        with self.assertRaisesRegex(ValueError, "unexpected continuation"):
+            wma_corpus.split_frames(path, second, 8)
+
+    def test_only_known_final_surround_packet_accepts_saturation(self):
+        path = Path("pro-44100-6ch-16-128k-long.wma")
+        counts = 32768, 32768
+        joined = "1" * 50294 + "0" * 7
+        self.assertEqual(
+            wma_corpus.saturated_tail(path, True, counts, joined), 50294
+        )
+        with self.assertRaisesRegex(ValueError, "padding"):
+            wma_corpus.saturated_tail(path, True, counts, joined + "1")
+        with self.assertRaisesRegex(ValueError, "unexpected saturated"):
+            wma_corpus.saturated_tail(path, False, counts, joined)
+
+    def test_lossless_is_exact_even_within_lossy_tolerance(self):
+        streams = [0.5, 0.5], [0.5, 0.500001]
+        name = Path("ll-44100-2ch-16.wma")
+        with self.assertRaisesRegex(ValueError, "peak error"):
+            wma_corpus._peak_error(name, streams, 2, 1)
+        error = wma_corpus._peak_error(Path("pro.wma"), streams, 2, 1)
+        self.assertAlmostEqual(error, 1e-6)

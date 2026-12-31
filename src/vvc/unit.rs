@@ -29,6 +29,16 @@ pub struct Worker<'a> {
     /// Shifts from luma to chroma positions.
     pub dx: usize,
     pub dy: usize,
+    pub state: SliceState,
+    /// Levels of all blocks of the unit, and how many places are in use.
+    pub levels: Vec<i32>,
+    pub used: usize,
+    pub pieces: Vec<Piece>,
+    pub work: Box<[transform::Block; 3]>,
+}
+/// Prediction history, quantizers and neighbor availability within this slice.
+#[derive(Default)]
+pub struct SliceState {
     /// Current tree block, and which of those around it can be used.
     pub place: (usize, usize),
     pub near: [[bool; 3]; 2],
@@ -52,11 +62,6 @@ pub struct Worker<'a> {
     pub chroma_known: bool,
     /// The current chroma unit may be predicted from luma.
     pub linear: bool,
-    /// Levels of all blocks of the unit, and how many places are in use.
-    pub levels: Vec<i32>,
-    pub used: usize,
-    pub pieces: Vec<Piece>,
-    pub work: Box<[transform::Block; 3]>,
     /// Factor of chroma residuals in the current block of 64 samples.
     pub factor: Option<(usize, usize, i32)>,
 }
@@ -131,11 +136,11 @@ impl Worker<'_> {
             return false;
         }
         let (x, y) = (x as usize, y as usize);
-        let dx = ((x >> self.s.ctb) + 1).wrapping_sub(self.place.0);
-        let dy = ((y >> self.s.ctb) + 1).wrapping_sub(self.place.1);
+        let dx = ((x >> self.s.ctb) + 1).wrapping_sub(self.state.place.0);
+        let dy = ((y >> self.s.ctb) + 1).wrapping_sub(self.state.place.1);
         dx < 3
             && dy < 2
-            && self.near[dy][dx]
+            && self.state.near[dy][dx]
             && self.side.owner[tree][self.side.cell(x, y)] != Side::NONE
     }
     pub fn neighbour(&self, x: isize, y: isize, tree: usize) -> Option<Unit> {
@@ -143,21 +148,22 @@ impl Worker<'_> {
             .then(|| *self.side.unit(tree, self.side.cell(x as usize, y as usize)))
     }
     pub fn start_group(&mut self, x: usize, y: usize) {
-        self.delta_known = false;
-        self.delta = 0;
+        self.state.delta_known = false;
+        self.state.delta = 0;
         let mask = (1 << self.s.ctb) - 1;
         let (x, y) = (x as isize, y as isize);
         let above = self.neighbour(x, y - 1, 0).map(|u| u.qp as i32);
         let row = y as usize & mask == 0;
-        let first = row && x as usize & mask == 0 && self.l.left[self.place.0] == self.place.0;
-        self.pred_qp = match above {
+        let first =
+            row && x as usize & mask == 0 && self.l.left[self.state.place.0] == self.state.place.0;
+        self.state.pred_qp = match above {
             Some(v) if first => v,
             _ => {
                 let a = (x as usize & mask != 0)
                     .then(|| self.neighbour(x - 1, y, 0))
                     .flatten()
-                    .map_or(self.last_qp, |u| u.qp as i32);
-                let b = above.filter(|_| !row).unwrap_or(self.last_qp);
+                    .map_or(self.state.last_qp, |u| u.qp as i32);
+                let b = above.filter(|_| !row).unwrap_or(self.state.last_qp);
                 (a + b + 1) >> 1
             }
         }
@@ -165,7 +171,7 @@ impl Worker<'_> {
     /// Quantiser of the current unit from its prediction.
     pub fn qp(&self) -> i32 {
         let low = self.s.low();
-        (self.pred_qp + self.delta + 64 + 2 * low).rem_euclid(64 + low) - low
+        (self.state.pred_qp + self.state.delta + 64 + 2 * low).rem_euclid(64 + low) - low
     }
     /// Quantisers of Cb, Cr and joint residuals.
     fn chroma_qp(&self, qp: i32) -> [i8; 3] {
@@ -176,7 +182,7 @@ impl Worker<'_> {
         std::array::from_fn(|i| {
             let table = &self.s.qp_tables[i];
             let v = table[(qp.clamp(-low, 63) + 48) as usize] as i32;
-            let offset = self.p.offset[i] + self.sh.offset[i] + self.chroma_offset[i];
+            let offset = self.p.offset[i] + self.sh.offset[i] + self.state.chroma_offset[i];
             (v + offset).clamp(-low, 63) as i8
         })
     }
@@ -351,8 +357,8 @@ impl Worker<'_> {
     pub fn finish_unit(&mut self, u: &mut Cu) {
         u.unit.intra = u.mode as u8;
         if u.has_luma() {
-            self.last_qp = self.qp();
-            u.unit.qp = self.last_qp as i8
+            self.state.last_qp = self.qp();
+            u.unit.qp = self.state.last_qp as i8
         } else {
             let cell = self.side.cell(u.x + u.w / 2, u.y + u.h / 2);
             u.unit.qp = self.side.unit(0, cell).qp

@@ -14,20 +14,21 @@ pub struct Outcome {
     pub equal: Option<Vec<bool>>,
 }
 impl Checksum {
+    fn number(b: &[u8], i: &mut usize) -> Option<usize> {
+        let mut v = 0;
+        loop {
+            let n = *b.get(*i)?;
+            *i += 1;
+            v += n as usize;
+            if n != 255 {
+                return Some(v);
+            }
+        }
+    }
     pub fn parse(b: &[u8]) -> Option<Self> {
         let mut i = 0;
         while i + 2 < b.len() {
-            let mut code = [0; 2];
-            for v in &mut code {
-                loop {
-                    let n = *b.get(i)?;
-                    i += 1;
-                    *v += n as usize;
-                    if n != 255 {
-                        break;
-                    }
-                }
-            }
+            let code = [Self::number(b, &mut i)?, Self::number(b, &mut i)?];
             let body = b.get(i..i + code[1])?;
             if code[0] == 132 {
                 return Some(Self {
@@ -51,4 +52,15 @@ impl Checksum {
 fn sum(kind: u8, c: &Canvas, i: usize) -> Vec<u8> {
     let p = &c.planes[i];
     crate::picture_digest::sum(kind, &p.data, p.stride, c.depth)
+}
+
+#[test]
+fn checksum_skips_extended_payload_and_rejects_truncated_number() {
+    let mut data = vec![3, 255, 1];
+    data.resize(259, 0);
+    data.extend([132, 4, 1, 128, 47, 57]);
+    let sum = Checksum::parse(&data).unwrap();
+    assert!(sum.single);
+    assert_eq!(sum.data, [47, 57]);
+    assert!(Checksum::parse(&[255, 255, 255]).is_none());
 }

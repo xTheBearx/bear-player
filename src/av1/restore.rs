@@ -9,8 +9,7 @@ use std::ops::Range;
 
 /// Stretch the lines of a plane to its full width.
 pub fn upscale(
-    s: &Sequence,
-    h: &Header,
+    (s, h): (&Sequence, &Header),
     plane: usize,
     p: &Plane<Writer<u16>>,
     out: &mut Plane<Writer<u16>>,
@@ -19,10 +18,7 @@ pub fn upscale(
     let from = (h.width + sx) >> sx;
     let to = (h.upscaled + sx) >> sx;
     let rows = (h.height + sy) >> sy;
-    let step = ((from << 14) + to / 2) / to;
-    let error = (to * step) as i32 - ((from << 14) as i32);
-    let first = (-(((to - from) << 13) as i32) + (to / 2) as i32) / to as i32 + 128 - error / 2;
-    let first = (first & 0x3fff) - (1 << 14);
+    let (step, first) = scale_positions(from, to);
     let last = ((h.mi_cols * 4) >> sx) as i32 - 1;
     let max = (1 << s.depth) - 1;
     // The filter reads 4 samples before and after the line.
@@ -43,6 +39,14 @@ pub fn upscale(
     }
 }
 
+fn scale_positions(from: usize, to: usize) -> (usize, i32) {
+    let step = ((from << 14) + to / 2) / to;
+    let error = (to * step) as i32 - ((from << 14) as i32);
+    let first = (-(((to - from) << 13) as i32) + (to / 2) as i32) / to as i32 + 128 - error / 2;
+    let first = (first & 0x3fff) - (1 << 14);
+
+    (step, first)
+}
 /// Rows of a stripe with the samples around them.
 const WIDE: usize = 400;
 const HIGH: usize = 70;
@@ -81,14 +85,7 @@ pub(super) fn filter(
     t: &mut Buffers,
     range: Range<usize>,
 ) {
-    let Inputs {
-        sequence: s,
-        header: h,
-        plane,
-        before,
-        src,
-        units,
-    } = input;
+    let (s, h, plane) = (input.sequence, input.header, input.plane);
     let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
     let (cols, rows) = restore_units(s, h, plane);
     let width = (h.upscaled + sx) >> sx;
@@ -97,56 +94,124 @@ pub(super) fn filter(
     let offset = 8 >> sy;
     let mut y = range.start;
     let bottom = range.end.min(height);
+    let dimensions = [width, height];
     while y < bottom {
-        let stripe = (y + offset) / (64 >> sy);
-        let start = (stripe * (64 >> sy)) as isize - offset as isize;
-        let end = start + (64 >> sy) as isize;
-        let lines = (end as usize).min(bottom) - y;
+        let extent = stripe_extent(y, sy);
+        let lines = (extent.end as usize).min(bottom) - y;
         let unit_row = ((y + offset) / size).min(rows - 1);
-        for col in 0..cols {
-            let unit = &units[unit_row * cols + col];
+        let units = &input.units[unit_row * cols..][..cols];
+
+        let stripe = Stripe::new(&input, dimensions, y..y + lines, extent);
+        stripe.columns(units, size, out, t);
+        y += lines;
+    }
+}
+
+fn stripe_extent(y: usize, sy: usize) -> Range<isize> {
+    let offset = 8 >> sy;
+    let stripe = (y + offset) / (64 >> sy);
+    let start = (stripe * (64 >> sy)) as isize - offset as isize;
+    let end = start + (64 >> sy) as isize;
+
+    start..end
+}
+#[test]
+fn stripe_boundary_scales_for_vertical_subsampling() {
+    assert_eq!(stripe_extent(55, 0), -8..56);
+    assert_eq!(stripe_extent(56, 0), 56..120);
+    assert_eq!(stripe_extent(27, 1), -4..28);
+    assert_eq!(stripe_extent(28, 1), 28..60);
+}
+struct Stripe<'a> {
+    input: &'a Inputs<'a>,
+    size: [usize; 2],
+    y: usize,
+    lines: usize,
+    extent: Range<isize>,
+}
+
+impl<'a> Stripe<'a> {
+    fn new(
+        input: &'a Inputs<'a>,
+        size: [usize; 2],
+        range: Range<usize>,
+        extent: Range<isize>,
+    ) -> Self {
+        Self {
+            input,
+            size,
+            y: range.start,
+            lines: range.len(),
+            extent,
+        }
+    }
+    fn columns(
+        &self,
+        units: &[Restore],
+        size: usize,
+        out: &mut Plane<Writer<u16>>,
+        t: &mut Buffers,
+    ) {
+        let width = self.size[0];
+        let cols = units.len();
+        for (col, unit) in units.iter().enumerate() {
             let x0 = col * size;
             let x1 = if col + 1 == cols { width } else { x0 + size };
-            if unit.kind == NONE {
-                for y in y..y + lines {
-                    out.from(x0, y)[..x1 - x0].copy_from_slice(&src.row(y)[x0..x1])
-                }
-                continue;
-            }
-            // Gather the stripe with three samples on every side.
-            let w = x1 - x0;
-            for (i, line) in t
-                .source
-                .as_chunks_mut::<WIDE>()
-                .0
-                .iter_mut()
-                .take(lines + 6)
-                .enumerate()
-            {
-                let at = (y as isize + i as isize - 3).clamp(0, height as isize - 1);
-                let row = if at < start {
-                    before.row(at.max(start - 2) as usize)
-                } else if at >= end {
-                    before.row(at.min(end + 1) as usize)
-                } else {
-                    src.row(at as usize)
-                };
-                let left = x0.min(3);
-                let right = (width - x1).min(3);
-                line[3 - left..3 + w + right].copy_from_slice(&row[x0 - left..x1 + right]);
-                let (a, b) = (line[3 - left], line[2 + w + right]);
-                line[..3 - left].fill(a);
-                line[3 + w + right..6 + w].fill(b);
-            }
-            let tile = Tile {
-                size: [w, lines],
-                stride: out.stride,
-                depth: s.depth as u32,
-                output: out.from(x0, y),
-            };
-            t.apply(unit, tile);
+
+            self.filter(unit, x0..x1, out, t);
         }
-        y += lines;
+    }
+    fn filter(
+        &self,
+        unit: &Restore,
+        columns: Range<usize>,
+        out: &mut Plane<Writer<u16>>,
+        t: &mut Buffers,
+    ) {
+        let (x0, x1) = (columns.start, columns.end);
+        let (src, y, lines) = (self.input.src, self.y, self.lines);
+        if unit.kind == NONE {
+            for y in y..y + lines {
+                out.from(x0, y)[..x1 - x0].copy_from_slice(&src.row(y)[x0..x1])
+            }
+            return;
+        }
+
+        self.gather(columns, t);
+        let tile = Tile {
+            size: [x1 - x0, lines],
+            stride: out.stride,
+            depth: self.input.sequence.depth as u32,
+            output: out.from(x0, y),
+        };
+        t.apply(unit, tile);
+    }
+    // Gather the stripe with three samples on every side.
+    fn gather(&self, columns: Range<usize>, t: &mut Buffers) {
+        let (x0, x1) = (columns.start, columns.end);
+        let [width, height] = self.size;
+        let (y, lines) = (self.y, self.lines);
+        let (start, end) = (self.extent.start, self.extent.end);
+        let (before, src) = (self.input.before, self.input.src);
+        let w = x1 - x0;
+
+        let rows = t.source.as_chunks_mut::<WIDE>().0;
+        for (i, line) in rows.iter_mut().take(lines + 6).enumerate() {
+            let at = (y as isize + i as isize - 3).clamp(0, height as isize - 1);
+            let row = if at < start {
+                before.row(at.max(start - 2) as usize)
+            } else if at >= end {
+                before.row(at.min(end + 1) as usize)
+            } else {
+                src.row(at as usize)
+            };
+            let left = x0.min(3);
+            let right = (width - x1).min(3);
+            line[3 - left..3 + w + right].copy_from_slice(&row[x0 - left..x1 + right]);
+            let (a, b) = (line[3 - left], line[2 + w + right]);
+            line[..3 - left].fill(a);
+            line[3 + w + right..6 + w].fill(b);
+        }
     }
 }
 

@@ -13,88 +13,149 @@ def interpolation(rig):
     _fixed_voice(rig)
 
 
+def _interpolated_packets(rng, width):
+    data = bytearray()
+    for i in range(135):
+        bits = (
+            f"{i % 16:04b}1000001"
+            + "0" * 9
+            + "10"
+            + f"{rng.getrandbits(width):0{width}b}"
+        )
+        for j in range(3):
+            bits += "01"
+            for k in (i * 6 + j * 2, i * 6 + j * 2 + 1):
+                bits += f"{k * 37 % 256:08b}{k * 11 % 41:06b}"
+        data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
+    return data
+
+
+def _speech_error(rig, stem):
+    raw=rig.example("pcm",stem+".wav")
+    assert raw==rig.example("pcm",stem+".wma")
+    rig.example("seek",stem+".wav",stem+".wma")
+    actual=array.array("f",raw)[::2]
+    ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
+    assert len(actual)==len(ref)==135*480
+    err = math.sqrt(
+        sum((a - max(-1, min(1, b))) ** 2 for a, b in zip(actual, ref))
+        / len(ref)
+    )
+    print(stem,"RMS error",err,"peak",max(ref))
+    return err, ref
+
+
 def _interpolated_voice(rig):
     # Shared spectral indices. Exercise both interpolation tables and offsets.
     for flags in range(0,32768,4096):
         rng=random.Random(321)
         stem="residual-voice-"+str(flags)
-        private=bytearray(46)
-        private[18:22]=pack("<I",flags)
-        groups="".join(f"{j//3:03b}" for j in range(17))
-        private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
-        rate=16000 if flags&4096 else 8000
-        fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
+        fmt = _voice_format(flags)
         width=60 if flags&4096 else 48
-        data=bytearray()
-        for i in range(135):
-            bits = (
-                f"{i % 16:04b}1000001"
-                + "0" * 9
-                + "10"
-                + f"{rng.getrandbits(width):0{width}b}"
-            )
-            for j in range(3):
-                bits+="01"
-                for k in (i*6+j*2,i*6+j*2+1):
-                    bits+=f"{k*37%256:08b}{k*11%41:06b}"
-            data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
+        data = _interpolated_packets(rng, width)
         mux_wma(rig, stem, wave_bytes(fmt, data), "1024")
-        raw=rig.example("pcm",stem+".wav")
-        assert raw==rig.example("pcm",stem+".wma")
-        rig.example("seek",stem+".wav",stem+".wma")
-        actual=array.array("f",raw)[::2]
-        ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
-        assert len(actual)==len(ref)==135*480
-        err = math.sqrt(
-            sum((a - max(-1, min(1, b))) ** 2 for a, b in zip(actual, ref))
-            / len(ref)
-        )
-        print(stem,"RMS error",err,"peak",max(ref))
+        err, ref = _speech_error(rig, stem)
         assert err<0.00001 and max(ref)>0.01
+
+
+def _voice_format(flags, group=0):
+    private = bytearray(46)
+    private[18:22] = pack("<I", flags)
+    mapping = [j // 3 for j in range(17)]
+    if group:
+        mapping[1] = group
+    groups = "".join(f"{v:03b}" for v in mapping)
+    private[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
+    rate = 16000 if flags & 4096 else 8000
+    fmt = pack("<HHIIHHH", 10, 1, rate, rate // 8, 60, 16, 46) + private
+    return fmt
+
+
+def _fixed_packets(width, code):
+    data = bytearray()
+    for i in range(135):
+        bits = f"{i % 16:04b}0000001" + "0" * 9 + "10"
+        for j in range(3):
+            index = ((i * 3 + j) * 1442695041) % (1 << width)
+            bits += f"{index:0{width}b}" + code
+            for k in (i * 6 + j * 2, i * 6 + j * 2 + 1):
+                bits += f"{k * 37 % 256:08b}{k * 11 % 64:06b}"
+        data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
+    return data
 
 
 def _fixed_voice(rig):
     # WMA Voice fixed excitation. Vary both position and level within
     # a frame and change spectral indices at every frame boundary.
-    for flags,group in [
+    for flags, group in [
         (0,0),(4096,0),(16384,5),
         (20480,5),(0,6),(0,7),(0xe007ee,7)
     ]:
         stem=f"fixed-voice-{flags}-{group}"
-        private=bytearray(46)
-        private[18:22]=pack("<I",flags)
-        mapping=[j//3 for j in range(17)]
-        if group:
-            mapping[1]=group
-        groups="".join(f"{v:03b}" for v in mapping)
-        private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
-        rate=16000 if flags&4096 else 8000
-        fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
+        fmt = _voice_format(flags, group)
         width=34 if flags&4096 else 24
         code=("11"*group+"00")[:14] if group else "01"
-        data=bytearray()
-        for i in range(135):
-            bits=f"{i%16:04b}0000001"+"0"*9+"10"
-            for j in range(3):
-                index=((i*3+j)*1442695041)%(1<<width)
-                bits+=f"{index:0{width}b}"+code
-                for k in (i*6+j*2,i*6+j*2+1):
-                    bits+=f"{k*37%256:08b}{k*11%64:06b}"
-            data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
+        data = _fixed_packets(width, code)
         mux_wma(rig, stem, wave_bytes(fmt, data), "1024")
-        raw=rig.example("pcm",stem+".wav")
-        assert raw==rig.example("pcm",stem+".wma")
-        rig.example("seek",stem+".wav",stem+".wma")
-        actual=array.array("f",raw)[::2]
-        ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
-        assert len(actual)==len(ref)==135*480
-        err = math.sqrt(
-            sum((a - max(-1, min(1, b))) ** 2 for a, b in zip(actual, ref))
-            / len(ref)
-        )
-        print(stem,"RMS error",err,"peak",max(ref))
+        err, ref = _speech_error(rig, stem)
 
         assert err<0.00002 and max(ref)>0.5
+
+
+def _postfilter_wave(wide, fmt):
+    width = 34 if wide else 24
+    data = bytearray()
+    rng = random.Random(412)
+    for i in range(131):
+        bits = f"{i % 16:04b}0000001" + "0" * 9 + "10"
+        for j in range(3):
+            bits += f"{rng.getrandbits(width):0{width}b}01"
+            for k in range(2):
+                bits += f"{rng.getrandbits(8):08b}{rng.randrange(12, 40):06b}"
+        data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
+    wave = bytearray(wave_bytes(fmt, data))
+    return wave
+
+
+def _postfilter_format(preset, wide):
+    flags = (
+        1
+        | (preset << 2)
+        | (64 if preset % 2 else 0)
+        | ((9 if preset % 3 == 2 else 0) << 7)
+    )
+    flags |= 4096 if wide else 0
+    stem = f"post-{flags}"
+    return stem, _voice_format(flags)
+
+
+def _postfilter_error(rig, stem, wave):
+    (rig.root/(stem+".wav")).write_bytes(wave)
+    raw=rig.example("pcm",stem+".wav")
+    rig.ff("-i",stem+".wav","-c","copy",
+        "-packet_size","1024",stem+".wma")
+    assert raw==rig.example("pcm",stem+".wma")
+    rig.example("seek",stem+".wav",stem+".wma")
+    actual=array.array("f",raw)[::2]
+    ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
+    wave[56]&=254
+    (rig.root/"dry.wav").write_bytes(wave)
+    dry=array.array("f",rig.example("pcm","dry.wav"))[::2]
+    assert len(actual)==len(ref)==len(dry)==131*480
+    def relative_error(signal):
+        return math.sqrt(
+            sum((a - b) ** 2 for a, b in zip(signal, ref))
+            / sum(b * b for b in ref)
+        )
+
+    err=relative_error(actual)
+    baseline=relative_error(dry)
+    print(
+        stem,"relative RMS",round(err,5),
+        "dry",round(baseline,5),"peak",round(max(ref),3)
+    )
+    assert err<0.002 and err<baseline and max(ref)>0.01
+    return err
 
 
 def enhancement(rig):
@@ -104,59 +165,9 @@ def enhancement(rig):
     post_errors=[]
     for wide in [False,True]:
         for preset in range(12):
-            flags = (
-                1
-                | (preset << 2)
-                | (64 if preset % 2 else 0)
-                | ((9 if preset % 3 == 2 else 0) << 7)
-            )
-            flags|=4096 if wide else 0
-            stem=f"post-{flags}"
-            private=bytearray(46)
-            private[18:22]=pack("<I",flags)
-            groups="".join(f"{j//3:03b}" for j in range(17))
-            private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
-            rate=16000 if wide else 8000
-            fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
-            width=34 if wide else 24
-            data=bytearray()
-            rng=random.Random(412)
-            for i in range(131):
-                bits=f"{i%16:04b}0000001"+"0"*9+"10"
-                for j in range(3):
-                    bits+=f"{rng.getrandbits(width):0{width}b}01"
-                    for k in range(2):
-                        bits+=(
-                            f"{rng.getrandbits(8):08b}"
-                            f"{rng.randrange(12,40):06b}"
-                        )
-                data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-            wave = bytearray(wave_bytes(fmt, data))
-            (rig.root/(stem+".wav")).write_bytes(wave)
-            raw=rig.example("pcm",stem+".wav")
-            rig.ff("-i",stem+".wav","-c","copy",
-                "-packet_size","1024",stem+".wma")
-            assert raw==rig.example("pcm",stem+".wma")
-            rig.example("seek",stem+".wav",stem+".wma")
-            actual=array.array("f",raw)[::2]
-            ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
-            wave[56]&=254
-            (rig.root/"dry.wav").write_bytes(wave)
-            dry=array.array("f",rig.example("pcm","dry.wav"))[::2]
-            assert len(actual)==len(ref)==len(dry)==131*480
-            def relative_error(signal):
-                return math.sqrt(
-                    sum((a - b) ** 2 for a, b in zip(signal, ref))
-                    / sum(b * b for b in ref)
-                )
-
-            err=relative_error(actual)
-            baseline=relative_error(dry)
-            print(
-                stem,"relative RMS",round(err,5),
-                "dry",round(baseline,5),"peak",round(max(ref),3)
-            )
-            assert err<0.002 and err<baseline and max(ref)>0.01
+            stem, fmt = _postfilter_format(preset, wide)
+            wave = _postfilter_wave(wide, fmt)
+            err = _postfilter_error(rig, stem, wave)
             post_errors.append(err)
     assert len(post_errors)==24 and sum(post_errors)/len(post_errors)<0.0006
 

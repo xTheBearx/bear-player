@@ -104,7 +104,7 @@ impl Worker<'_> {
             u.chroma = if down { DOWN } else { ACROSS };
             return;
         }
-        if self.linear && self.c.bin(CCLM) {
+        if self.state.linear && self.c.bin(CCLM) {
             u.chroma = LINEAR + self.c.index(2, CCLM_MODE) as i32;
             return;
         } else if self.c.bin(CHROMA_MODE) {

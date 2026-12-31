@@ -50,22 +50,28 @@ impl Filters {
             if !parts[1 + i] {
                 continue;
             }
-            let count = r.ue()?.checked_add(1)?;
-            if count > 4 {
-                return None;
-            }
-            for _ in 0..count {
-                let mut t = [0; 7];
-                for v in &mut t {
-                    let size = r.get(3)?;
-                    if size > 0 {
-                        *v = if r.flag()? { -1 } else { 1 } << (size - 1)
-                    }
-                }
-                f.cross[i].push(t)
-            }
+            f.read_cross(r, i)?;
         }
         Some(f)
+    }
+    fn read_cross(&mut self, r: &mut Bits, i: usize) -> Option<()> {
+        let count = r.ue()?.checked_add(1)?;
+        if count > 4 {
+            return None;
+        }
+        for _ in 0..count {
+            let mut t = [0; 7];
+            for v in &mut t {
+                let size = r.get(3)?;
+                if size == 0 {
+                    continue;
+                }
+                let sign = if r.flag()? { -1 } else { 1 };
+                *v = sign << (size - 1)
+            }
+            self.cross[i].push(t)
+        }
+        Some(())
     }
     fn read_luma(&mut self, r: &mut Bits) -> Option<()> {
         let clip = r.flag()?;
@@ -164,39 +170,48 @@ impl Curve {
             last: m.last,
             ..Default::default()
         };
+        let words = Self::widths(m, depth, even)?;
+        for (i, &word) in words.iter().enumerate() {
+            c.pivot[i + 1] = c.pivot[i] + word;
+            c.scale[i] = match word {
+                0 => 1 << 11,
+                v => even * (1 << 11) / (v + m.chroma),
+            }
+        }
+        c.samples(depth, &words);
+        Some(c)
+    }
+    fn widths(m: &Mapping, depth: usize, even: i32) -> Option<[i32; 16]> {
         let mut words = [0; 16];
-        for i in m.first..=m.last {
-            words[i] = even + m.delta[i];
+        for (i, word) in words.iter_mut().enumerate().take(m.last + 1).skip(m.first) {
+            *word = even + m.delta[i];
             // Reject what no encoder may choose and a division cannot take.
-            if words[i] < even >> 3 || words[i] >= even << 3 || words[i] + m.chroma <= 0 {
+            if *word < even >> 3 || *word >= even << 3 || *word + m.chroma <= 0 {
                 return None;
             }
         }
         if words.iter().sum::<i32>() >= 1 << depth {
             return None;
         }
-        for i in 0..16 {
-            c.pivot[i + 1] = c.pivot[i] + words[i];
-            c.scale[i] = match words[i] {
-                0 => 1 << 11,
-                v => even * (1 << 11) / (v + m.chroma),
-            }
-        }
+        Some(words)
+    }
+    fn samples(&mut self, depth: usize, words: &[i32; 16]) {
+        let log = depth - 4;
+        let even = 1i32 << log;
         let top = (1i32 << depth) - 1;
         for v in 0..=top {
             let i = (v >> log) as usize;
             let slope = (words[i] * (1 << 11) + (1 << (log - 1))) >> log;
-            let mapped = c.pivot[i] + ((slope * (v - ((i as i32) << log)) + (1 << 10)) >> 11);
-            c.forward.push(mapped.clamp(0, top) as u16);
-            let i = c.piece(v);
+            let mapped = self.pivot[i] + ((slope * (v - ((i as i32) << log)) + (1 << 10)) >> 11);
+            self.forward.push(mapped.clamp(0, top) as u16);
+            let i = self.piece(v);
             let slope = match words[i] {
                 0 => 0,
                 w => even * (1 << 11) / w,
             };
-            let back = ((i as i32) << log) + ((slope * (v - c.pivot[i]) + (1 << 10)) >> 11);
-            c.inverse.push(back.clamp(0, top) as u16)
+            let back = ((i as i32) << log) + ((slope * (v - self.pivot[i]) + (1 << 10)) >> 11);
+            self.inverse.push(back.clamp(0, top) as u16)
         }
-        Some(c)
     }
     fn piece(&self, v: i32) -> usize {
         (self.first..=self.last)
@@ -239,12 +254,7 @@ impl Scaling {
         let mut back = 0;
         if (copy || predict) && !matches!(id, 0 | 2 | 8) {
             back = r.ue()?;
-            let most = match id {
-                0..2 => id,
-                2..8 => id - 2,
-                _ => id - 8,
-            };
-            if back > most {
+            if back > Self::max_back(id) {
                 return None;
             }
         }
@@ -262,6 +272,13 @@ impl Scaling {
         Some(copy)
     }
 
+    fn max_back(id: usize) -> usize {
+        match id {
+            0..2 => id,
+            2..8 => id - 2,
+            _ => id - 8,
+        }
+    }
     fn read_factors(&mut self, r: &mut Bits, id: usize) -> Option<()> {
         let log = match id {
             0..2 => 1,
@@ -288,6 +305,24 @@ impl Scaling {
     }
 }
 /// Diagonal scan of a block whose sides are powers of two up to eight, or a
+
+const fn diagonal(w: usize, h: usize) -> [[u8; 2]; 64] {
+    let mut out = [[0; 2]; 64];
+    let (mut i, mut line) = (0, 0);
+    while i < 1 << (w + h) && i < 64 {
+        let mut x = 0;
+        while x <= line {
+            let y = line - x;
+            if x < 1 << w && y < 1 << h && i < 64 {
+                out[i] = [x as u8, y as u8];
+                i += 1
+            }
+            x += 1
+        }
+        line += 1
+    }
+    out
+}
 /// sub-block with one longer side.
 pub fn scan(w: usize, h: usize) -> &'static [[u8; 2]; 64] {
     static SCANS: [[[[u8; 2]; 64]; 5]; 5] = {
@@ -295,19 +330,7 @@ pub fn scan(w: usize, h: usize) -> &'static [[u8; 2]; 64] {
         let mut n = 0;
         while n < 25 {
             let (w, h) = (n / 5, n % 5);
-            let (mut i, mut line) = (0, 0);
-            while i < 1 << (w + h) && i < 64 {
-                let mut x = 0;
-                while x <= line {
-                    let y = line - x;
-                    if x < 1 << w && y < 1 << h && i < 64 {
-                        all[w][h][i] = [x as u8, y as u8];
-                        i += 1
-                    }
-                    x += 1
-                }
-                line += 1
-            }
+            all[w][h] = diagonal(w, h);
             n += 1
         }
         all

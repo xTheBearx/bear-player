@@ -72,19 +72,25 @@ impl<'a> Symbols<'a> {
             top = cur;
         }
         self.consume(low, top - low);
+
         if self.update {
-            let count = cdf[n];
-            let rate = 3 + (count > 15) as u32 + (count > 31) as u32 + n.ilog2().min(2);
-            for (i, p) in cdf[..n - 1].iter_mut().enumerate() {
-                *p = if i < symbol {
-                    *p - (*p >> rate)
-                } else {
-                    *p + ((32768 - *p) >> rate)
-                };
-            }
-            cdf[n] = count + (count < 32) as u16;
+            Self::adapt(cdf, symbol);
         }
         symbol
+    }
+    #[inline]
+    fn adapt<const M: usize>(cdf: &mut [u16; M], symbol: usize) {
+        let n = M - 1;
+        let count = cdf[n];
+        let rate = 3 + (count > 15) as u32 + (count > 31) as u32 + n.ilog2().min(2);
+        for (i, p) in cdf[..n - 1].iter_mut().enumerate() {
+            *p = if i < symbol {
+                *p - (*p >> rate)
+            } else {
+                *p + ((32768 - *p) >> rate)
+            };
+        }
+        cdf[n] = count + (count < 32) as u16;
     }
     #[inline]
     pub fn flag(&mut self, cdf: &mut [u16; 3]) -> bool {
@@ -142,11 +148,8 @@ impl<'a> Symbols<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn lossless_midgray_tile() {
-        // libaom 64x64, 8-bit 4:2:0, lossless. One unsplit block,
-        // DC predictors and a zero token for every 4x4 transform.
-        let mut s = Symbols::new(&[0x32, 0x4c, 0x7f, 0x40], true);
+
+    fn read_unsplit_dc(s: &mut Symbols<'_>) {
         assert_eq!(
             s.read(&mut [
                 20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724, 32768, 0
@@ -168,6 +171,14 @@ mod tests {
             ]),
             0
         );
+    }
+    #[test]
+    fn lossless_midgray_tile() {
+        // libaom 64x64, 8-bit 4:2:0, lossless. One unsplit block,
+        // DC predictors and a zero token for every 4x4 transform.
+        let mut s = Symbols::new(&[0x32, 0x4c, 0x7f, 0x40], true);
+
+        read_unsplit_dc(&mut s);
         for (p, n) in [(5892, 256), (9961, 128)] {
             let mut cdf = [p, 32768, 0];
             let mut same = cdf;
@@ -189,5 +200,14 @@ mod tests {
             s.bit();
         }
         assert!(!s.intact());
+    }
+
+    #[test]
+    fn counter_stays_saturated_and_cdf_adapts() {
+        let mut cdf = [16384, 32768, 32];
+        Symbols::adapt(&mut cdf, 1);
+        assert_eq!(cdf, [16128, 32768, 32]);
+        Symbols::adapt(&mut cdf, 0);
+        assert_eq!(cdf, [16388, 32768, 32]);
     }
 }

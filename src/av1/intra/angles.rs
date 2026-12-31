@@ -4,50 +4,61 @@ use super::*;
 /// Smooth and upsample the neighbours used by an angle, reporting which of
 /// them were upsampled.
 pub(super) fn filter_edges(
-    top: &mut Border,
-    side: &mut Border,
+    edges: &mut Edges,
     p: Place,
     angle: i32,
-    smooth: bool,
-    max: [usize; 2],
-    depth: usize,
+    (smooth, depth): (bool, usize),
 ) -> [bool; 2] {
+    let (top, side) = (&mut edges.top, &mut edges.side);
     let (w, h) = (p.w, p.h);
     if angle > 90 && angle < 180 && w + h >= 24 {
         let s = side[AT] as u32 * 5 + top[AT - 1] as u32 * 6 + top[AT] as u32 * 5;
         top[AT - 1] = ((s + 8) >> 4) as u16;
         side[AT - 1] = top[AT - 1];
     }
-    let mut up = [false; 2];
-    for (i, edge, have, own, other, turn) in [
-        (
-            0,
-            top,
-            p.above,
-            w,
-            if angle < 90 { h } else { 0 },
-            angle - 90,
-        ),
-        (
-            1,
-            side,
-            p.left,
-            h,
-            if angle > 180 { w } else { 0 },
-            angle - 180,
-        ),
-    ] {
+
+    let extra_top = if angle < 90 { h } else { 0 };
+    let extra_side = if angle > 180 { w } else { 0 };
+    let setup = EdgeFilter {
+        size: w + h,
+        smooth,
+        depth,
+    };
+    [
+        setup.apply(top, p.above, (w, extra_top, edges.max[0]), angle - 90),
+        setup.apply(side, p.left, (h, extra_side, edges.max[1]), angle - 180),
+    ]
+}
+struct EdgeFilter {
+    size: usize,
+    smooth: bool,
+    depth: usize,
+}
+impl EdgeFilter {
+    fn apply(
+        &self,
+        edge: &mut Border,
+        have: bool,
+        (own, other, max): (usize, usize, usize),
+        turn: i32,
+    ) -> bool {
+        let Self {
+            size,
+            smooth,
+            depth,
+        } = *self;
         let d = turn.unsigned_abs() as usize;
         if have {
-            let n = own.min(max[i]) + other + 1;
-            smooth_edge(&mut edge[AT - 1..AT - 1 + n], strength(w + h, smooth, d));
+            let n = own.min(max) + other + 1;
+            smooth_edge(&mut edge[AT - 1..AT - 1 + n], strength(size, smooth, d));
         }
-        up[i] = d > 0 && d < 40 && w + h <= if smooth { 8 } else { 16 };
-        if up[i] {
+        let up = d > 0 && d < 40 && size <= if smooth { 8 } else { 16 };
+        if up {
             upsample(edge, own + other, (1 << depth) - 1);
         }
+
+        up
     }
-    up
 }
 fn strength(size: usize, smooth: bool, d: usize) -> usize {
     // Thresholds of strengths 1, 2 and 3.
@@ -94,14 +105,12 @@ fn upsample(edge: &mut Border, n: usize, max: i32) {
     }
 }
 pub(super) fn angular(
-    out: &mut [u16],
-    stride: usize,
+    (out, stride): Output<'_>,
     [w, h]: [usize; 2],
-    top: &mut Border,
-    side: &mut Border,
-    angle: i32,
-    up: [bool; 2],
+    edges: &mut Edges,
+    (angle, up): (i32, [bool; 2]),
 ) {
+    let (top, side) = (&mut edges.top, &mut edges.side);
     let slope = |a: i32| DR_INTRA_DERIVATIVE[a as usize] as i32;
     if angle < 90 {
         let end = AT + ((w + h - 1) << up[0] as usize);
@@ -112,21 +121,7 @@ pub(super) fn angular(
         let end = AT + ((w + h - 1) << up[1] as usize);
         let last = side[end];
         side[end..].fill(last);
-        let mut turned = [0; 64 * 64];
-        slant(
-            &mut turned,
-            64,
-            h,
-            w,
-            &side[AT..],
-            slope(270 - angle),
-            up[1],
-        );
-        for (y, line) in out.chunks_mut(stride).take(h).enumerate() {
-            for (v, column) in line[..w].iter_mut().zip(turned.as_chunks::<64>().0.iter()) {
-                *v = column[y];
-            }
-        }
+        vertical((out, stride), [w, h], side, (slope(270 - angle), up[1]));
     } else {
         middle(
             out,
@@ -137,6 +132,21 @@ pub(super) fn angular(
             [slope(180 - angle), slope(angle - 90)],
             up,
         );
+    }
+}
+
+fn vertical(
+    (out, stride): Output<'_>,
+    [w, h]: [usize; 2],
+    side: &Border,
+    (slope, up): (i32, bool),
+) {
+    let mut turned = [0; 64 * 64];
+    slant(&mut turned, 64, h, w, &side[AT..], slope, up);
+    for (y, line) in out.chunks_mut(stride).take(h).enumerate() {
+        for (v, column) in line[..w].iter_mut().zip(turned.as_chunks::<64>().0.iter()) {
+            *v = column[y];
+        }
     }
 }
 vectorized! {

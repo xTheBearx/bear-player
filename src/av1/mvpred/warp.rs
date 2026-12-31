@@ -17,29 +17,56 @@ impl Tile<'_, '_> {
         let b = &self.b;
         let mut list = [[0; 4]; 8];
         let (mut count, mut scanned) = (0, 0);
-        let (mut top_left, mut top_right) = (true, true);
-        let mut add = |dr: isize, dc: isize| {
-            let (row, col) = (b.row as isize + dr, b.col as isize + dc);
-            if scanned >= 8 || !self.inside(row, col) {
+        let mut add = |dr, dc| {
+            if scanned >= 8 {
                 return;
             }
-            let c = self.at(row as usize, col as usize);
-            if !c.written() || c.refs != [b.mi.refs[0], -1] {
+            let Some((sample, valid)) = self.warp_sample(dr, dc) else {
                 return;
-            }
-            let (w, h) = (MI_W[c.size as usize] as i32, MI_H[c.size as usize] as i32);
-            let y = ((row as i32 & !(h - 1)) * 4 + h * 2 - 1) * 8;
-            let x = ((col as i32 & !(w - 1)) * 4 + w * 2 - 1) * 8;
-            let (my, mx) = (c.mv[0].y as i32, c.mv[0].x as i32);
-            let own = b.mi.mv[0];
-            let limit = (b.w4.max(b.h4) as i32 * 4).clamp(16, 112);
-            let valid = (my - own.y as i32).abs() + (mx - own.x as i32).abs() <= limit;
+            };
             scanned += 1;
             if valid || scanned == 1 {
-                list[count] = [y, x, y + my, x + mx];
+                list[count] = sample;
                 count += valid as usize;
             }
         };
+        let (above, top_right) = self.samples_above(&mut add);
+        let top_left = self.samples_left(&mut add) && above;
+        if top_left {
+            add(-1, -1);
+        }
+        if top_right && b.w4.max(b.h4) <= 16 {
+            add(-1, b.w4 as isize);
+        }
+        if count == 0 && scanned > 0 {
+            count = 1;
+        }
+        (list, count)
+    }
+
+    fn warp_sample(&self, dr: isize, dc: isize) -> Option<([i32; 4], bool)> {
+        let b = &self.b;
+        let (row, col) = (b.row as isize + dr, b.col as isize + dc);
+        if !self.inside(row, col) {
+            return None;
+        }
+        let c = self.at(row as usize, col as usize);
+        if !c.written() || c.refs != [b.mi.refs[0], -1] {
+            return None;
+        }
+        let (w, h) = (MI_W[c.size as usize] as i32, MI_H[c.size as usize] as i32);
+        let y = ((row as i32 & !(h - 1)) * 4 + h * 2 - 1) * 8;
+        let x = ((col as i32 & !(w - 1)) * 4 + w * 2 - 1) * 8;
+        let (my, mx) = (c.mv[0].y as i32, c.mv[0].x as i32);
+        let own = b.mi.mv[0];
+        let limit = (b.w4.max(b.h4) as i32 * 4).clamp(16, 112);
+        let valid = (my - own.y as i32).abs() + (mx - own.x as i32).abs() <= limit;
+
+        Some(([y, x, y + my, x + mx], valid))
+    }
+    fn samples_above(&self, add: &mut impl FnMut(isize, isize)) -> (bool, bool) {
+        let b = &self.b;
+        let (mut top_left, mut top_right) = (true, true);
         if b.up {
             let n = MI_W[self.at(b.row - 1, b.col).size as usize] as usize;
             if b.w4 <= n {
@@ -56,6 +83,12 @@ impl Tile<'_, '_> {
                 }
             }
         }
+
+        (top_left, top_right)
+    }
+    fn samples_left(&self, add: &mut impl FnMut(isize, isize)) -> bool {
+        let b = &self.b;
+        let mut top_left = true;
         if b.left {
             let n = MI_H[self.at(b.row, b.col - 1).size as usize] as usize;
             if b.h4 <= n {
@@ -70,15 +103,7 @@ impl Tile<'_, '_> {
                 }
             }
         }
-        if top_left {
-            add(-1, -1);
-        }
-        if top_right && b.w4.max(b.h4) <= 16 {
-            add(-1, b.w4 as isize);
-        }
-        if count == 0 && scanned > 0 {
-            count = 1;
-        }
-        (list, count)
+
+        top_left
     }
 }

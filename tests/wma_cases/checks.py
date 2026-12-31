@@ -23,11 +23,16 @@ from .compare import (
     source,
     wave_profile,
 )
-from .fixtures import CASES, fixture_digests, format_rows, run_cases
+from .fixtures import CASES, FixtureRun, fixture_digests, format_rows, run_cases
 
 
-def stereo_format(tag, rate, speed, stride, flags):
+def _replay_cases(folder, examples, names, catalog):
+    return run_cases(FixtureRun(folder, examples, catalog), names)
+
+
+def stereo_format(tag, rate, packet, flags):
     """Pack a 16-bit stereo WMA Pro or Lossless stream descriptor."""
+    speed, stride = packet
     return struct.pack(
         "<HHIIHHHHIIII",
         tag, 2, rate, speed, stride, 16, 18, 16, 3, 0, 0, flags,
@@ -48,7 +53,7 @@ def write_wave(path, fmt, data):
 
 
 def check_profiles():
-    pro = stereo_format(0x162, 32000, 4000, 1536, 0x20C60060)
+    pro = stereo_format(0x162, 32000, (4000, 1536), 0x20C60060)
     wrapped = (
         struct.pack("<H", 0xFFFE)
         + pro[2:16]
@@ -176,7 +181,7 @@ def _capture_example(directory):
 
 def check_capture(directory, examples):
     capture, catalog = _capture_example(directory)
-    if not run_cases(capture, examples, ["legacy"], catalog)["legacy"][
+    if not _replay_cases(capture, examples, ["legacy"], catalog)["legacy"][
         "passed"
     ]:
         raise ValueError("portable capture replay failed")
@@ -184,7 +189,7 @@ def check_capture(directory, examples):
         path = capture / "legacy" / filename
         original = path.read_bytes()
         path.write_bytes(original[:-1])
-        result = run_cases(capture, examples, ["legacy"], catalog)["legacy"]
+        result = _replay_cases(capture, examples, ["legacy"], catalog)["legacy"]
         if result["passed"] or filename not in result.get("error", ""):
             raise ValueError("changed capture was accepted")
         path.write_bytes(original)
@@ -241,7 +246,7 @@ def _check_swapped_formats(directory, examples, rows):
     swapped = dict(rows[1], bytes_per_second=rows[0]["bytes_per_second"])
     (dest / "generated.json").write_text(json.dumps(swapped), encoding="utf-8")
     other = {"legacy": {"formats": [rows[0], swapped]}}
-    mismatch = run_cases(directory, examples, ["legacy"], other)[
+    mismatch = _replay_cases(directory, examples, ["legacy"], other)[
         "legacy-format-1"
     ]
     if (
@@ -259,7 +264,7 @@ def _check_digests(directory, examples, catalog, pcm):
     (dest / "profile.txt").write_text("encoder test", encoding="ascii")
     metadata = dict(rows[1], sha256=fixture_digests(dest))
     (dest / "generated.json").write_text(json.dumps(metadata), encoding="utf-8")
-    if not run_cases(directory, examples, ["legacy"], catalog)[
+    if not _replay_cases(directory, examples, ["legacy"], catalog)[
         "legacy-format-1"
     ]["passed"]:
         raise ValueError("generated fixture digests rejected")
@@ -267,7 +272,7 @@ def _check_digests(directory, examples, catalog, pcm):
         path = dest / filename
         original = path.read_bytes()
         path.write_bytes(original[:-1])
-        damaged = run_cases(directory, examples, ["legacy"], catalog)[
+        damaged = _replay_cases(directory, examples, ["legacy"], catalog)[
             "legacy-format-1"
         ]
         if damaged["passed"] or "checksum" not in damaged.get("error", ""):
@@ -278,7 +283,7 @@ def _check_digests(directory, examples, catalog, pcm):
 def check_inventory(directory, examples, ff, pcm):
     catalog = _synthetic_catalog(directory, ff)
     rows = catalog["legacy"]["formats"]
-    results = run_cases(directory, examples, catalog, catalog)
+    results = _replay_cases(directory, examples, catalog, catalog)
     if [x["stage"] for x in results.values()] != [
         "verified",
         "verified",
@@ -290,7 +295,7 @@ def check_inventory(directory, examples, ff, pcm):
     dest = directory / "legacy-format-1"
     (dest / "generated.json").write_text(json.dumps(rows[0]), encoding="utf-8")
     (directory / "legacy" / "reference.s16").unlink()
-    broken = run_cases(directory, examples, ["legacy"], catalog)
+    broken = _replay_cases(directory, examples, ["legacy"], catalog)
     if [x["stage"] for x in broken.values()] != ["fixture", "generation"]:
         raise ValueError("incomplete or mismatched fixture accepted")
 
@@ -371,7 +376,7 @@ def _literal_blocks(directory, pcm):
     n = 2048
     stride = n * 4 + 32
     width = (stride * 8).bit_length()
-    fmt = stereo_format(0x163, 44100, stride * 44100 // n, stride, 64)
+    fmt = stereo_format(0x163, 44100, (stride * 44100 // n, stride), 64)
     audio = pcm[44100 * 4 : 44100 * 4 + 4 * n * 4]
     data = bytearray()
     for i in range(4):

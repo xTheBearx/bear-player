@@ -51,7 +51,8 @@ SPAN_STRIDES = {
 }
 
 
-def saturated_tail(path, final, carry, length, joined):
+def saturated_tail(path, final, counts, joined):
+    carry, length = counts
     if (
         path.stem != "pro-44100-6ch-16-128k-long"
         or carry != length
@@ -64,6 +65,35 @@ def saturated_tail(path, final, carry, length, joined):
     if len(joined) < length or "1" in joined[length:]:
         raise ValueError("unexpected 5.1 tail or padding")
     return length
+
+
+def _continuation(path, pending, payload, mode):
+    final, carry, stride = mode
+    width = (stride * 8).bit_length()
+    length = int(pending[:width], 2)
+    joined = pending + payload[:carry]
+    if len(joined) < length:
+        raise ValueError("incomplete frame")
+    saturated = length == stride * 8
+    if saturated:
+        length = saturated_tail(path, final, (carry, length), joined)
+    return joined[width : length - 1], saturated
+
+
+def _frame_bits(payload, width, stride, frames):
+    while payload:
+        length = int(payload[:width], 2)
+        if not length and "1" not in payload:
+            break
+        if not width + 1 < length <= stride * 8:
+            raise ValueError("unexpected frame size")
+        if length > len(payload):
+            return payload
+        frames.append(payload[width : length - 1])
+        if payload[length - 1] == "0":
+            break
+        payload = payload[length:]
+    return ""
 
 
 def split_frames(path, raw, stride):
@@ -79,40 +109,17 @@ def split_frames(path, raw, stride):
         if bool(carry) != bool(pending):
             raise ValueError("unexpected continuation")
         if pending:
-            length = int(pending[:width], 2)
-            joined = pending + payload[:carry]
-            if len(joined) < length:
-                raise ValueError("incomplete frame")
-            if length == stride * 8:
-                length = saturated_tail(
-                    path, offset + stride == len(raw), carry, length, joined
-                )
-                saturated = True
-            frames.append(joined[width : length - 1])
-            pending = ""
-        payload = payload[carry:]
-        while payload:
-            length = int(payload[:width], 2)
-            if not length and "1" not in payload:
-                break
-            if not width + 1 < length <= stride * 8:
-                raise ValueError("unexpected frame size")
-            if length > len(payload):
-                pending = payload
-                break
-            frames.append(payload[width : length - 1])
-            if payload[length - 1] == "0":
-                break
-            payload = payload[length:]
+            final = offset + stride == len(raw)
+            mode = final, carry, stride
+            frame, saturated = _continuation(path, pending, payload, mode)
+            frames.append(frame)
+        pending = _frame_bits(payload[carry:], width, stride, frames)
     if pending:
         raise ValueError("missing final packet")
     return frames, saturated
 
 
-def repack(frames, saturated, size):
-    # Rewrite only the size and next-frame flag. Preserve all audio bits.
-    width = (size * 8).bit_length()
-    capacity = size * 8 - 6 - width
+def _frame_lengths(frames, saturated, size, width):
     starts = [0]
     chunks = []
     for i, frame in enumerate(frames):
@@ -124,6 +131,14 @@ def repack(frames, saturated, size):
         chunks.append(
             f"{prefix:0{width}b}" + frame + str(int(i + 1 < len(frames)))
         )
+    return starts, chunks
+
+
+def repack(frames, saturated, size):
+    # Rewrite only the size and next-frame flag. Preserve all audio bits.
+    width = (size * 8).bit_length()
+    capacity = size * 8 - 6 - width
+    starts, chunks = _frame_lengths(frames, saturated, size, width)
     if not any(
         (b - 1) // capacity - a // capacity >= 2
         for a, b in zip(starts, starts[1:])
@@ -141,8 +156,8 @@ def repack(frames, saturated, size):
     return data
 
 
-def reframe(path, size):
-    wav = subprocess.check_output(
+def _encoded_wav(path):
+    return subprocess.check_output(
         [
             "ffmpeg",
             "-nostdin",
@@ -158,6 +173,10 @@ def reframe(path, size):
         ],
         timeout=60,
     )
+
+
+def reframe(path, size):
+    wav = _encoded_wav(path)
     fmt = wav[20 : 20 + int.from_bytes(wav[16:20], "little")]
     if len(fmt) == 58 and fmt[:2] == b"\xfe\xff":
         # WAV uses WAVEFORMATEXTENSIBLE for high resolution or surround.
@@ -194,13 +213,8 @@ def stereo(samples, channels):
         yield right
 
 
-def check(path, examples, channels, frames):
-    suffix = ".exe" if os.name == "nt" else ""
-    raw = subprocess.check_output(
-        [examples / ("pcm" + suffix), path], timeout=60
-    )
-    out = array.array("f", raw)
-    ref = array.array(
+def _reference_pcm(path):
+    return array.array(
         "f",
         subprocess.check_output(
             [
@@ -217,9 +231,10 @@ def check(path, examples, channels, frames):
             timeout=60,
         ),
     )
-    if sys.byteorder != "little":
-        out.byteswap()
-        ref.byteswap()
+
+
+def _peak_error(path, streams, channels, frames):
+    out, ref = streams
     if len(out) != frames * 2 or len(ref) != frames * channels:
         raise ValueError(
             f"{path.name} expected {frames} frames, "
@@ -237,6 +252,50 @@ def check(path, examples, channels, frames):
     exact = path.stem in LOSSLESS and channels == 2
     if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
+    return error
+
+
+def _verify_repacked(path, examples, raw, scope):
+    suffix = ".exe" if os.name == "nt" else ""
+    sizes = [SPAN_STRIDES[path.stem]]
+    if path.stem == "pro-44100-6ch-16-128k-long":
+        sizes.extend([2048, 1024, 560])
+    with TemporaryDirectory() as tmp:
+        split = Path(tmp) / "split.wav"
+        for size in sizes:
+            split.write_bytes(reframe(path, size))
+            if (
+                subprocess.check_output(
+                    [examples / ("pcm" + suffix), split], timeout=60
+                )
+                != raw
+            ):
+                raise ValueError(
+                    f"{path.name} split PCM mismatch at {size} bytes"
+                )
+            subprocess.run(
+                [examples / ("seek" + suffix), "--exact-audio", split],
+                check=True,
+                timeout=60,
+            )
+            print(
+                f"{path.name}{scope} repacked at "
+                f"{size} bytes, PCM and seeks OK",
+                flush=True,
+            )
+
+
+def check(path, examples, channels, frames):
+    suffix = ".exe" if os.name == "nt" else ""
+    raw = subprocess.check_output(
+        [examples / ("pcm" + suffix), path], timeout=60
+    )
+    out = array.array("f", raw)
+    ref = _reference_pcm(path)
+    if sys.byteorder != "little":
+        out.byteswap()
+        ref.byteswap()
+    error = _peak_error(path, (out, ref), channels, frames)
     subprocess.run(
         [examples / ("seek" + suffix), "--exact-audio", path],
         check=True,
@@ -244,32 +303,7 @@ def check(path, examples, channels, frames):
     )
     scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
     if path.stem in PRO:
-        sizes = [SPAN_STRIDES[path.stem]]
-        if path.stem == "pro-44100-6ch-16-128k-long":
-            sizes.extend([2048, 1024, 560])
-        with TemporaryDirectory() as tmp:
-            split = Path(tmp) / "split.wav"
-            for size in sizes:
-                split.write_bytes(reframe(path, size))
-                if (
-                    subprocess.check_output(
-                        [examples / ("pcm" + suffix), split], timeout=60
-                    )
-                    != raw
-                ):
-                    raise ValueError(
-                        f"{path.name} split PCM mismatch at {size} bytes"
-                    )
-                subprocess.run(
-                    [examples / ("seek" + suffix), "--exact-audio", split],
-                    check=True,
-                    timeout=60,
-                )
-                print(
-                    f"{path.name}{scope} repacked at "
-                    f"{size} bytes, PCM and seeks OK",
-                    flush=True,
-                )
+        _verify_repacked(path, examples, raw, scope)
     print(
         f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK",
         flush=True,

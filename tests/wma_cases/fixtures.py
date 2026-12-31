@@ -1,5 +1,7 @@
 """Inventory SDK formats and generate, capture or verify each fixture."""
 
+from dataclasses import dataclass
+from pathlib import Path
 import hashlib
 import json
 import shutil
@@ -192,17 +194,27 @@ def _check_rate(result, case, expected):
         )
 
 
-def check_case(directory, examples, case, expected, generate, verify):
+@dataclass(frozen=True)
+class FixtureRun:
+    folder: Path
+    examples: Path
+    catalog: dict | None
+    generate: bool = False
+    verbose: bool = False
+
+
+def check_case(run, key, case, expected):
+    directory = run.folder / key
     stage = "generation"
     try:
-        if generate:
+        if run.generate:
             generate_fixture(directory, case, expected)
-        if verify:
+        if run.catalog is not None:
             saved, checksums = saved_metadata(directory, expected)
             stage = "fixture"
             verify_fixture(directory, saved, checksums)
         stage = "fixture"
-        result = replay(directory, examples, case)
+        result = replay(directory, run.examples, case)
         _check_rate(result, case, expected)
         result["stage"] = "verified" if result["passed"] else "playback"
     except (
@@ -235,7 +247,8 @@ def _inventory_problem(entry):
     return None
 
 
-def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
+def run_cases(run, names):
+    catalog = run.catalog
     report = {}
     for name in names:
         entry = (
@@ -248,16 +261,8 @@ def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
         for ordinal, expected in enumerate(entry["formats"]):
             case = (*CASES[name][:4], ordinal, *CASES[name][5:])
             key = name if not ordinal else f"{name}-format-{ordinal}"
-            directory = folder / key
-            result = check_case(
-                directory,
-                examples,
-                case,
-                expected,
-                generate,
-                catalog is not None,
-            )
+            result = check_case(run, key, case, expected)
             report[key] = result
-            if verbose:
+            if run.verbose:
                 print(key, result, flush=True)
     return report

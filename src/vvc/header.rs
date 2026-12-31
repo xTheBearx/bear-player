@@ -62,15 +62,55 @@ pub struct Weights {
     pub denom: [i32; 2],
     pub list: [Vec<Weight>; 2],
 }
+
+impl Weight {
+    fn parse(r: &mut Bits, denom: [i32; 2], flags: (bool, bool)) -> Option<Self> {
+        let [luma, chroma] = denom;
+        let (use_luma, use_chroma) = flags;
+        let mut v = Weight {
+            scale: [1 << luma, 1 << chroma, 1 << chroma],
+            offset: [0; 3],
+            luma: use_luma,
+            chroma: use_chroma,
+        };
+        if v.luma {
+            let (scale, offset) = (r.se()?, r.se()?);
+            if !(-128..128).contains(&scale) || !(-128..128).contains(&offset) {
+                return None;
+            }
+            v.scale[0] += scale;
+            v.offset[0] = offset
+        }
+        if v.chroma {
+            for c in 1..3 {
+                let (scale, offset) = (r.se()?, r.se()?);
+                if !(-128..128).contains(&scale) || !(-512..512).contains(&offset) {
+                    return None;
+                }
+                v.scale[c] += scale;
+                v.offset[c] = (128 + offset - ((128 * v.scale[c]) >> chroma)).clamp(-128, 127)
+            }
+        }
+        Some(v)
+    }
+}
 impl Weights {
-    fn parse(
-        r: &mut Bits,
-        s: &Sequence,
-        p: &Parameters,
-        // Entries of the lists for a picture, or active entries for a slice.
-        counts: [usize; 2],
-        picture: bool,
-    ) -> Option<Self> {
+    fn flags(r: &mut Bits, count: usize, s: &Sequence) -> Option<[[bool; 15]; 2]> {
+        if count > 15 {
+            return None;
+        }
+        let mut flags = [(); 2].map(|_| [false; 15]);
+        for v in &mut flags[0][..count] {
+            *v = r.flag()?
+        }
+        if s.format != 0 {
+            for v in &mut flags[1][..count] {
+                *v = r.flag()?
+            }
+        }
+        Some(flags)
+    }
+    fn denominators(r: &mut Bits, s: &Sequence) -> Option<[i32; 2]> {
         let luma = r.ue()? as i32;
         let chroma = if s.format != 0 {
             luma.checked_add(r.se()?)?
@@ -80,8 +120,17 @@ impl Weights {
         if !(0..8).contains(&luma) || !(0..8).contains(&chroma) {
             return None;
         }
+        Some([luma, chroma])
+    }
+    fn parse(
+        r: &mut Bits,
+        (s, p): (&Sequence, &Parameters),
+        // Entries of the lists for a picture, or active entries for a slice.
+        counts: [usize; 2],
+        picture: bool,
+    ) -> Option<Self> {
         let mut w = Self {
-            denom: [luma, chroma],
+            denom: Self::denominators(r, s)?,
             list: [vec![], vec![]],
         };
         for (i, &have) in counts.iter().enumerate() {
@@ -91,44 +140,9 @@ impl Weights {
                 (_, true) => r.ue()?,
                 _ => have,
             };
-            if count > 15 {
-                return None;
-            }
-            let mut flags = [(); 2].map(|_| [false; 15]);
-            for v in &mut flags[0][..count] {
-                *v = r.flag()?
-            }
-            if s.format != 0 {
-                for v in &mut flags[1][..count] {
-                    *v = r.flag()?
-                }
-            }
-            for k in 0..count {
-                let mut v = Weight {
-                    scale: [1 << luma, 1 << chroma, 1 << chroma],
-                    offset: [0; 3],
-                    luma: flags[0][k],
-                    chroma: flags[1][k],
-                };
-                if v.luma {
-                    let (scale, offset) = (r.se()?, r.se()?);
-                    if !(-128..128).contains(&scale) || !(-128..128).contains(&offset) {
-                        return None;
-                    }
-                    v.scale[0] += scale;
-                    v.offset[0] = offset
-                }
-                if v.chroma {
-                    for c in 1..3 {
-                        let (scale, offset) = (r.se()?, r.se()?);
-                        if !(-128..128).contains(&scale) || !(-512..512).contains(&offset) {
-                            return None;
-                        }
-                        v.scale[c] += scale;
-                        v.offset[c] =
-                            (128 + offset - ((128 * v.scale[c]) >> chroma)).clamp(-128, 127)
-                    }
-                }
+            let [luma, chroma] = Self::flags(r, count, s)?;
+            for flags in luma.into_iter().zip(chroma).take(count) {
+                let v = Weight::parse(r, w.denom, flags)?;
                 w.list[i].push(v)
             }
         }
@@ -173,21 +187,25 @@ impl Lists {
             } else {
                 List::parse(r, s, false)?
             };
-            let mut cycle = 0i32;
-            for e in &l.list[i].entries {
-                let Entry::Long(low) = e else { continue };
-                let low = match low {
-                    Some(v) if !l.list[i].header => *v,
-                    _ => r.get(s.bits)? as i32,
-                };
-                let full = r.flag()?;
-                if full {
-                    cycle = cycle.checked_add(i32::try_from(r.ue()?).ok()?)?
-                }
-                l.far[i].push((low, full.then_some(cycle)))
-            }
+            l.read_cycles(r, s, i)?;
         }
         Some(l)
+    }
+    fn read_cycles(&mut self, r: &mut Bits, s: &Sequence, i: usize) -> Option<()> {
+        let mut cycle = 0i32;
+        for e in &self.list[i].entries {
+            let Entry::Long(low) = e else { continue };
+            let low = match low {
+                Some(v) if !self.list[i].header => *v,
+                _ => r.get(s.bits)? as i32,
+            };
+            let full = r.flag()?;
+            if full {
+                cycle = cycle.checked_add(i32::try_from(r.ue()?).ok()?)?
+            }
+            self.far[i].push((low, full.then_some(cycle)))
+        }
+        Some(())
     }
     pub fn len(&self, i: usize) -> usize {
         self.list[i].entries.len()
@@ -212,19 +230,7 @@ impl Lists {
                 }
                 Entry::Long(_) => {
                     let (low, full) = far.next().copied().unwrap_or_default();
-                    let (poc, mask) = match full {
-                        Some(n) => (
-                            (poc & !(cycle - 1)).wrapping_sub(n.wrapping_mul(cycle)) + low,
-                            -1,
-                        ),
-                        None => (low, cycle - 1),
-                    };
-                    Named {
-                        poc,
-                        mask,
-                        long: true,
-                        layer: false,
-                    }
+                    Self::long_term(poc, cycle, low, full)
                 }
                 Entry::Layer => Named {
                     poc,
@@ -234,6 +240,21 @@ impl Lists {
                 },
             })
             .collect()
+    }
+    fn long_term(poc: i32, cycle: i32, low: i32, full: Option<i32>) -> Named {
+        let (poc, mask) = match full {
+            Some(n) => (
+                (poc & !(cycle - 1)).wrapping_sub(n.wrapping_mul(cycle)) + low,
+                -1,
+            ),
+            None => (low, cycle - 1),
+        };
+        Named {
+            poc,
+            mask,
+            long: true,
+            layer: false,
+        }
     }
 }
 #[derive(Default, Clone, Debug)]
@@ -327,6 +348,9 @@ impl Picture {
         if s.scaling && r.flag()? {
             self.scaling = Some(r.get(3)?)
         }
+        self.read_boundaries(r, s, p)
+    }
+    fn read_boundaries(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         if let Some(b) = &s.boundary {
             self.boundary = b.clone()
         } else if s.boundaries && r.flag()? {
@@ -365,15 +389,19 @@ impl Picture {
         if s.sao && p.sao_in_picture {
             self.sao = [r.flag()?, s.format != 0 && r.flag()?]
         }
+        self.loop_filter(r, p)?;
+        if p.picture_extension {
+            extension(r)?
+        }
+        Some(())
+    }
+    fn loop_filter(&mut self, r: &mut Bits, p: &Parameters) -> Option<()> {
         self.deblock = p.deblock;
         if p.filter_in_picture && r.flag()? {
             self.deblock.off = !p.deblock.off && r.flag()?;
             if !self.deblock.off {
                 self.deblock.offsets(r, p.chroma_offsets)?
             }
-        }
-        if p.picture_extension {
-            extension(r)?
         }
         Some(())
     }
@@ -388,6 +416,23 @@ impl Picture {
     }
     fn motion(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         let count = [self.lists.len(0), self.lists.len(1)];
+        self.temporal_reference(r, s, p, count)?;
+        self.mmvd_whole = s.mmvd_whole && r.flag()?;
+        let present = !p.lists_in_picture || count[1] > 0;
+        self.no_second_mvd = !present || r.flag()?;
+        self.motion_tools(r, s, present)?;
+        if p.weights_in_picture {
+            self.weights = Some(Weights::parse(r, (s, p), count, true)?)
+        }
+        Some(())
+    }
+    fn temporal_reference(
+        &mut self,
+        r: &mut Bits,
+        s: &Sequence,
+        p: &Parameters,
+        count: [usize; 2],
+    ) -> Option<()> {
         self.collocated = (true, 0);
         self.temporal = s.temporal && r.flag()?;
         if self.temporal && p.lists_in_picture {
@@ -397,9 +442,9 @@ impl Picture {
                 self.collocated.1 = r.ue()?
             }
         }
-        self.mmvd_whole = s.mmvd_whole && r.flag()?;
-        let present = !p.lists_in_picture || count[1] > 0;
-        self.no_second_mvd = !present || r.flag()?;
+        Some(())
+    }
+    fn motion_tools(&mut self, r: &mut Bits, s: &Sequence, present: bool) -> Option<()> {
         let mut control =
             |on: bool, coded: bool| Some(on && if coded { present && !r.flag()? } else { true });
         if present {
@@ -410,9 +455,6 @@ impl Picture {
             self.dmvr = s.dmvr && !s.dmvr_control
         }
         self.prof = s.prof && !(s.prof_control && r.flag()?);
-        if p.weights_in_picture {
-            self.weights = Some(Weights::parse(r, s, p, count, true)?)
-        }
         Some(())
     }
 }
@@ -432,4 +474,16 @@ pub fn count(low: i32, bits: usize, prev: i32) -> i32 {
         base
     };
     high.wrapping_add(low)
+}
+
+#[test]
+fn weight_flags_precede_deltas_and_leave_the_next_field_intact() {
+    let mut r = Bits::new(&[0xfa]);
+    let (s, p) = (Sequence::default(), Parameters::default());
+    let table = Weights::parse(&mut r, (&s, &p), [1, 0], false).unwrap();
+    assert_eq!(table.denom, [0, 0]);
+    let weight = table.list[0][0];
+    assert!(weight.luma && !weight.chroma);
+    assert_eq!(weight.scale, [1; 3]);
+    assert_eq!(r.get(4), Some(10));
 }

@@ -27,6 +27,8 @@ import subprocess as sp
 import sys
 import time
 
+from graphics_report import report, speed
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VIDEOS = ROOT / "tests/graphics"
 RESULTS = ROOT / "tests/results/graphics"
@@ -129,7 +131,7 @@ def windows_system(info):
     return info
 
 
-def linux_devices(info):
+def _pci_devices(info):
     if shutil.which("lspci"):
         info["cards"] = [
             l.split(": ", 1)[1]
@@ -142,6 +144,9 @@ def linux_devices(info):
             "--query-gpu=name,driver_version",
             "--format=csv,noheader",
         )
+
+
+def _linux_apis(info):
     if shutil.which("glxinfo"):
         info["opengl"] = [
             l.strip()
@@ -158,6 +163,11 @@ def linux_devices(info):
             for l in lines
             if re.search(r"Driver version|VAEntrypointVLD|error|fail", l)
         ]
+
+
+def linux_devices(info):
+    _pci_devices(info)
+    _linux_apis(info)
     nodes = (
         sorted(pathlib.Path("/dev/dri").glob("renderD*"))
         if pathlib.Path("/dev/dri").is_dir()
@@ -198,25 +208,7 @@ def system():
     return linux_devices(info)
 
 
-def build():
-    """Returns the desktop's test program."""
-    print("Building. The first time takes several minutes.", flush=True)
-    start = time.time()
-    status, out, errors = run(
-        [
-            "cargo",
-            "build",
-            "--release",
-            "--locked",
-            "--bin",
-            "bear-player",
-            "--example",
-            "hardware",
-        ],
-        3600,
-    )
-    if status != 0:
-        sys.exit(f"{errors[-6000:]}\nThe build failed ({status}).")
+def _build_tests():
     command = [
         "cargo",
         "test",
@@ -238,24 +230,34 @@ def build():
             continue
         if m.get("executable") and m.get("profile", {}).get("test"):
             found = m["executable"]
+    return found
+
+
+def build():
+    """Returns the desktop's test program."""
+    print("Building. The first time takes several minutes.", flush=True)
+    start = time.time()
+    status, out, errors = run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--bin",
+            "bear-player",
+            "--example",
+            "hardware",
+        ],
+        3600,
+    )
+    if status != 0:
+        sys.exit(f"{errors[-6000:]}\nThe build failed ({status}).")
+    found = _build_tests()
     print(f"Built in {time.time() - start:.0f} s")
     return found
 
 
-def colours(program, renderer):
-    """Draw pictures of every kind in a window and read them back."""
-    # The name of a renderer that SDL does not have is ignored without a word.
-    status, out, errors = run(
-        [
-            program,
-            "tests::transport",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ],
-        180,
-        {"SDL_RENDER_DRIVER": renderer},
-    )
+def _colour_result(renderer, status, out, errors):
     used = re.findall(r"^(\w+) (Any|Fixed|Nothing)$", out, re.M)
     used = [u for u in used if u[0] != "software"]
     result = {
@@ -275,9 +277,25 @@ def colours(program, renderer):
     return result
 
 
-def decode(path, card):
-    """Use one process per video to isolate driver crashes."""
-    status, out, errors = run([TOOL, path], 300, {"BEAR_CARD": str(card)})
+def colours(program, renderer):
+    """Draw pictures of every kind in a window and read them back."""
+    # The name of a renderer that SDL does not have is ignored without a word.
+    status, out, errors = run(
+        [
+            program,
+            "tests::transport",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ],
+        180,
+        {"SDL_RENDER_DRIVER": renderer},
+    )
+    result = _colour_result(renderer, status, out, errors)
+    return result
+
+
+def _decode_record(out):
     result = {}
     for line in out.splitlines():
         try:
@@ -286,11 +304,10 @@ def decode(path, card):
             continue
         if "devices" not in m:
             result = m
-    result["file"] = path.name
-    if status != 0:
-        result["error"] = f"ended with {status}"
-    if errors.strip():
-        result["messages"] = errors[-2000:]
+    return result
+
+
+def _verdict(result):
     if "error" in result:
         result["verdict"] = "failed"
     elif not result.get("decoded_by_card"):
@@ -305,90 +322,19 @@ def decode(path, card):
             if result["largest_difference"] <= ROUNDING
             else ", WRONG PICTURES"
         )
+
+
+def decode(path, card):
+    """Use one process per video to isolate driver crashes."""
+    status, out, errors = run([TOOL, path], 300, {"BEAR_CARD": str(card)})
+    result = _decode_record(out)
+    result["file"] = path.name
+    if status != 0:
+        result["error"] = f"ended with {status}"
+    if errors.strip():
+        result["messages"] = errors[-2000:]
+    _verdict(result)
     return result
-
-
-def speed(result, side):
-    return (
-        f"{1000 * (result['pictures'] - 1) / max(result[side], 1):.0f}"
-        if side in result
-        else ""
-    )
-
-
-def table(head, rows):
-    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    return "\n".join(
-        lines
-        + [
-            "| " + " | ".join(str(v).replace("|", "/") for v in r) + " |"
-            for r in rows
-        ]
-    )
-
-
-def report(r):
-    parts = [
-        f"# Graphics card test, {r['date']}",
-        f"Commit {r['commit']}{' with changes' if r['changed'] else ''}",
-    ]
-    parts.append(
-        "\n".join(
-            f"- {k}: {'; '.join(v) if isinstance(v, list) else v}"
-            for k, v in r["system"].items()
-        )
-    )
-    parts.append("## Colours in a window")
-    rows = []
-    for c in r["colours"]:
-        verdict = "passed" if c["passed"] else "FAILED"
-        if not c["counts"]:
-            verdict = f"not available, SDL took {c['used']}: {verdict}"
-        rows.append(
-            (
-                c["renderer"],
-                c["colours"] or "",
-                c.get("largest difference", ""),
-                verdict,
-            )
-        )
-    parts.append(
-        table(["Renderer", "Converts", "Largest difference", "Result"], rows)
-    )
-    parts.append("## Decoding")
-    if not r["decoding"]:
-        parts.append("No card that can decode was found.")
-    for d in r["decoding"]:
-        parts.append(f"### {d['device']}")
-        rows = [
-            (
-                v["file"],
-                v["verdict"],
-                f"{v.get('compared_from_card', '')}/{v.get('compared', '')}",
-                v.get("differing", ""),
-                v.get("largest_difference", ""),
-                speed(v, "card_ms"),
-                speed(v, "processor_ms"),
-                v.get("error", ""),
-            )
-            for v in d["videos"]
-        ]
-        parts.append(
-            table(
-                [
-                    "Video",
-                    "Result",
-                    "From the card",
-                    "Differing",
-                    "Largest difference",
-                    "Card, pictures/s",
-                    "Processor, pictures/s",
-                    "Error",
-                ],
-                rows,
-            )
-        )
-    return "\n\n".join(parts) + "\n"
 
 
 def check_devices(result, files, card):
@@ -415,8 +361,7 @@ def check_devices(result, files, card):
     return devices
 
 
-def save_report(result, devices):
-    RESULTS.mkdir(parents=True, exist_ok=True)
+def _report_name(result, devices):
     cards = devices or result["system"].get("cards") or ["unknown"]
     os_name = "windows" if WINDOWS else "linux"
     device_names = " ".join(c.split(": ")[-1] for c in cards)
@@ -429,17 +374,10 @@ def save_report(result, devices):
         .strip("-")[:90]
         .strip("-")
     )
-    for ending, content in (
-        ("json", json.dumps(result, indent=1, ensure_ascii=False) + "\n"),
-        ("md", report(result)),
-    ):
-        (RESULTS / f"{name}.{ending}").write_text(
-            clean(content), encoding="utf-8", newline="\n"
-        )
-        print(
-            "Saved "
-            f"{(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}"
-        )
+    return name
+
+
+def _failures(result):
     bad = [
         c["renderer"]
         for c in result["colours"]
@@ -454,7 +392,24 @@ def save_report(result, devices):
     print(f"Problems: {', '.join(bad)}" if bad else "No problems found")
 
 
-def main():
+def save_report(result, devices):
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    name = _report_name(result, devices)
+    for ending, content in (
+        ("json", json.dumps(result, indent=1, ensure_ascii=False) + "\n"),
+        ("md", report(result)),
+    ):
+        (RESULTS / f"{name}.{ending}").write_text(
+            clean(content), encoding="utf-8", newline="\n"
+        )
+        print(
+            "Saved "
+            f"{(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}"
+        )
+    _failures(result)
+
+
+def _arguments():
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -466,6 +421,11 @@ def main():
     if missing:
         parser.error(f"no such file: {', '.join(missing)}")
     files = sorted(VIDEOS.glob("*.*")) + [f.resolve() for f in args.files]
+    return args, files
+
+
+def main():
+    args, files = _arguments()
     program = build()
     result = {
         "date": datetime.date.today().isoformat(),

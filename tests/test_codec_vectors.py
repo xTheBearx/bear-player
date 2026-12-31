@@ -3,8 +3,9 @@
 import struct
 import unittest
 
-from codec_cases import asf, reference, standard, standard_bands, voice_modes
-from codec_cases import lossless_impulses, professional_channels
+from codec_cases import asf, avc_vectors, reference, standard, standard_bands
+from codec_cases import voice_modes
+from codec_cases import lossless_impulses, professional_channels, voice
 from codec_cases import reservoir, vc1, vc1_motion, vc1_transforms
 from codec_cases.standard_payload import Window
 from codec_cases.wma_wave import (
@@ -19,6 +20,24 @@ from codec_cases.wma_wave import (
 
 
 class WmaFixtures(unittest.TestCase):
+    def test_speech_presets_set_the_wide_rate_and_mapping(self):
+        for wide in (False, True):
+            stem, fmt = voice_modes._postfilter_format(11, wide)
+            rate = 16000 if wide else 8000
+            self.assertEqual(int.from_bytes(fmt[4:8], "little"), rate)
+            flags = int.from_bytes(fmt[36:40], "little")
+            self.assertEqual(stem, f"post-{flags}")
+            self.assertEqual(flags >> 12, int(wide))
+            self.assertEqual(flags >> 7 & 15, 9)
+            fixed = voice_modes._voice_format(flags, 7)
+            self.assertEqual(fixed[40] >> 2 & 7, 7)
+            self.assertEqual(fmt[40] >> 2 & 7, 0)
+            self.assertEqual(len(voice._adaptive_cases(rate)), 20)
+        self.assertEqual(
+            voice._adaptive_cases(22050),
+            [(17, False), (18, False), (19, False)]
+        )
+
     def test_packet_size_fields_and_counter_wrap(self):
         fmt = WmaFormat(1, 4, tag=0x163, rate=8000).descriptor()
         stride = block_alignment(fmt)
@@ -53,12 +72,9 @@ class WmaFixtures(unittest.TestCase):
                 self.assertEqual(packet[0] >> 4, frame % 16)
                 # The layout follows a 20-bit header and a 14-bit size.
                 window = int.from_bytes(packet[4:5], "big") >> 3 & 7
-                if frame % 5 == 4:
-                    self.assertEqual(window >> 1, 2)
-                    if depth == 3:
-                        self.assertEqual(window, 4)
-                else:
-                    self.assertEqual(window >> 1, 3)
+                self.assertEqual(window >> 1, 2 if frame % 5 == 4 else 3)
+                if frame % 5 == 4 and depth == 3:
+                    self.assertEqual(window, 4)
 
     def test_stereo_reservoir_preserves_the_120_bit_split(self):
         fmt = struct.pack(
@@ -175,6 +191,18 @@ class WmaFixtures(unittest.TestCase):
 
 
 class VideoFixtures(unittest.TestCase):
+    def test_avc_field_sequence_marks_only_b_slices_nonreference(self):
+        for idr, kind, header in [
+            (True, 2, 101), (False, 1, 1), (False, 0, 65)
+        ]:
+            packet = avc_vectors._field_nal(idr, kind, "0" * 24)
+            self.assertEqual(packet[:5], bytes([0, 0, 0, 1, header]))
+            # Emulation prevention stays enabled for field payloads.
+            self.assertEqual(packet[5:], bytes([0, 0, 3, 0, 128]))
+        fields = avc_vectors.field_pairs(1, 0)
+        codes = [part[0] for part in fields.split(bytes([0, 0, 0, 1]))[1:]]
+        self.assertEqual(codes, [103, 104, 101, 65, 65, 65, 1, 1, 65, 65, 1, 1])
+
     def test_odd_chroma_edges_clip_without_crossing_frames(self):
         u = bytes([128, 128, 128, 255])
         v = bytes([128, 255, 128, 128])

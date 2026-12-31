@@ -58,20 +58,25 @@ struct Current {
     ty: usize,
 }
 impl Current {
-    /// Run the loop filters over the finished picture.
-    fn filter(&mut self, side: &Side, strips: &mut filter::Strips) {
+    fn part_ids(&self) -> Vec<u16> {
         let mut parts = vec![];
-        if self.s.subpictures.len() > 1 {
-            parts.resize(self.pic.slice.len(), 0);
-            for (i, p) in self.s.subpictures.iter().enumerate() {
-                let [x, y, w, h] = p.area;
-                for row in parts.chunks_mut(self.pic.ctbs).skip(y).take(h) {
-                    if let Some(row) = row.get_mut(x..x + w) {
-                        row.fill(i as u16)
-                    }
+        if self.s.subpictures.len() <= 1 {
+            return parts;
+        }
+        parts.resize(self.pic.slice.len(), 0);
+        for (i, p) in self.s.subpictures.iter().enumerate() {
+            let [x, y, w, h] = p.area;
+            for row in parts.chunks_mut(self.pic.ctbs).skip(y).take(h) {
+                if let Some(row) = row.get_mut(x..x + w) {
+                    row.fill(i as u16)
                 }
             }
         }
+        parts
+    }
+    /// Run the loop filters over the finished picture.
+    fn filter(&mut self, side: &Side, strips: &mut filter::Strips) {
+        let parts = self.part_ids();
         let (dx, dy) = self.s.sub();
         filter::Frame {
             s: &self.s,
@@ -266,12 +271,17 @@ impl Decoder {
     fn picture(&self, r: &mut Bits) -> Option<Picture> {
         Picture::parse(r, |id| self.active(id).map(|(s, p)| (&**s, &**p)))
     }
+
+    fn access_point(&self, ty: usize, mixed: bool) -> (bool, bool) {
+        let entry = (7..=10).contains(&ty) && !mixed;
+        let key = entry && ty != GDR || ty == GDR && self.fresh;
+        let fresh = IDR.contains(&ty) && entry || key && self.fresh;
+        (key, fresh)
+    }
     /// Count of a picture and what its type means at this point.
     fn place(&mut self, ty: usize, h: &Picture) -> Option<Place> {
         let (s, p) = self.active(h.parameters)?;
-        let entry = (7..=10).contains(&ty) && !p.mixed;
-        let key = entry && ty != GDR || ty == GDR && self.fresh;
-        let fresh = IDR.contains(&ty) && entry || key && self.fresh;
+        let (key, fresh) = self.access_point(ty, p.mixed);
         let poc = match h.cycle {
             Some(n) => n.wrapping_shl(s.bits as u32) + h.low,
             None if fresh => h.low,
@@ -296,55 +306,28 @@ impl Decoder {
             self.prev = poc
         }
     }
-    /// Follow parameter sets and picture counts without decoding samples.
-    pub fn scan(&mut self, b: &[u8]) -> Option<Position> {
-        if b.len() < 2 || b[0] & 191 != 0 {
-            return None;
-        }
-        let ty = (b[1] >> 3) as usize;
-        let layer = b[1] & 7;
+
+    fn scan_other(&mut self, ty: usize, b: &[u8]) {
         let mut body = vec![];
-        let h = match ty {
+        match ty {
             SPS | PPS => {
                 unescape(&b[2..], &mut body);
                 self.set(ty, &body);
-                return None;
             }
             PH => {
                 unescape(&b[2..], &mut body);
                 let h = self.picture(&mut Bits::new(&body));
                 self.header = h.map(Arc::new);
-                return None;
             }
-            0..=10 => {
-                if b.get(2)? & 128 == 0 {
-                    // The picture starts with the first slice after its header.
-                    let Some(h) = self.header.take() else {
-                        return Some(Position {
-                            start: false,
-                            key: false,
-                            fresh: false,
-                            poc: self.poc,
-                            hidden: false,
-                        });
-                    };
-                    h
-                } else {
-                    unescape(&b[2..b.len().min(1024)], &mut body);
-                    let mut r = Bits::new(&body);
-                    r.skip(1)?;
-                    Arc::new(self.picture(&mut r)?)
-                }
-            }
-            _ => {
-                self.fresh |= END.contains(&ty);
-                return None;
-            }
-        };
-        let place = self.place(ty, &h)?;
+
+            _ => self.fresh |= END.contains(&ty),
+        }
+    }
+    fn scan_picture(&mut self, ty: usize, layer: u8, h: &Picture) -> Option<Position> {
+        let place = self.place(ty, h)?;
         self.fresh = false;
         self.poc = place.poc;
-        self.passed(ty, layer, &h, place.poc);
+        self.passed(ty, layer, h, place.poc);
         Some(Position {
             start: true,
             key: place.key,
@@ -352,6 +335,84 @@ impl Decoder {
             poc: place.poc,
             hidden: !h.shown || place.lost || self.recovery.is_some_and(|n| place.poc < n),
         })
+    }
+    /// Follow parameter sets and picture counts without decoding samples.
+    pub fn scan(&mut self, b: &[u8]) -> Option<Position> {
+        if b.len() < 2 || b[0] & 191 != 0 {
+            return None;
+        }
+        let (ty, layer) = ((b[1] >> 3) as usize, b[1] & 7);
+        if ty > 10 {
+            self.scan_other(ty, b);
+            return None;
+        }
+        let mut body = vec![];
+        let h = if b.get(2)? & 128 == 0 {
+            // The picture starts with the first slice after its header.
+            let Some(h) = self.header.take() else {
+                return Some(Position {
+                    start: false,
+                    key: false,
+                    fresh: false,
+                    poc: self.poc,
+                    hidden: false,
+                });
+            };
+            h
+        } else {
+            unescape(&b[2..b.len().min(1024)], &mut body);
+            let mut r = Bits::new(&body);
+            r.skip(1)?;
+            Arc::new(self.picture(&mut r)?)
+        };
+        self.scan_picture(ty, layer, &h)
+    }
+
+    fn parameter_unit(&mut self, m: &mut Media, ty: usize, body: &[u8]) -> Option<()> {
+        match ty {
+            SPS | PPS => {
+                let result = self.finish(m);
+                self.set(ty, body);
+                result
+            }
+            17..=18 => {
+                debug_assert!(APS.contains(&ty));
+                self.set(ty, body);
+                Some(())
+            }
+            _ => {
+                debug_assert_eq!(ty, PH);
+                let result = self.finish(m);
+                let h = self.picture(&mut Bits::new(body));
+                let result = result.and(h.is_some().then_some(()));
+                self.header = h.map(Arc::new);
+                result
+            }
+        }
+    }
+    fn decode_nal(&mut self, m: &mut Media, ty: usize, b: &[u8], body: &mut Vec<u8>) -> Option<()> {
+        let mut result = Some(());
+        match ty {
+            SPS..=PH => {
+                unescape(&b[2..], body);
+                result = self.parameter_unit(m, ty, body)
+            }
+            21..=22 => {
+                result = self.finish(m);
+                self.fresh = true
+            }
+            0..=10 => {
+                unescape(&b[2..], body);
+                result = self.slice(m, ty, b[1] & 7, body)
+            }
+            #[cfg(test)]
+            24 => {
+                unescape(&b[2..], body);
+                self.checksum = hash::Checksum::parse(body).or(self.checksum.take())
+            }
+            _ => (),
+        }
+        result
     }
     /// Take one NAL unit without its start code. Pictures end with `finish`.
     pub fn nal(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
@@ -364,41 +425,38 @@ impl Decoder {
         }
         let ty = (b[1] >> 3) as usize;
         let mut body = std::mem::take(&mut self.unescaped);
-        let mut result = Some(());
-        match ty {
-            SPS | PPS => {
-                unescape(&b[2..], &mut body);
-                result = self.finish(m);
-                self.set(ty, &body);
-            }
-            17..=18 => {
-                debug_assert!(APS.contains(&ty));
-                unescape(&b[2..], &mut body);
-                self.set(ty, &body);
-            }
-            PH => {
-                unescape(&b[2..], &mut body);
-                result = self.finish(m);
-                let h = self.picture(&mut Bits::new(&body));
-                result = result.and(h.is_some().then_some(()));
-                self.header = h.map(Arc::new)
-            }
-            21..=22 => {
-                result = self.finish(m);
-                self.fresh = true
-            }
-            0..=10 => {
-                unescape(&b[2..], &mut body);
-                result = self.slice(m, ty, b[1] & 7, &body)
-            }
-            #[cfg(test)]
-            24 => {
-                unescape(&b[2..], &mut body);
-                self.checksum = hash::Checksum::parse(&body).or(self.checksum.take())
-            }
-            _ => (),
-        }
+        let result = self.decode_nal(m, ty, b, &mut body);
         self.unescaped = body;
+        result
+    }
+
+    fn remember(&mut self, mut c: Current) {
+        for (area, v) in self.side.refined.drain(..) {
+            let start = c.pic.cell(area[0], area[1]);
+            let rows = c.pic.motion[start..].chunks_mut(c.pic.cols);
+            for row in rows.take(area[3] / 4) {
+                for m in &mut row[..area[2] / 4] {
+                    m.v = v
+                }
+            }
+        }
+        self.refs.push(Reference {
+            pic: Arc::new(c.pic),
+            long: false,
+        });
+    }
+    fn output_picture(&mut self, m: &mut Media, c: &Current, broken: bool) -> Option<()> {
+        let mut result = Some(());
+        if broken && !m.recovery {
+            result = None
+        } else if c.shown {
+            if m.capture_info {
+                m.info = Some(c.info(&self.side))
+            }
+            result = c.output(m)
+        } else {
+            self.hidden = true
+        }
         result
     }
     /// Filter, show and store the picture being decoded, if any. In strict
@@ -420,30 +478,8 @@ impl Decoder {
             broken,
             equal: self.checksum.take().map(|h| h.compare(&c.pic)),
         });
-        let mut result = Some(());
-        if broken && !m.recovery {
-            result = None
-        } else if c.shown {
-            if m.capture_info {
-                m.info = Some(c.info(&self.side))
-            }
-            result = c.output(m)
-        } else {
-            self.hidden = true
-        }
-        for (area, v) in self.side.refined.drain(..) {
-            let start = c.pic.cell(area[0], area[1]);
-            let rows = c.pic.motion[start..].chunks_mut(c.pic.cols);
-            for row in rows.take(area[3] / 4) {
-                for m in &mut row[..area[2] / 4] {
-                    m.v = v
-                }
-            }
-        }
-        self.refs.push(Reference {
-            pic: Arc::new(c.pic),
-            long: false,
-        });
+        let result = self.output_picture(m, &c, broken);
+        self.remember(c);
         result
     }
 }

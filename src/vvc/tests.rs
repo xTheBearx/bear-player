@@ -46,6 +46,47 @@ fn headers() {
     }
 }
 
+fn check_units(d: &mut Decoder, m: &mut Media, data: &[u8], limit: Option<usize>) -> usize {
+    let mut bad = 0;
+    for u in units(data) {
+        m.frames.clear();
+        let run = std::panic::AssertUnwindSafe(|| d.nal(m, u));
+        match std::panic::catch_unwind(run) {
+            Ok(v) => bad += v.is_none() as usize,
+            _ => {
+                println!("panicked at picture {}", d.results.len());
+                bad += 1;
+                break;
+            }
+        }
+        if limit.is_some_and(|n: usize| d.results.len() >= n) {
+            break;
+        }
+    }
+    d.finish(m);
+    bad
+}
+fn report(d: &Decoder, bad: usize, path: &std::path::Path, time: std::time::Instant) -> bool {
+    let r = &d.results;
+    let sent = r.iter().filter(|r| r.equal.is_some()).count();
+    let good = |r: &&hash::Outcome| r.equal.as_ref().is_some_and(|v| v.iter().all(|v| *v));
+    let equal = r.iter().filter(good).count();
+    let broken = r.iter().filter(|r| r.broken).count();
+    let first = r
+        .iter()
+        .position(|r| r.broken || r.equal.as_ref().is_some_and(|v| v.contains(&false)));
+    let ok = broken == 0 && bad == 0 && equal == sent && sent > 0;
+    println!(
+        "{} {} pictures {} sent {sent} equal {equal} \
+                broken {broken} bad {bad} {:.1}s first {:?}",
+        if ok { "ok  " } else { "FAIL" },
+        path.file_name().unwrap().display(),
+        r.len(),
+        time.elapsed().as_secs_f64(),
+        first.map(|i| (i, &r[i]))
+    );
+    ok
+}
 /// Decode the streams of a directory and compare the checksums they carry.
 #[test]
 #[ignore]
@@ -59,43 +100,10 @@ fn checksums() {
         let mut d = Decoder::default();
         let mut m = Media::default();
         let time = std::time::Instant::now();
-        let mut bad = 0;
-        for u in units(&data) {
-            m.frames.clear();
-            let run = std::panic::AssertUnwindSafe(|| d.nal(&mut m, u));
-            match std::panic::catch_unwind(run) {
-                Ok(v) => bad += v.is_none() as usize,
-                _ => {
-                    println!("panicked at picture {}", d.results.len());
-                    bad += 1;
-                    break;
-                }
-            }
-            if limit.is_some_and(|n: usize| d.results.len() >= n) {
-                break;
-            }
-        }
-        d.finish(&mut m);
-        let r = &d.results;
-        let sent = r.iter().filter(|r| r.equal.is_some()).count();
-        let good = |r: &&hash::Outcome| r.equal.as_ref().is_some_and(|v| v.iter().all(|v| *v));
-        let equal = r.iter().filter(good).count();
-        let broken = r.iter().filter(|r| r.broken).count();
-        let first = r
-            .iter()
-            .position(|r| r.broken || r.equal.as_ref().is_some_and(|v| v.contains(&false)));
-        let ok = broken == 0 && bad == 0 && equal == sent && sent > 0;
+        let bad = check_units(&mut d, &mut m, &data, limit);
+        let ok = report(&d, bad, &path, time);
         whole += ok as usize;
         all += 1;
-        println!(
-            "{} {} pictures {} sent {sent} equal {equal} \
-                broken {broken} bad {bad} {:.1}s first {:?}",
-            if ok { "ok  " } else { "FAIL" },
-            path.file_name().unwrap().display(),
-            r.len(),
-            time.elapsed().as_secs_f64(),
-            first.map(|i| (i, &r[i]))
-        );
     }
     println!("{whole} of {all} streams equal");
 }
@@ -123,6 +131,28 @@ fn speed() {
         n as f64 / busy
     )
 }
+
+fn alter(u: &mut Vec<u8>, draw: &mut impl FnMut(usize) -> usize) -> bool {
+    let headers = u[1] >> 3 > 10;
+    match draw(if headers { 12 } else { 5 }) {
+        0 => {
+            for _ in 0..1 + draw(3) {
+                // Mostly in the headers.
+                let n = if draw(2) == 0 {
+                    u.len()
+                } else {
+                    u.len().min(40)
+                };
+                let i = 2 + draw(n - 2);
+                u[i] ^= 1 << draw(8)
+            }
+        }
+        1 => u.truncate(2 + draw(u.len() - 2)),
+        2 if draw(3) == 0 => return false,
+        _ => (),
+    }
+    true
+}
 /// Decode damaged copies of a stream and count the units and panics.
 fn harm(data: &[u8], rounds: usize, state: &mut u32) -> (usize, usize) {
     let mut draw = |n: usize| {
@@ -137,23 +167,8 @@ fn harm(data: &[u8], rounds: usize, state: &mut u32) -> (usize, usize) {
         m.enable_recovery();
         for u in &list {
             let mut u = u.to_vec();
-            let headers = u[1] >> 3 > 10;
-            match draw(if headers { 12 } else { 5 }) {
-                0 => {
-                    for _ in 0..1 + draw(3) {
-                        // Mostly in the headers.
-                        let n = if draw(2) == 0 {
-                            u.len()
-                        } else {
-                            u.len().min(40)
-                        };
-                        let i = 2 + draw(n - 2);
-                        u[i] ^= 1 << draw(8)
-                    }
-                }
-                1 => u.truncate(2 + draw(u.len() - 2)),
-                2 if draw(3) == 0 => continue,
-                _ => (),
+            if !alter(&mut u, &mut draw) {
+                continue;
             }
             m.frames.clear();
             runs += 1;
@@ -327,7 +342,7 @@ fn dependent_slice_skips_sign_hiding_and_aligns_before_the_first_tile() {
     // IDR, QP delta 0, dependent, Rice 6, reverse, 3-bit entry point 6.
     let bytes = [0x76, 0xec, 0x53];
     let mut bits = Bits::new(&bytes);
-    let sh = Slice::parse(&mut bits, 7, &s, &p, &l, &h, false).unwrap();
+    let sh = Slice::parse(&mut bits, (7, false), (&s, &p), (&l, &h)).unwrap();
     assert!(sh.dependent && !sh.hide && !sh.plain_skip && sh.reverse_last);
     assert_eq!((sh.qp, sh.skip_rice), (26, 6));
     assert_eq!(sh.parts, [6]);
@@ -339,8 +354,58 @@ fn dependent_slice_skips_sign_hiding_and_aligns_before_the_first_tile() {
             ..Bits::new(&bytes)
         };
         assert!(
-            Slice::parse(&mut short, 7, &s, &p, &l, &h, false).is_none(),
+            Slice::parse(&mut short, (7, false), (&s, &p), (&l, &h)).is_none(),
             "{end}"
         );
+    }
+}
+
+#[test]
+fn configuration_record_counts_whole_stream_and_parameter_units_differently() {
+    let bytes = [0xfa, 2, 12, 0, 2, 1, 2, 15, 0, 1, 0, 1, 42];
+    let (size, sets) = record(&bytes).unwrap();
+    assert_eq!(size, 2);
+    assert_eq!(sets, [&bytes[5..7], &bytes[12..]]);
+    for end in 0..bytes.len() {
+        assert!(record(&bytes[..end]).is_none(), "truncated at {end}");
+    }
+}
+
+#[test]
+fn fresh_cra_hides_only_leading_rasl_pictures_until_an_idr() {
+    let (mut s, p) = tiled();
+    (s.w, s.h) = (p.w, p.h);
+    let mut d = Decoder::default();
+    d.sequences[0] = Some((vec![], Arc::new(s)));
+    d.parameters[0] = Some((vec![], Arc::new(p)));
+    let picture = Picture::default();
+    let point = d.place(CRA, &picture).unwrap();
+    assert!(point.key && point.fresh);
+    d.fresh = false;
+    assert!(d.place(RASL, &picture).unwrap().lost);
+    assert!(!d.place(RADL, &picture).unwrap().lost);
+    assert!(d.place(7, &picture).unwrap().fresh);
+    assert!(!d.place(RASL, &picture).unwrap().lost);
+}
+
+#[test]
+fn picture_count_breaks_half_cycle_ties_toward_later_picture() {
+    assert_eq!(count(0, 4, 8), 16);
+    assert_eq!(count(8, 4, 0), 8);
+    assert_eq!(count(9, 4, 0), -7);
+    assert_eq!(count(15, 4, -16), -17);
+}
+
+#[test]
+fn truncated_packets_remain_damaged_in_recovery_mode() {
+    for recovery in [true, false] {
+        let mut d = Decoder::default();
+        let mut m = Media::default();
+        if recovery {
+            m.enable_recovery();
+        }
+        assert!(d.packet(&mut m, &[0, 7, 0, 21 << 3], 2).is_none());
+        assert!(d.damaged);
+        assert!(m.frames.is_empty());
     }
 }

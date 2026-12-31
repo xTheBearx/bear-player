@@ -29,6 +29,16 @@ def stream(template, shift, deltas, fixed=False):
     return wave
 
 
+def _reference(name, mono):
+    ref = run(
+        ["ffmpeg", "-v", "error", "-i", name, "-f", "f32le", "-"],
+        capture_output=True,
+    )
+    if ref.returncode or len(ref.stdout) != 4 * len(mono) or ref.stderr:
+        return None
+    return array("f", ref.stdout)
+
+
 def compare(root, template, shift, fixed=False):
     name = root / "window.wav"
     grid = 21 if shift == 4 else 24
@@ -43,12 +53,11 @@ def compare(root, template, shift, fixed=False):
     # positions second. Report rejected and mismatching streams separately.
     for count in ([grid] if fixed else [grid, 126 - 25 * shift]):
         name.write_bytes(stream(template, shift, count, fixed))
-        ref = run(["ffmpeg", "-v", "error", "-i", name, "-f", "f32le", "-"],
-                  capture_output=True)
-        if ref.returncode or len(ref.stdout) != 4 * len(mono) or ref.stderr:
+        ref = _reference(name, mono)
+        if ref is None:
             print(label, count, "deltas rejected or incomplete")
             continue
-        error = max(abs(a - b) for a, b in zip(mono, array("f", ref.stdout)))
+        error = max(abs(a - b) for a, b in zip(mono, ref))
         print(label, count, "deltas, peak error", error)
         if error < 1e-7:
             matches.append(count)

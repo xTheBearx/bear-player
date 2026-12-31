@@ -330,7 +330,7 @@ fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> 
         o.data.extend_from_slice(p.data);
         (o.stride, o.w, o.h) = (p.stride, p.w, p.h);
     }
-    grain::apply(grain, s, &mut noisy, f.header.upscaled, f.header.height);
+    grain::apply(grain, s, &mut noisy, [f.header.upscaled, f.header.height]);
     let done = planar::show(m, &noisy[..s.planes()], s.depth, chroma, signal);
     tools.give(noisy);
     done

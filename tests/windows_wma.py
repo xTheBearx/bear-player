@@ -169,9 +169,11 @@ def main():
         return 0
     folder = _fixture_directory(parser, args)
     names, catalog = open_inventory(parser, args, folder)
-    report = wma_cases.run_cases(
-        folder, examples, names, catalog, args.mode == "generate", verbose=True
+    run = wma_cases.FixtureRun(
+        folder, examples, catalog,
+        generate=args.mode == "generate", verbose=True,
     )
+    report = wma_cases.run_cases(run, names)
     return _write_reports(folder, args, report)
 
 

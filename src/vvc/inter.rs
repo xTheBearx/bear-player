@@ -113,7 +113,7 @@ impl Worker<'_> {
             }
         }
         let near = count;
-        for (i, &v) in self.copies.iter().rev().enumerate() {
+        for (i, &v) in self.state.copies.iter().rev().enumerate() {
             if count >= most {
                 break;
             }
@@ -127,7 +127,7 @@ impl Worker<'_> {
             v = (v.snap(shift) + delta.map(|v| v << shift)).wrap()
         }
         if large {
-            remember(&mut self.copies, v, |a, b| a == b)
+            remember(&mut self.state.copies, v, |a, b| a == b)
         }
         let m = Motion {
             v: [v, Vector::ZERO],
@@ -227,7 +227,7 @@ impl Worker<'_> {
             list[n] = v.snap(shift);
             n += 1
         }
-        for m in self.recent.iter().take(4) {
+        for m in self.state.recent.iter().take(4) {
             for k in [l, 1 - l] {
                 let i = m.refs[k];
                 if n < 2 && i >= 0 && self.refs.list[k][i as usize].poc == poc {

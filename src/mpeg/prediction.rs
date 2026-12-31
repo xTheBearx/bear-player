@@ -64,10 +64,8 @@ impl Reference<'_> {
             && y as usize + bh + hy <= self.height;
         let mut copy = [0; 17 * 17];
         let (source, stride) = if inside {
-            (
-                &self.data[y as usize * self.stride + x as usize..],
-                self.stride,
-            )
+            let start = y as usize * self.stride + x as usize;
+            (&self.data[start..], self.stride)
         } else {
             self.extend((x, y), bh + hy, &mut copy);
             (&copy[..], 17)
@@ -114,6 +112,12 @@ fn merge(out: &mut [u8], line: &[u8], average: bool) {
 }
 
 impl Prediction {
+    /// Allow room for the remaining block and half-sample rounding.
+    fn last_line(&self, field: Option<usize>) -> usize {
+        let last = (self.at.1 as i64 + self.motion[1] as i64 / 2 + 24).max(0) as usize;
+        if field.is_some() { 2 * last } else { last }
+    }
+
     fn position(&self, (sx, sy): (usize, usize)) -> (i32, i32) {
         let (x, y) = self.at;
         [
@@ -135,14 +139,9 @@ impl Coded<'_> {
         let lines = prediction.lines;
         let source = match source {
             From::Now(c) => c.source(),
-            From::Old(p) => {
-                // The last line, with a reserve for blocks and rounding.
-                let last =
-                    (prediction.at.1 as i64 + prediction.motion[1] as i64 / 2 + 24).max(0) as usize;
-                p.source(if field.is_some() { 2 * last } else { last })
-            }
+            From::Old(p) => p.source(prediction.last_line(field)),
         };
-        for i in 0..source.planes.len() {
+        for (i, plane) in out.iter_mut().take(source.planes.len()).enumerate() {
             let (sx, sy) = if i == 0 { (0, 0) } else { self.s.shifts() };
             let first = if lines.step == 2 {
                 lines.first
@@ -152,7 +151,7 @@ impl Coded<'_> {
             source.reference(i, field).fetch(
                 prediction.position((sx, sy)),
                 (16 >> sx, lines.count >> sy),
-                (&mut out[i][16 * first..], 16 * lines.step),
+                (&mut plane[16 * first..], 16 * lines.step),
                 average,
             );
         }

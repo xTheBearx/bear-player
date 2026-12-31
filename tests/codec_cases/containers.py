@@ -6,8 +6,7 @@ from pathlib import Path
 from .avc_vectors import relocate
 
 
-def program(rig):
-    print("Opus multistream channel mapping and seek OK")
+def _mpeg_audio(rig):
     for hz,br in [
         (48000,192),(44100,224),(44100,96),
         (32000,96),(22050,96),(24000,128),(16000,64)
@@ -26,6 +25,9 @@ def program(rig):
         )
         rig.compare_audio(name)
         rig.example("seek",name)
+
+
+def _mpeg_video(rig):
     for codec, name, flags in [
         ("mpeg1video","test.m1v",[]),
         ("mpeg2video","test.m2v",[]),
@@ -38,6 +40,12 @@ def program(rig):
            "-bf","2","-q:v","3",*flags,name)
         rig.compare_video(name,24,True)
         rig.example("seek",name)
+
+
+def program(rig):
+    print("Opus multistream channel mapping and seek OK")
+    _mpeg_audio(rig)
+    _mpeg_video(rig)
     for name, source, fmt in [
         ("film.mpg", "test.m1v", "mpeg"),
         ("disc.vob", "test.m2v", "vob"),
@@ -61,7 +69,7 @@ def program(rig):
         )
 
 
-def covers(rig):
+def _covers(rig):
     rig.ff(
         "-f","lavfi","-i","color=red:size=64x48",
         "-frames:v","1","-threads:v","1","cover.jpg"
@@ -84,6 +92,9 @@ def covers(rig):
         actual=rig.example("rgb",image)
         assert actual==expected,(image,len(actual),len(expected))
         print(image,"exact RGB")
+
+
+def _source_media(rig):
     rig.ff(
         "-f",
         "lavfi",
@@ -100,6 +111,9 @@ def covers(rig):
     rig.ff("-i", "signal.wav", "-aac_pns", "0", "lc.aac")
     rig.compare_audio("lc.aac")
     rig.ff("-i", "signal.wav", "noise.aac")
+
+
+def _avc_files(rig):
     avc = [
         "-c:v", "libx264", "-profile:v", "baseline",
         "-preset", "ultrafast", "-threads:v", "1"
@@ -124,6 +138,12 @@ def covers(rig):
         "1",
         "multi.h264",
     )
+
+
+def covers(rig):
+    _covers(rig)
+    _source_media(rig)
+    _avc_files(rig)
     rig.ff("-stream_loop", "14", "-i", "signal.wav", "-q:a", "3", "long.mp3")
     src = (rig.root / "movie.mp4").read_bytes()
     assert src.index(b"moov") > src.index(b"mdat")
@@ -136,16 +156,7 @@ def covers(rig):
     _subtitle_tracks(rig)
 
 
-def _subtitle_tracks(rig):
-    (rig.root / "test.srt").write_text(
-        "1\n00:00:00,000 --> 00:00:00,400\nBear test\n"
-    )
-    for ext, sub in [("mp4", "mov_text"), ("mkv", "srt")]:
-        rig.ff("-i", "movie.mp4", "-i", "signal.wav", "-i", "test.srt",
-           "-map", "0:v", "-map", "0:a", "-map", "1:a", "-map", "2:s",
-           "-c:v", "copy", "-c:a", "aac", "-filter:a:1", "volume=0.1",
-           "-c:s", sub, "tracks."+ext)
-    rig.example("tracks", "tracks.mp4", "tracks.mkv")
+def _embedded_fonts(rig):
     font=Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
     if font.exists():
         rig.ff(
@@ -170,6 +181,19 @@ def _subtitle_tracks(rig):
             "styles.mkv",
         )
         rig.example("tracks","styles.mkv")
+
+
+def _subtitle_tracks(rig):
+    (rig.root / "test.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:00,400\nBear test\n"
+    )
+    for ext, sub in [("mp4", "mov_text"), ("mkv", "srt")]:
+        rig.ff("-i", "movie.mp4", "-i", "signal.wav", "-i", "test.srt",
+           "-map", "0:v", "-map", "0:a", "-map", "1:a", "-map", "2:s",
+           "-c:v", "copy", "-c:a", "aac", "-filter:a:1", "volume=0.1",
+           "-c:s", sub, "tracks."+ext)
+    rig.example("tracks", "tracks.mp4", "tracks.mkv")
+    _embedded_fonts(rig)
     (rig.root / "chapters.txt").write_text(
         (
             ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\n"
@@ -185,7 +209,7 @@ def _subtitle_tracks(rig):
     rig.example("chapters","chapters.mp4","chapters.mkv")
 
 
-def tracks(rig):
+def _large_tracks(rig):
     shift = 1 << 32
     # Repeat the UI transport and track-switch test with all tracks above 4 GiB.
     with (rig.root / "large-tracks.mp4").open("wb") as f:
@@ -202,6 +226,9 @@ def tracks(rig):
         ),
         check=True,
     )
+
+
+def _stream_tracks(rig):
     rig.ff("-i","movie.mp4","-c","copy","-f","mpegts","movie.ts")
     rig.compare_video("movie.ts")
     rig.example("seek","movie.ts")
@@ -216,13 +243,9 @@ def tracks(rig):
     samples=rig.example("pcm","movie.ts")
     assert len(samples)>8000 and samples==audio[-len(samples):]
     rig.compare_audio("movie.mp4")
-    for path in ["intra.h264", "multi.h264", "movie.mp4", "movie.mkv"]:
-        rig.compare_video(path)
-    print(rig.example("seek", "signal.wav", "signal.au",
-                  "signal.flac", "video.y4m",
-                  "32000.mp3", "44100.mp3", "48000.mp3", "lc.aac", "noise.aac",
-                  "movie.mp4", "movie.mkv", "long.mp3",
-                  "multi.h264", "sparse.mp4").decode())
+
+
+def _index_recovery(rig):
     cache=rig.root/"index"
     os.environ["BEAR_TEST_CACHE"]=str(cache)
     for attempt in range(3):
@@ -233,6 +256,19 @@ def tracks(rig):
             for f in entries:
                 f.write_bytes(b"damaged")
     del os.environ["BEAR_TEST_CACHE"]
+
+
+def tracks(rig):
+    _large_tracks(rig)
+    _stream_tracks(rig)
+    for path in ["intra.h264", "multi.h264", "movie.mp4", "movie.mkv"]:
+        rig.compare_video(path)
+    print(rig.example("seek", "signal.wav", "signal.au",
+                  "signal.flac", "video.y4m",
+                  "32000.mp3", "44100.mp3", "48000.mp3", "lc.aac", "noise.aac",
+                  "movie.mp4", "movie.mkv", "long.mp3",
+                  "multi.h264", "sparse.mp4").decode())
+    _index_recovery(rig)
     lower = []
     for rate in ["8000","11025","12000","16000","22050","24000"]:
         name=rate+".mp3"

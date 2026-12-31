@@ -51,10 +51,8 @@ const VERTICAL: usize = 2;
 static SCANS: LazyLock<[[Vec<Entry>; 19]; 3]> =
     LazyLock::new(|| std::array::from_fn(|class| std::array::from_fn(|tx| scan(class, tx))));
 
-fn scan(class: usize, tx: usize) -> Vec<Entry> {
-    let adjusted = TX_ADJUSTED[tx] as usize;
-    let (w, h) = (1 << TX_WIDTH_LOG2[adjusted], 1 << TX_HEIGHT_LOG2[adjusted]);
-    let order: Vec<(usize, usize)> = match class {
+fn order(class: usize, w: usize, h: usize) -> Vec<(usize, usize)> {
+    match class {
         VERTICAL => (0..h).flat_map(|r| (0..w).map(move |c| (r, c))).collect(),
         HORIZONTAL => (0..w).flat_map(|c| (0..h).map(move |r| (r, c))).collect(),
         _ => (0..w + h - 1)
@@ -68,7 +66,12 @@ fn scan(class: usize, tx: usize) -> Vec<Entry> {
                 line
             })
             .collect(),
-    };
+    }
+}
+fn scan(class: usize, tx: usize) -> Vec<Entry> {
+    let adjusted = TX_ADJUSTED[tx] as usize;
+    let (w, h) = (1 << TX_WIDTH_LOG2[adjusted], 1 << TX_HEIGHT_LOG2[adjusted]);
+    let order = order(class, w, h);
     let entry = |(r, c): (usize, usize)| {
         let (base, br) = match class {
             CLASS_2D => (
@@ -221,17 +224,14 @@ impl Tile<'_, '_> {
         };
         if allowed >> kind & 1 == 1 { kind } else { 0 }
     }
-    fn coefficients(&mut self, at: Spot) {
-        let Spot { plane, tx, .. } = at;
+    fn coefficient_context(&self, at: Spot, (w4, h4): (usize, usize)) -> (usize, usize, usize) {
+        let plane = at.plane;
         let (x4, y4) = (at.x / 4, at.y / 4);
         let (sx, sy) = if plane > 0 {
             (self.s.sx, self.s.sy)
         } else {
             (0, 0)
         };
-        let (w4, h4) = (1 << TX_WIDTH_LOG2[tx] >> 2, 1 << TX_HEIGHT_LOG2[tx] >> 2);
-        let size_ctx = (TX_SQR[tx] + TX_SQR_UP[tx]).div_ceil(2) as usize;
-        let kind = (plane > 0) as usize;
         let ly = y4 & (31 >> sy);
         // Contexts outside of the frame do not count.
         let on_w = w4.min((self.h.mi_cols >> sx) - x4);
@@ -242,36 +242,19 @@ impl Tile<'_, '_> {
         let left_dc = &self.t.left.dc[plane][ly..ly + on_h];
         let size = SUBSAMPLED_SIZE[self.b.mi.size as usize][sx][sy] as usize;
         let (bw, bh) = (MI_W[size] as usize, MI_H[size] as usize);
-        let max = |v: &[u8]| v.iter().fold(0, |a, &b| a.max(b));
         let any = |v: &[u8]| v.iter().any(|&v| v != 0);
         let ctx = if plane == 0 {
-            let (a, l) = (max(above), max(left));
-            if (bw, bh) == (w4, h4) {
-                0
-            } else {
-                match (a.min(l), a.max(l)) {
-                    (0, 0) => 1,
-                    (0, v) => 2 + (v > 3) as usize,
-                    (_, ..=3) => 4,
-                    (..=3, _) => 5,
-                    _ => 6,
-                }
-            }
+            luma_context(above, left, (bw, bh) == (w4, h4))
         } else {
             7 + (any(above) || any(above_dc)) as usize
                 + (any(left) || any(left_dc)) as usize
                 + 3 * (bw * bh > w4 * h4) as usize
         };
-        let sign_sum: i32 = above_dc
-            .iter()
-            .chain(left_dc)
-            .map(|&v| [0, -1, 1][v as usize % 3])
-            .sum();
-        let dc_ctx = match sign_sum.signum() {
-            -1 => 1,
-            v => 2 * v as usize,
-        };
-        let zero = self.c.sym.flag(&mut self.c.cdf.txb_skip[size_ctx][ctx]);
+        (ctx, dc_context(above_dc, left_dc), ly)
+    }
+    fn coefficient_type(&mut self, at: Spot, (w4, h4): (usize, usize), zero: bool) -> u8 {
+        let Spot { plane, tx, .. } = at;
+        let (x4, y4) = (at.x / 4, at.y / 4);
         let mut tx_type = 0;
         if plane == 0 {
             if !zero && !self.b.lossless {
@@ -283,6 +266,17 @@ impl Tile<'_, '_> {
         } else if !zero {
             tx_type = self.chroma_tx_type(tx, x4, y4);
         }
+        tx_type
+    }
+    fn coefficients(&mut self, at: Spot) {
+        let Spot { plane, tx, .. } = at;
+        let x4 = at.x / 4;
+        let (w4, h4) = (1 << TX_WIDTH_LOG2[tx] >> 2, 1 << TX_HEIGHT_LOG2[tx] >> 2);
+        let size_ctx = (TX_SQR[tx] + TX_SQR_UP[tx]).div_ceil(2) as usize;
+        let kind = (plane > 0) as usize;
+        let (ctx, dc_ctx, ly) = self.coefficient_context(at, (w4, h4));
+        let zero = self.c.sym.flag(&mut self.c.cdf.txb_skip[size_ctx][ctx]);
+        let tx_type = self.coefficient_type(at, (w4, h4), zero);
         let (level, category) = if zero {
             self.t.log.units.push(Unit {
                 eob: 0,
@@ -298,6 +292,33 @@ impl Tile<'_, '_> {
         self.t.above.dc[plane][x4..x4 + w4].fill(category);
         self.t.left.level[plane][ly..ly + h4].fill(level);
         self.t.left.dc[plane][ly..ly + h4].fill(category);
+    }
+}
+
+fn luma_context(above: &[u8], left: &[u8], full: bool) -> usize {
+    let max = |v: &[u8]| v.iter().fold(0, |a, &b| a.max(b));
+    let (a, l) = (max(above), max(left));
+    if full {
+        0
+    } else {
+        match (a.min(l), a.max(l)) {
+            (0, 0) => 1,
+            (0, v) => 2 + (v > 3) as usize,
+            (_, ..=3) => 4,
+            (..=3, _) => 5,
+            _ => 6,
+        }
+    }
+}
+fn dc_context(above_dc: &[u8], left_dc: &[u8]) -> usize {
+    let sign_sum: i32 = above_dc
+        .iter()
+        .chain(left_dc)
+        .map(|&v| [0, -1, 1][v as usize % 3])
+        .sum();
+    match sign_sum.signum() {
+        -1 => 1,
+        v => 2 * v as usize,
     }
 }
 const _: () = assert!(TX_64X64 == 4);
@@ -316,4 +337,15 @@ fn coefficient_scans_do_not_alias_or_cross_scratch_rows() {
             }
         }
     }
+}
+
+#[test]
+fn coefficient_skip_and_dc_contexts_respect_ties_and_full_blocks() {
+    assert_eq!(luma_context(&[7], &[5], true), 0);
+    assert_eq!(luma_context(&[0], &[0], false), 1);
+    assert_eq!(luma_context(&[3], &[4], false), 5);
+    assert_eq!(luma_context(&[4], &[7], false), 6);
+    assert_eq!(dc_context(&[1], &[2]), 0);
+    assert_eq!(dc_context(&[1, 0], &[1, 2]), 1);
+    assert_eq!(dc_context(&[2], &[]), 2);
 }

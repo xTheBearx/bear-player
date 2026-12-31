@@ -2,9 +2,9 @@
 use super::*;
 
 type Wedges = Vec<[[Vec<u8>; 16]; 2]>;
-/// Wedge masks by block size, sign and index.
-pub(super) static WEDGES: LazyLock<Wedges> = LazyLock::new(|| {
-    const N: usize = 64;
+
+const N: usize = 64;
+fn master_masks() -> Vec<[[u8; N]; N]> {
     let mut master = vec![[[0u8; N]; N]; 6];
     for i in 0..N {
         for j in 0..N {
@@ -23,6 +23,12 @@ pub(super) static WEDGES: LazyLock<Wedges> = LazyLock::new(|| {
             master[0][j][i] = WEDGE_VERTICAL[j];
         }
     }
+
+    master
+}
+/// Wedge masks by block size, sign and index.
+pub(super) static WEDGES: LazyLock<Wedges> = LazyLock::new(|| {
+    let master = master_masks();
     (0..22)
         .map(|size| {
             let mut out: [[Vec<u8>; 16]; 2] = Default::default();
@@ -51,3 +57,15 @@ pub(super) static WEDGES: LazyLock<Wedges> = LazyLock::new(|| {
         })
         .collect()
 });
+
+#[test]
+fn opposite_masks_add_to_unity_for_each_shape() {
+    for (size, [left, right]) in WEDGES.iter().enumerate() {
+        let area = (MI_W[size] as usize * 4) * (MI_H[size] as usize * 4);
+        for (a, b) in left.iter().zip(right) {
+            let expected = if WEDGE_BITS[size] == 0 { 0 } else { area };
+            assert_eq!((a.len(), b.len()), (expected, expected));
+            assert!(a.iter().zip(b).all(|(a, b)| a + b == 64));
+        }
+    }
+}

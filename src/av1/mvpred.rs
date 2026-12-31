@@ -69,83 +69,9 @@ fn project(mv: Mv, distance: i32, span: u8) -> Mv {
         x: f(mv.x),
     }
 }
-/// A reference whose motion is carried over to the current frame.
-pub struct Source {
-    motion: Field<Saved>,
-    /// Backward references move the other way.
-    sign: i32,
-    /// Frames from the reference to the current frame, and from each of its
-    /// own references to it.
-    distance: i32,
-    spans: [i32; 8],
-}
-/// Find the references that tell about the motion of a frame, in the order in
-/// which they count.
-pub fn sources(s: &Sequence, h: &Header, refs: &[Option<Arc<Frame>>; 7]) -> Option<Vec<Source>> {
-    let mut out = vec![];
-    let mut add = |src: usize, sign: i32| -> Option<bool> {
-        let r = refs[src - 1].as_ref()?;
-        let same = (r.header.mi_rows, r.header.mi_cols) == (h.mi_rows, h.mi_cols);
-        let Some(motion) = r.motion.clone().filter(|_| same) else {
-            return Some(false);
-        };
-        let distance = s.distance(h.hints[src], h.order);
-        if distance.abs() <= MAX_DISTANCE {
-            out.push(Source {
-                motion,
-                sign,
-                distance,
-                spans: std::array::from_fn(|i| s.distance(h.hints[src], r.header.hints[i])),
-            });
-        }
-        Some(true)
-    };
-    let last_alt = refs[0].as_ref()?.header.hints[ALTREF];
-    if last_alt != h.hints[GOLDEN] {
-        add(LAST, -1)?;
-    }
-    let mut left = 1;
-    for r in [BWDREF, ALTREF2, ALTREF] {
-        if s.distance(h.hints[r], h.order) > 0 && (r != ALTREF || left >= 0) && add(r, 1)? {
-            left -= 1;
-        }
-    }
-    if left >= 0 {
-        add(LAST + 1, -1)?;
-    }
-    Some(out)
-}
-/// Estimate the motion field for 8 rows of 8x8 blocks, which motion never
-/// leaves up or down. The field holds the rows of the whole frame.
-pub fn motion_rows(sources: &[Source], h: &Header, top: usize, field: &mut [Projected]) {
-    let (w8, h8) = (h.mi_cols / 2, h.mi_rows / 2);
-    let end = (top + 8).min(h8);
-    field[top * w8..end * w8].fill(Projected::default());
-    for r in sources {
-        let motion = r.motion.get(end);
-        for (y, row) in motion.chunks_exact(w8).enumerate().take(end).skip(top) {
-            for (x, v) in row.iter().enumerate() {
-                let span = r.spans[v.reference as usize];
-                if v.reference == 0 || !(1..=MAX_DISTANCE).contains(&span) {
-                    continue;
-                }
-                let p = project(v.mv, r.distance * r.sign, span as u8);
-                let place = |at: usize, delta: i16, max: usize, off: i32| {
-                    let base = (at & !7) as i32;
-                    let v = at as i32 + r.sign * (delta as i32 / 64);
-                    (v >= 0 && v < max as i32 && v >= base - off && v < base + 8 + off)
-                        .then_some(v as usize)
-                };
-                if let (Some(py), Some(px)) = (place(y, p.y, h8, 0), place(x, p.x, w8, 8)) {
-                    field[py * w8 + px] = Projected {
-                        span: span as u8,
-                        mv: v.mv,
-                    };
-                }
-            }
-        }
-    }
-}
+
+mod projection;
+pub use projection::{Source, motion_rows, sources};
 
 /// Candidate vectors of a block with the contexts derived from them.
 #[derive(Default)]
@@ -266,33 +192,41 @@ impl Tile<'_, '_> {
         if !c.inter {
             return;
         }
-        let wide = MI_W[c.size as usize].min(MI_H[c.size as usize]) >= 2;
-        let global = |mode: u8| matches!(mode, modes::GLOBAL | modes::GLOBAL_GLOBAL);
-        let warped = |r: i8| self.h.gm[r.max(0) as usize].0 > 1;
+
         if refs[1] <= 0 {
-            for i in 0..2 {
-                if c.refs[i] == refs[0] {
-                    let mv = if global(c.mode) && warped(refs[0]) && wide {
-                        s.global[0]
-                    } else {
-                        c.mv[i]
-                    };
-                    s.news += has_new(c.mode) as usize;
-                    s.found = true;
-                    s.push([self.lower(mv), Mv::default()], weight);
-                }
-            }
+            self.single_candidate(s, c, weight);
         } else if c.refs == refs {
             let mv = std::array::from_fn(|i| {
-                self.lower(if c.mode == modes::GLOBAL_GLOBAL && warped(refs[i]) {
-                    s.global[i]
-                } else {
-                    c.mv[i]
-                })
+                self.lower(
+                    if c.mode == modes::GLOBAL_GLOBAL && self.h.gm[refs[i].max(0) as usize].0 > 1 {
+                        s.global[i]
+                    } else {
+                        c.mv[i]
+                    },
+                )
             });
             s.news += has_new(c.mode) as usize;
             s.found = true;
             s.push(mv, weight);
+        }
+    }
+
+    fn single_candidate(&self, s: &mut Stack, c: &Mi, weight: u32) {
+        let refs = self.b.mi.refs;
+        let wide = MI_W[c.size as usize].min(MI_H[c.size as usize]) >= 2;
+        let global = |mode: u8| matches!(mode, modes::GLOBAL | modes::GLOBAL_GLOBAL);
+        let warped = |r: i8| self.h.gm[r.max(0) as usize].0 > 1;
+        for i in 0..2 {
+            if c.refs[i] == refs[0] {
+                let mv = if global(c.mode) && warped(refs[0]) && wide {
+                    s.global[0]
+                } else {
+                    c.mv[i]
+                };
+                s.news += has_new(c.mode) as usize;
+                s.found = true;
+                s.push([self.lower(mv), Mv::default()], weight);
+            }
         }
     }
     fn scan_row(&self, s: &mut Stack, delta: isize) -> bool {
@@ -370,8 +304,7 @@ impl Tile<'_, '_> {
         s.push(mv, 2);
     }
     pub fn find_mv_stack(&self) -> Stack {
-        let b = &self.b;
-        let refs = b.mi.refs;
+        let refs = self.b.mi.refs;
         let compound = refs[1] > 0;
         let mut s = Stack::default();
         let s = &mut s;
@@ -379,6 +312,23 @@ impl Tile<'_, '_> {
         if compound {
             s.global[1] = self.global_mv(refs[1]);
         }
+
+        let nearest = self.scan_neighbours(s);
+        s.sort(0, nearest);
+        s.sort(nearest, s.count);
+        if s.count < 2 {
+            self.extra_search(s, compound);
+        }
+        for v in &mut s.mv[..s.count] {
+            for mv in &mut v[..1 + compound as usize] {
+                *mv = self.clamp_mv(*mv);
+            }
+        }
+        std::mem::take(s)
+    }
+
+    fn scan_neighbours(&self, s: &mut Stack) -> usize {
+        let b = &self.b;
         let mut above = self.scan_row(s, -1);
         let mut left = self.scan_col(s, -1);
         if b.w4.max(b.h4) <= 16 {
@@ -402,24 +352,10 @@ impl Tile<'_, '_> {
             left |= self.scan_col(s, -5);
         }
         let total = above as usize + left as usize;
-        s.sort(0, nearest);
-        s.sort(nearest, s.count);
-        if s.count < 2 {
-            self.extra_search(s, compound);
-        }
-        for v in &mut s.mv[..s.count] {
-            for mv in &mut v[..1 + compound as usize] {
-                *mv = self.clamp_mv(*mv);
-            }
-        }
-        (s.new_ctx, s.ref_ctx) = match close {
-            0 => (total.min(1), total),
-            1 => (3 - news, 2 + total),
-            _ => (5 - news, 5),
-        };
-        std::mem::take(s)
-    }
 
+        s.contexts(close, news, total);
+        nearest
+    }
     fn temporal_candidates(&self, s: &mut Stack) {
         let b = &self.b;
         let step = |n: usize| if n >= 16 { 4 } else { 2 };
@@ -473,4 +409,14 @@ fn motion_candidates_merge_duplicates_and_preserve_tie_order() {
         [stack.drl_ctx(0), stack.drl_ctx(1), stack.drl_ctx(2)],
         [1, 2, 0]
     );
+}
+
+impl Stack {
+    fn contexts(&mut self, close: usize, news: usize, total: usize) {
+        (self.new_ctx, self.ref_ctx) = match close {
+            0 => (total.min(1), total),
+            1 => (3 - news, 2 + total),
+            _ => (5 - news, 5),
+        };
+    }
 }

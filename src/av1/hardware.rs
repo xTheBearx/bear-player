@@ -45,7 +45,7 @@ impl Decoder {
             let s = &f.sequence;
             if grain.apply {
                 let mut planes = sheet.planes(w, h);
-                grain::apply(&grain, s, &mut planes, w, h);
+                grain::apply(&grain, s, &mut planes, [w, h]);
                 planar::show(&mut m, &planes, s.depth, chroma, signal)?
             } else {
                 sheet.show(&mut m, (w, h), signal)?

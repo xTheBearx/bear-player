@@ -5,6 +5,7 @@ from .compare import coverage, invoke
 from .fixtures import (
     CASES,
     DEFAULT_CASES,
+    FixtureRun,
     capture_fixture,
     inventory,
     run_cases,
@@ -13,6 +14,7 @@ from .fixtures import (
 __all__ = [
     "CASES",
     "DEFAULT_CASES",
+    "FixtureRun",
     "capture_fixture",
     "coverage",
     "inventory",

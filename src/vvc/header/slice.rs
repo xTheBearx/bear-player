@@ -33,12 +33,9 @@ impl Slice {
     /// Whether a unit starts with a picture header, and that header.
     pub fn parse(
         r: &mut Bits,
-        ty: usize,
-        s: &Sequence,
-        p: &Parameters,
-        l: &Layout,
-        h: &Picture,
-        own: bool,
+        (ty, own): (usize, bool),
+        (s, p): (&Sequence, &Parameters),
+        (l, h): (&Layout, &Picture),
     ) -> Option<Self> {
         let mut v = Self::address(r, s, p, l)?;
         v.kind = if h.inter { r.ue()? } else { I };
@@ -48,8 +45,8 @@ impl Slice {
         if (7..=10).contains(&ty) {
             r.skip(1)?
         }
-        v.filters(r, s, p, h, own)?;
-        v.references(r, s, p, h, ty)?;
+        v.filters(r, (s, p), h, own)?;
+        v.references(r, (s, p), h, ty)?;
         if v.kind != I {
             v.inter(r, s, p, h)?;
         }
@@ -59,7 +56,7 @@ impl Slice {
         v.entry_points(r, s, l)?;
         Some(v)
     }
-    fn address(r: &mut Bits, s: &Sequence, p: &Parameters, l: &Layout) -> Option<Self> {
+    fn sub_id(r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<usize> {
         let mut subpicture = 0;
         if s.has_subpictures {
             let id = r.get(s.subpicture_bits)?;
@@ -70,6 +67,10 @@ impl Slice {
             };
             subpicture = ids.iter().position(|&v| v == id)?
         }
+        Some(subpicture)
+    }
+    fn address(r: &mut Bits, s: &Sequence, p: &Parameters, l: &Layout) -> Option<Self> {
+        let subpicture = Self::sub_id(r, s, p)?;
         let tiles = l.tiles();
         let mut address = 0;
         let inside = l.inside.get(subpicture)?;
@@ -99,8 +100,7 @@ impl Slice {
     fn filters(
         &mut self,
         r: &mut Bits,
-        s: &Sequence,
-        p: &Parameters,
+        (s, p): (&Sequence, &Parameters),
         h: &Picture,
         own: bool,
     ) -> Option<()> {
@@ -118,8 +118,7 @@ impl Slice {
     fn references(
         &mut self,
         r: &mut Bits,
-        s: &Sequence,
-        p: &Parameters,
+        (s, p): (&Sequence, &Parameters),
         h: &Picture,
         ty: usize,
     ) -> Option<()> {
@@ -132,6 +131,17 @@ impl Slice {
             Lists::default()
         };
         let count = [lists.len(0), lists.len(1)];
+        let active = Self::active_count(r, p, kind, count)?;
+        self.lists = lists;
+        self.active = active;
+        Some(())
+    }
+    fn active_count(
+        r: &mut Bits,
+        p: &Parameters,
+        kind: usize,
+        count: [usize; 2],
+    ) -> Option<[usize; 2]> {
         let mut active = [0; 2];
         let used = 2 - kind;
         let explicit = !(kind != I && count[0] > 1 || kind == B && count[1] > 1) || r.flag()?;
@@ -143,13 +153,11 @@ impl Slice {
             } else {
                 1
             };
-            if active[i] > count[i] || active[i] > 15 || active[i] == 0 {
+            if !(1..=count[i].min(15)).contains(&active[i]) {
                 return None;
             }
         }
-        self.lists = lists;
-        self.active = active;
-        Some(())
+        Some(active)
     }
     fn inter(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters, h: &Picture) -> Option<()> {
         let kind = self.kind;
@@ -173,7 +181,7 @@ impl Slice {
             self.weights = if p.weights_in_picture {
                 h.weights.clone()
             } else {
-                Some(Weights::parse(r, s, p, active, false)?)
+                Some(Weights::parse(r, (s, p), active, false)?)
             }
         }
         Some(())
@@ -223,12 +231,16 @@ impl Slice {
         self.dependent = s.dependent && r.flag()?;
         self.hide = s.hide && !self.dependent && r.flag()?;
         self.plain_skip = s.skip && !self.dependent && !self.hide && r.flag()?;
-        if s.skip_rice && !self.plain_skip {
-            self.skip_rice = r.get(3)? + 1
-        }
+        self.transform_skip(r, s)?;
         self.reverse_last = s.reverse_last && r.flag()?;
         if p.slice_extension {
             extension(r)?
+        }
+        Some(())
+    }
+    fn transform_skip(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
+        if s.skip_rice && !self.plain_skip {
+            self.skip_rice = r.get(3)? + 1
         }
         Some(())
     }

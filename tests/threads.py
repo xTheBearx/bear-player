@@ -48,22 +48,51 @@ def damaged(file, seed, folder):
     return copy
 
 
+def _compare_threads(program, file, args, options):
+    faults = []
+    want = None
+    for threads in args.threads:
+        for _ in range(args.repeat):
+            got = play(program, file, threads, options)
+            want = want or got
+            if got != want or got[:1] and got[0].startswith("exit code"):
+                pairs = enumerate(zip(want + ["end"], got + ["end"]))
+                line = next((p for i, p in pairs if p[0] != p[1]), got[:1])
+                faults.append(f"{file} {threads} threads {options}: {line}")
+                break
+    return faults
+
+
 def check(file, args):
     """Compare every way to play a file with a single thread."""
     program = ROOT / "target" / args.build / "examples" / "trace"
     faults = []
     for options in ([], ["--recover"], ["--recover", "--jumps", "8"]):
-        want = None
-        for threads in args.threads:
-            for _ in range(args.repeat):
-                got = play(program, file, threads, options)
-                want = want or got
-                if got != want or got[:1] and got[0].startswith("exit code"):
-                    pairs = enumerate(zip(want + ["end"], got + ["end"]))
-                    line = next((p for i, p in pairs if p[0] != p[1]), got[:1])
-                    faults.append(f"{file} {threads} threads {options}: {line}")
-                    break
+        faults.extend(_compare_threads(program, file, args, options))
     return faults
+
+
+def _input_files(args):
+    files = []
+    for f in args.files:
+        files += (
+            sorted(x for x in f.rglob("*") if x.is_file())
+            if f.is_dir()
+            else [f]
+        )
+    text = {".md5", ".txt", ".sh"}
+    files = [f for f in files if f.suffix not in text and f.stat().st_size]
+    return files
+
+
+def _compare_files(args, files, copies):
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for faults in pool.map(lambda f: check(f, args), files + copies):
+            bad += bool(faults)
+            for fault in faults:
+                print(fault, flush=True)
+    return bad
 
 
 def main():
@@ -76,27 +105,14 @@ def main():
     p.add_argument("--jobs", type=int, default=2)
     args = p.parse_args()
     args.threads = [int(n) for n in args.threads.split(",")]
-    files = []
-    for f in args.files:
-        files += (
-            sorted(x for x in f.rglob("*") if x.is_file())
-            if f.is_dir()
-            else [f]
-        )
-    text = {".md5", ".txt", ".sh"}
-    files = [f for f in files if f.suffix not in text and f.stat().st_size]
+    files = _input_files(args)
     with tempfile.TemporaryDirectory() as folder:
         copies = [
             damaged(f, n, pathlib.Path(folder))
             for f in files
             for n in range(args.damage)
         ]
-        bad = 0
-        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-            for faults in pool.map(lambda f: check(f, args), files + copies):
-                bad += bool(faults)
-                for fault in faults:
-                    print(fault, flush=True)
+        bad = _compare_files(args, files, copies)
     print(f"{len(files)} files and {len(copies)} damaged copies, {bad} differ")
     raise SystemExit(bad > 0)
 

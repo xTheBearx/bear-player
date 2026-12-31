@@ -15,6 +15,7 @@ import io
 from pathlib import Path
 import re
 import sys
+from typing import NamedTuple
 from struct import pack
 import subprocess as sp
 
@@ -24,12 +25,22 @@ import scipy.sparse.linalg as sl
 from scipy.spatial import cKDTree
 
 
-def pcm(values, gains=None, flags=0, fixed=None, residual=False):
+def _format(flags):
     groups = "".join(f"{i//3:03b}" for i in range(17))
     ext = bytearray(46)
     ext[18:22] = pack("<I", flags)
     ext[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
-    fmt = pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, len(ext)) + ext
+    return pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, len(ext)) + ext
+
+
+def _fixed_pair(fixed, first):
+    return "".join(
+        f"{fixed[0][k]:08b}{fixed[1][k]:06b}" for k in (first, first + 1)
+    )
+
+
+def _packets(values, flags, excitation, residual):
+    gains, fixed = excitation
     data = bytearray()
     for i, index in enumerate(values):
         bits = f"{i%16:04b}{int(residual)}000001" + "0"*9 + "10"
@@ -43,9 +54,22 @@ def pcm(values, gains=None, flags=0, fixed=None, residual=False):
             else:
                 bits += "01" if residual else f"{index:0{width}b}01"
                 first = i*6+j*2
-                for k in (first, first+1):
-                    bits += f"{fixed[0][k]:08b}{fixed[1][k]:06b}"
+                bits += _fixed_pair(fixed, first)
         data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
+    return data
+
+
+def pcm(values, gains=None, flags=0, fixed=None):
+    data = _packets(values, flags, (gains, fixed), False)
+    return _decode(values, _format(flags), data)
+
+
+def residual_pcm(values, flags, fixed):
+    data = _packets(values, flags, (None, fixed), True)
+    return _decode(values, _format(flags), data)
+
+
+def _decode(values, fmt, data):
     body = (
         b"WAVEfmt "
         + pack("<I", len(fmt))
@@ -106,12 +130,7 @@ def infer(values, flags=0):
     return np.array(out)
 
 
-def spectral(wide):
-    order, width, size, flags = (
-        (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
-    )
-    v = np.random.default_rng(9876).integers(0, 1 << width, 12000)
-    obs = infer(v, flags)
+def _spectral_matrix(v, wide, size):
     if wide:
         cols = [v >> 26, 256+((v >> 20)&63), 320+((v >> 13)&127),
                 448+((v >> 7)&63), 512+(v&127)]
@@ -127,10 +146,14 @@ def spectral(wide):
         ),
         shape=(len(v), size),
     )
+    return design
+
+
+def _spectral_book(order, wide, obs, design):
     book = []
     for j in range(order):
         # Exclude enforced minimum gaps and reserve 1000 indices for validation.
-        valid = np.arange(len(v)) < len(v)-1000
+        valid = np.arange(len(obs)) < len(obs)-1000
         if j > 0:
             valid &= obs[:, j]-obs[:, j-1] > np.pi/80+1e-5
         if wide and j == 0:
@@ -142,6 +165,17 @@ def spectral(wide):
             valid &= abs(obs[:, j]-design@c) < threshold
         book.append(c)
     book = np.stack(book).T
+    return book
+
+
+def spectral(wide):
+    order, width, size, flags = (
+        (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
+    )
+    v = np.random.default_rng(9876).integers(0, 1 << width, 12000)
+    obs = infer(v, flags)
+    design = _spectral_matrix(v, wide, size)
+    book = _spectral_book(order, wide, obs, design)
     pred = design@book
     n = 256 if wide else 120
     shift = np.median(infer(v[:n], flags | 16384)-pred[:n], axis=0)
@@ -155,20 +189,7 @@ def spectral(wide):
     return book, shift
 
 
-def fit():
-    coeff, _ = excitation(12)
-    b = pcm([0x555555]*90)
-    g = pcm([0x555555]*90, list(range(256))+[0]*14)
-    e = np.convolve(b, coeff)[:len(b)]
-    t = np.convolve(g, coeff)[:len(g)]
-    gains = np.median((t/e).reshape(-1, 160), axis=1)[:256]*np.std(e[160:])
-
-    # Recover the excitation codebook from overlapping 160-sample
-    # windows. Six consecutive taps distinguish adjacent positions.
-    # Discard the first frame while the spectral filter settles.
-    coeff, b = excitation(4000)
-    frames = np.convolve(b, coeff)[160:len(b)].reshape(-1, 160)
-    frames /= np.std(e[160:])
+def _window_positions(frames):
     tree = cKDTree(frames[:, :6])
     representatives = {
         min(xs) for xs in tree.query_ball_point(frames[:, :6], 1e-4)
@@ -185,6 +206,24 @@ def fit():
         positions[tree.query_ball_point(frames[start, :6], 1e-4)] = offset
         start = following.get(start)
     assert start is None and positions.min() == 0
+    return positions
+
+
+def fit():
+    coeff, _ = excitation(12)
+    b = pcm([0x555555]*90)
+    g = pcm([0x555555]*90, list(range(256))+[0]*14)
+    e = np.convolve(b, coeff)[:len(b)]
+    t = np.convolve(g, coeff)[:len(g)]
+    gains = np.median((t/e).reshape(-1, 160), axis=1)[:256]*np.std(e[160:])
+
+    # Recover the excitation codebook from overlapping 160-sample
+    # windows. Six consecutive taps distinguish adjacent positions.
+    # Discard the first frame while the spectral filter settles.
+    coeff, b = excitation(4000)
+    frames = np.convolve(b, coeff)[160:len(b)].reshape(-1, 160)
+    frames /= np.std(e[160:])
+    positions = _window_positions(frames)
     taps = positions[:, None] + np.arange(160)
     shape = np.bincount(taps.ravel(), frames.ravel()) / np.bincount(
         taps.ravel()
@@ -200,7 +239,11 @@ def comfort_table(noise):
     print("];")
 
 
-def tables(co,shift,gains,noise,wide,offset):
+def tables(narrow, excitation_model, broadband):
+    co, shift = narrow
+    gains, noise = excitation_model
+    wide, offset = broadband
+
     def row(values):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
 
@@ -257,29 +300,33 @@ def generate(comfort_only):
     if comfort_only:
         comfort_table(fit()[1])
         return
-    tables(*spectral(False), *fit(), *spectral(True))
+    tables(spectral(False), fit(), spectral(True))
     fixed_tables()
 
 
 GENERATED = Path(__file__).resolve().parents[1] / "src" / "generated"
 
 
-def check_tables(
-    generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10
-):
-    def parse(text):
-        arrays = re.findall(
-            r"(?:const|static) (\w+): [^=]+ = (\[.*?\]);", text, re.S
-        )
-        parsed = {
-            name: np.asarray(ast.literal_eval(body)) for name, body in arrays
-        }
-        if len(parsed) != len(arrays):
-            raise ValueError("duplicate constant in WMA Voice calibration")
-        return parsed
+class Tolerances(NamedTuple):
+    relative: float = 2e-9
+    absolute: float = 2e-10
 
-    actual = parse(generated)
-    expected = parse(source)
+
+def _parse_tables(text):
+    arrays = re.findall(
+        r"(?:const|static) (\w+): [^=]+ = (\[.*?\]);", text, re.S
+    )
+    parsed = {
+        name: np.asarray(ast.literal_eval(body)) for name, body in arrays
+    }
+    if len(parsed) != len(arrays):
+        raise ValueError("duplicate constant in WMA Voice calibration")
+    return parsed
+
+
+def check_tables(generated, source, comfort_only=False, limits=Tolerances()):
+    actual = _parse_tables(generated)
+    expected = _parse_tables(source)
     names = {"COMFORT"} if comfort_only else set(expected)
     if not names or set(actual) != names:
         raise ValueError(f"unexpected tables {set(actual) ^ names}")
@@ -290,7 +337,8 @@ def check_tables(
         # Rounding in different least-squares implementations can move
         # estimates across a last-digit boundary in the printed tables.
         np.testing.assert_allclose(
-            values, reference, atol=atol, rtol=rtol, err_msg=name
+            values, reference, atol=limits.absolute, rtol=limits.relative,
+            err_msg=name,
         )
         print(
             name,
@@ -300,7 +348,7 @@ def check_tables(
         )
 
 
-def run_calibration(description, generate, table, *, rtol=2e-9, atol=2e-10):
+def run_calibration(description, generate, table, limits=Tolerances()):
     """Print one bank or regenerate it in memory and check its coefficients."""
     parser = argparse.ArgumentParser(description=description)
     if table == "tables":
@@ -315,7 +363,7 @@ def run_calibration(description, generate, table, *, rtol=2e-9, atol=2e-10):
         generate(*options)
     path = GENERATED / f"wmavoice_{table}.rs"
     source = path.read_text(encoding="utf-8")
-    check_tables(output.getvalue(), source, *options, rtol=rtol, atol=atol)
+    check_tables(output.getvalue(), source, *options, limits=limits)
 
 
 if __name__ == "__main__":

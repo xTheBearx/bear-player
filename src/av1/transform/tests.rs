@@ -3,24 +3,31 @@ use super::*;
 
 #[test]
 fn constant_blocks_match_the_general_transform() {
-    for tx in 0..19 {
-        for dc in [-32768, -500, 3, 77, 1000, 32767] {
-            let mut one = vec![100u16; 64 * 64];
-            let mut two = one.clone();
-            let mut values = [0; 1024];
-            values[0] = dc;
+    for depth in [8, 10, 12] {
+        for tx in 0..19 {
+            for dc in [-32768, -500, 3, 77, 1000, 32767] {
+                let mut one = vec![100u16; 64 * 64];
+                let mut two = one.clone();
+                let mut values = [0; 1024];
+                values[0] = dc;
 
-            let unit = Unit {
-                eob: 1,
-                count: 1,
-                kind: 0,
-                rows: 1,
-            };
-            inverse(&mut values, tx, unit, &mut one, 64, 8);
-            values[0] = dc;
-            inverse(&mut values, tx, Unit { eob: 2, ..unit }, &mut two, 64, 8);
-            assert_eq!(one, two, "size {tx} value {dc}");
-            assert!(values.iter().all(|&v| v == 0));
+                let unit = Unit {
+                    eob: 1,
+                    count: 1,
+                    kind: 0,
+                    rows: 1,
+                };
+                inverse(&mut values, (tx, unit), (&mut one, 64), depth);
+                values[0] = dc;
+                inverse(
+                    &mut values,
+                    (tx, Unit { eob: 2, ..unit }),
+                    (&mut two, 64),
+                    depth,
+                );
+                assert_eq!(one, two, "size {tx} value {dc} depth {depth}");
+                assert!(values.iter().all(|&v| v == 0));
+            }
         }
     }
 }

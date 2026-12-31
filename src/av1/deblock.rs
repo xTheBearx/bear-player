@@ -17,7 +17,7 @@ impl<'a> Levels<'a> {
     fn new(h: &'a Header, index: usize) -> Self {
         let table = std::array::from_fn(|segment| {
             std::array::from_fn(|r| {
-                std::array::from_fn(|mode| level(h, index, segment, r, mode, 0))
+                std::array::from_fn(|mode| level(h, index, [segment, r, mode], 0))
             })
         });
         Self { h, table, index }
@@ -30,10 +30,15 @@ impl<'a> Levels<'a> {
             return self.table[segment][r][mode as usize];
         }
         let i = if self.h.delta_lf_multi { self.index } else { 0 };
-        level(self.h, self.index, segment, r, mode as usize, m.delta_lf[i])
+        level(
+            self.h,
+            self.index,
+            [segment, r, mode as usize],
+            m.delta_lf[i],
+        )
     }
 }
-fn level(h: &Header, index: usize, segment: usize, r: usize, mode: usize, delta: i8) -> u8 {
+fn level(h: &Header, index: usize, [segment, r, mode]: [usize; 3], delta: i8) -> u8 {
     let mut v = (h.lf_level[index] as i32 + delta as i32).clamp(0, 63);
     if let Some(d) = h.seg[segment][SEG_LF + index] {
         v = (v + d as i32).clamp(0, 63);
@@ -49,33 +54,54 @@ fn level(h: &Header, index: usize, segment: usize, r: usize, mode: usize, delta:
     v as u8
 }
 
-/// Filter the edges of transform blocks that start in some lines. `done` holds
-/// the rows of 4x4 samples of each plane that are finished. The last one of
-/// those before `end`, a multiple of 64 lines or the end of the frame, is left
-/// out: intra prediction still needs it.
-pub fn filter(
-    s: &Sequence,
-    h: &Header,
-    planes: &mut [Plane<Writer<u16>>; 3],
-    maps: &Maps,
-    lf_tx: &[Vec<u8>; 2],
-    done: &mut [usize; 3],
-    end: usize,
-) {
-    if h.lf_level[0] == 0 && h.lf_level[1] == 0 {
-        return;
+pub(super) struct Frame<'a> {
+    pub s: &'a Sequence,
+    pub h: &'a Header,
+    pub maps: &'a Maps,
+    pub lf_tx: &'a [Vec<u8>; 2],
+}
+
+impl Frame<'_> {
+    /// Filter the edges of transform blocks that start in some lines. `done` holds
+    /// the rows of 4x4 samples of each plane that are finished. The last one of
+    /// those before `end`, a multiple of 64 lines or the end of the frame, is left
+    /// out: intra prediction still needs it.
+    pub(super) fn filter(
+        &self,
+        planes: &mut [Plane<Writer<u16>>; 3],
+        done: &mut [usize; 3],
+        end: usize,
+    ) {
+        let (s, h) = (self.s, self.h);
+        if h.lf_level[0] == 0 && h.lf_level[1] == 0 {
+            return;
+        }
+        for (plane, (p, done)) in planes.iter_mut().zip(done).enumerate().take(s.planes()) {
+            if plane > 0 && h.lf_level[1 + plane] == 0 {
+                continue;
+            }
+            let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
+            // Units of 4x4 samples with a sample inside the picture.
+            let cols = h.width.div_ceil(4).div_ceil(1 << sx);
+            let mut rows = h.height.div_ceil(4).div_ceil(1 << sy);
+            if end < h.mi_rows * 4 {
+                rows = ((end / 4) >> sy) - 1
+            }
+
+            self.passes(p, plane, *done..rows, cols);
+            *done = rows
+        }
     }
-    for (plane, (p, done)) in planes.iter_mut().zip(done).enumerate().take(s.planes()) {
-        if plane > 0 && h.lf_level[1 + plane] == 0 {
-            continue;
-        }
+
+    fn passes(
+        &self,
+        p: &mut Plane<Writer<u16>>,
+        plane: usize,
+        rows: std::ops::Range<usize>,
+        cols: usize,
+    ) {
+        let (s, h, maps, lf_tx) = (self.s, self.h, self.maps, self.lf_tx);
         let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
-        // Units of 4x4 samples with a sample inside the picture.
-        let cols = h.width.div_ceil(4).div_ceil(1 << sx);
-        let mut rows = h.height.div_ceil(4).div_ceil(1 << sy);
-        if end < h.mi_rows * 4 {
-            rows = ((end / 4) >> sy) - 1
-        }
         for pass in 0..2 {
             let levels = Levels::new(h, if plane == 0 { pass } else { plane + 1 });
 
@@ -89,11 +115,10 @@ pub fn filter(
                 levels,
                 pass,
             };
-            for y in *done..rows {
+            for y in rows.clone() {
                 scan.row(p, y, cols);
             }
         }
-        *done = rows
     }
 }
 
@@ -127,15 +152,15 @@ impl Scan<'_> {
             let step = if pass == 0 { 1 << across >> 2 } else { 1 };
             let on_edge = size > 0 && size & ((1 << across >> 2) - 1) == 0;
             if on_edge {
-                self.filter_edge(p, x, y, size, across);
+                self.filter_edge(p, [x, y], size, across);
             }
             x += step;
         }
     }
-    fn filter_edge(&self, p: &mut Plane<Writer<u16>>, x: usize, y: usize, size: usize, across: u8) {
-        let (sx, sy, plane, pass) = (self.sx, self.sy, self.plane, self.pass);
+
+    fn edge_level(&self, x: usize, y: usize, size: usize) -> u8 {
+        let (sx, sy, pass) = (self.sx, self.sy, self.pass);
         let (mi, stride) = (&self.maps.mi, self.maps.stride);
-        let tx_map = self.tx_map;
         let levels = &self.levels;
         let at = (y << sy | sy) * stride + (x << sx | sx);
         let m = &mi[at];
@@ -148,6 +173,14 @@ impl Scan<'_> {
         if apply && level == 0 {
             level = levels.of(previous);
         }
+
+        level
+    }
+    fn filter_edge(&self, p: &mut Plane<Writer<u16>>, [x, y]: [usize; 2], size: usize, across: u8) {
+        let (pass, plane) = (self.pass, self.plane);
+        let stride = self.maps.stride;
+        let level = self.edge_level(x, y, size);
+        let tx_map = self.tx_map;
         if level > 0 {
             let other = if pass == 0 {
                 TX_WIDTH_LOG2[tx_map[y * stride + x - 1] as usize]
@@ -162,7 +195,7 @@ impl Scan<'_> {
                 (3, _) => 8,
                 _ => 16,
             };
-            let edge = Edge::new(level, levels.h.lf_sharp, self.depth);
+            let edge = Edge::new(level, self.levels.h.lf_sharp, self.depth);
             let at = y * 4 * p.stride + x * 4;
             let step = if pass == 0 {
                 [1, p.stride]
@@ -214,26 +247,26 @@ fn select(mask: L, a: L, b: L) -> L {
 fn spread(a: L, b: L, high: L) -> L {
     std::array::from_fn(|i| (a[i] - b[i]).abs().max(high[i]))
 }
+#[inline(always)]
+fn neighbour([p, q]: [&[L; 7]; 2], i: i32, n: i32) -> L {
+    let i = i.clamp(-n - 1, n);
+    if i < 0 {
+        p[(-1 - i) as usize]
+    } else {
+        q[i as usize]
+    }
+}
 /// Average each of the `n` lines on both sides of an edge with those around
 /// it, the `2 * twice + 1` nearest of which count twice.
 #[inline(always)]
 fn average(
     [p, q]: [&[L; 7]; 2],
     [np, nq]: [&mut [L; 7]; 2],
-    n: i32,
-    twice: i32,
-    shift: u32,
+    (n, twice, shift): (i32, i32, u32),
     mask: L,
 ) {
     // Lines in order from the far left to the far right.
-    let line = |i: i32| {
-        let i = i.clamp(-n - 1, n);
-        if i < 0 {
-            p[(-1 - i) as usize]
-        } else {
-            q[i as usize]
-        }
-    };
+    let line = |i| neighbour([p, q], i, n);
     // Sum of the 2 * n + 1 nearest lines, starting left of the first.
     let mut near = [1 << shift >> 1; 4];
     for j in -2 * n - 1..0 {
@@ -325,13 +358,13 @@ vectorized! {
         }
         if flat != [0; 4] {
             if taps == 6 {
-                average([&p, &q], [&mut np, &mut nq], 2, 1, 3, flat);
+                average([&p, &q], [&mut np, &mut nq], (2,1,3), flat);
             } else {
-                average([&p, &q], [&mut np, &mut nq], 3, 0, 3, flat);
+                average([&p, &q], [&mut np, &mut nq], (3,0,3), flat);
             }
         }
         if flat2 != [0; 4] {
-            average([&p, &q], [&mut np, &mut nq], 6, 1, 4, flat2);
+            average([&p, &q], [&mut np, &mut nq], (6,1,4), flat2);
         }
         let n = if flat2 != [0; 4] { 6 } else if flat != [0; 4] { reach.min(4) - 1 } else { 2 };
         for i in 0..n {

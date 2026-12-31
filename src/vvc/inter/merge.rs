@@ -134,7 +134,7 @@ impl Worker<'_> {
     pub(super) fn whole(&mut self, u: &Cu, motion: Motion, refine: bool, flow: bool) {
         let p = self.s.parallel;
         if (u.x + u.w) >> p > u.x >> p && (u.y + u.h) >> p > u.y >> p {
-            remember(&mut self.recent, motion, Motion::same)
+            remember(&mut self.state.recent, motion, Motion::same)
         }
         self.store(u.area(), motion);
         self.plan = Plan::Whole {
@@ -201,7 +201,7 @@ impl Worker<'_> {
                 add!(m);
             }
         }
-        for (i, m) in self.recent.iter().rev().enumerate() {
+        for (i, m) in self.state.recent.iter().rev().enumerate() {
             if n + 1 >= most {
                 break;
             }

@@ -221,7 +221,7 @@ impl<'a> Paint<'a> {
         if self.b.lossless {
             transform::walsh(&mut t.values, out, stride, self.s.depth);
         } else {
-            transform::inverse(&mut t.values, at.tx, unit, out, stride, self.s.depth);
+            transform::inverse(&mut t.values, (at.tx, unit), (out, stride), self.s.depth);
         }
     }
 }

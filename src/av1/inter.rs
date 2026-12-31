@@ -111,67 +111,106 @@ fn distance_weights(first: i32, second: i32) -> [i32; 2] {
     [w[order] as i32, w[1 - order] as i32]
 }
 
+mod masks;
+impl Area {
+    fn sub(self, s: &Sequence) -> (usize, usize) {
+        if self.plane > 0 { (s.sx, s.sy) } else { (0, 0) }
+    }
+    fn overlap(self, above: bool, at: usize, step: usize, (sx, sy): (usize, usize)) -> Self {
+        let a = self;
+        if above {
+            Area {
+                x: (at * 4) >> sx,
+                w: a.w.min((step * 4) >> sx),
+                h: (a.h / 2).min(32 >> sy),
+                ..a
+            }
+        } else {
+            Area {
+                y: (at * 4) >> sy,
+                h: a.h.min((step * 4) >> sy),
+                w: (a.w / 2).min(32 >> sx),
+                ..a
+            }
+        }
+    }
+}
 impl Paint<'_> {
     pub fn predict_inter_block(&mut self) {
-        let b = &self.b;
-        let size = b.mi.size as usize;
-        let (row, col, mi, interintra) = (b.row, b.col, b.mi, b.interintra);
-        for plane in 0..1 + 2 * b.chroma as usize {
-            let (sx, sy) = if plane > 0 {
-                (self.s.sx, self.s.sy)
-            } else {
-                (0, 0)
-            };
-            let area = SUBSAMPLED_SIZE[size][sx][sy] as usize;
-            let (w, h) = (MI_W[area] as usize * 4, MI_H[area] as usize * 4);
-            let a = Area {
-                plane,
-                x: (col >> sx) * 4,
-                y: (row >> sy) * 4,
-                w,
-                h,
-            };
-            if let Some(mode) = interintra {
-                let b = &self.b;
-                let place = Place {
-                    plane,
-                    x: a.x,
-                    y: a.y,
-                    w,
-                    h,
-                    left: if plane == 0 { b.left } else { b.left_uv },
-                    above: if plane == 0 { b.up } else { b.up_uv },
-                };
-                self.predict_intra(place, mode);
+        for plane in 0..1 + 2 * self.b.chroma as usize {
+            let a = self.inter_area(plane);
+            if let Some(mode) = self.b.interintra {
+                self.mixed_intra(a, mode);
             }
-            // Chroma of narrow blocks follows the motion of all of them.
-            let (nx, ny) = (
-                (sx == 1 && self.b.w4 == 1) as usize,
-                (sy == 1 && self.b.h4 == 1) as usize,
-            );
-            let split = nx + ny > 0
-                && (0..=ny).all(|r| (0..=nx).all(|c| self.at(row - r, col - c).refs[0] > 0));
-            if split {
-                for r in 0..=ny {
-                    for c in 0..=nx {
-                        let mi = *self.at(row - ny + r, col - nx + c);
-                        let (w, h) = (w >> nx, h >> ny);
-                        let part = Area {
-                            x: a.x + c * w,
-                            y: a.y + r * h,
-                            w,
-                            h,
-                            ..a
-                        };
-                        self.predict_area(part, &mi);
-                    }
-                }
-            } else {
-                self.predict_area(a, &mi);
-            }
+            self.motion_parts(a);
             if self.b.motion == Motion::Overlapped {
                 self.overlap(a);
             }
+        }
+    }
+
+    fn inter_area(&self, plane: usize) -> Area {
+        let b = &self.b;
+        let size = b.mi.size as usize;
+        let (row, col) = (b.row, b.col);
+        let (sx, sy) = if plane > 0 {
+            (self.s.sx, self.s.sy)
+        } else {
+            (0, 0)
+        };
+        let area = SUBSAMPLED_SIZE[size][sx][sy] as usize;
+        let (w, h) = (MI_W[area] as usize * 4, MI_H[area] as usize * 4);
+        Area {
+            plane,
+            x: (col >> sx) * 4,
+            y: (row >> sy) * 4,
+            w,
+            h,
+        }
+    }
+    fn mixed_intra(&mut self, a: Area, mode: u8) {
+        let Area { plane, w, h, .. } = a;
+        let b = &self.b;
+        let place = Place {
+            plane,
+            x: a.x,
+            y: a.y,
+            w,
+            h,
+            left: if plane == 0 { b.left } else { b.left_uv },
+            above: if plane == 0 { b.up } else { b.up_uv },
+        };
+        self.predict_intra(place, mode);
+    }
+    // Chroma of narrow blocks follows the motion of all of them.
+
+    fn motion_parts(&mut self, a: Area) {
+        let (sx, sy) = a.sub(self.s);
+        let (w, h) = (a.w, a.h);
+        let (row, col, mi) = (self.b.row, self.b.col, self.b.mi);
+        let (nx, ny) = (
+            (sx == 1 && self.b.w4 == 1) as usize,
+            (sy == 1 && self.b.h4 == 1) as usize,
+        );
+        let split = nx + ny > 0
+            && (0..=ny).all(|r| (0..=nx).all(|c| self.at(row - r, col - c).refs[0] > 0));
+        if split {
+            for r in 0..=ny {
+                for c in 0..=nx {
+                    let mi = *self.at(row - ny + r, col - nx + c);
+                    let (w, h) = (w >> nx, h >> ny);
+                    let part = Area {
+                        x: a.x + c * w,
+                        y: a.y + r * h,
+                        w,
+                        h,
+                        ..a
+                    };
+                    self.predict_area(part, &mi);
+                }
+            }
+        } else {
+            self.predict_area(a, &mi);
         }
     }
     fn predict_area(&mut self, a: Area, mi: &Mi) {
@@ -184,7 +223,7 @@ impl Paint<'_> {
                 _ => To::Picture,
             };
             match self.warp_model(a, mi.refs[list]) {
-                Some((model, shear)) => self.warp(a, mi.refs[list], &model, shear, to),
+                Some(model) => self.warp(a, mi.refs[list], model, to),
                 None => self.motion(a, mi, list, to),
             }
         }
@@ -196,45 +235,17 @@ impl Paint<'_> {
     fn blend_predictions(&mut self, a: Area, mi: &Mi, interintra: bool) {
         let Area { plane, x, y, w, h } = a;
         let depth = self.s.depth;
-        let (sx, sy) = if plane > 0 {
-            (self.s.sx, self.s.sy)
-        } else {
-            (0, 0)
-        };
         // Fractional bits left in compound predictions.
         let post = if depth == 12 { 2 } else { 4 };
         let max = (1 << depth) - 1;
+
+        let sub = self.build_mask(a, interintra, post);
         let t = &mut self.t.inter;
         let p = &mut self.planes[plane];
         let stride = p.stride;
         let out = p.from(x, y);
-        let [p0, p1] = &t.pred;
         let b = &self.b;
-        let size = b.mi.size as usize;
-        let wedge = |mask: &mut [u8]| {
-            let m = &WEDGES[size][b.wedge_sign][b.wedge];
-            for (o, m) in mask.chunks_mut(ROW).zip(m.chunks_exact(w)) {
-                o[..w].copy_from_slice(m);
-            }
-        };
         if interintra {
-            let whole = b.compound == Compound::Wedge;
-            if whole && plane == 0 {
-                wedge(&mut t.mask);
-            } else if !whole {
-                let scale = ROW / w.max(h);
-                for (i, m) in t.mask.chunks_mut(ROW).take(h).enumerate() {
-                    for (j, m) in m[..w].iter_mut().enumerate() {
-                        *m = match b.interintra {
-                            Some(modes::V) => II_WEIGHTS[i * scale],
-                            Some(modes::H) => II_WEIGHTS[j * scale],
-                            Some(modes::SMOOTH) => II_WEIGHTS[i.min(j) * scale],
-                            _ => 32,
-                        };
-                    }
-                }
-            }
-            let sub = if whole { [sx, sy] } else { [0; 2] };
             blend_intra(out, stride, w, h, &t.single, &t.mask, sub);
         } else {
             match b.compound {
@@ -246,91 +257,66 @@ impl Paint<'_> {
                     let weights = distance_weights(d(0), d(1));
                     average((out, stride), [w, h], &t.pred, weights, post + 4, max);
                 }
-                kind => {
-                    if plane == 0 && kind == Compound::Wedge {
-                        wedge(&mut t.mask);
-                    } else if plane == 0 {
-                        let shift = depth as u32 - 8 + post;
-                        difference(&mut t.mask, w, h, p0, p1, shift, b.mask_inverse);
-                    }
-                    blend(
-                        (out, stride),
-                        [w, h],
-                        &t.pred,
-                        &t.mask,
-                        [sx, sy],
-                        post + 6,
-                        max,
-                    );
-                }
+
+                _ => blend((out, stride), [w, h], &t.pred, &t.mask, sub, post + 6, max),
             }
         }
     }
     /// Blend with the motion of the blocks above and to the left.
     fn overlap(&mut self, a: Area) {
         let b = &self.b;
-        let (row, col, w4, h4, size) = (b.row, b.col, b.w4, b.h4, b.mi.size as usize);
-        let (sx, sy) = if a.plane > 0 {
-            (self.s.sx, self.s.sy)
-        } else {
-            (0, 0)
-        };
-        let (up, left) = (b.up, b.left);
-        for pass in 0..2 {
-            let above = pass == 0;
-            let area = SUBSAMPLED_SIZE[size][sx][sy];
-            if above && (!up || area < 3) || !above && !left {
-                continue;
-            }
-            let (mut at, end, limit) = if above {
-                (col, (col + w4).min(self.h.mi_cols), MI_WIDTH_LOG2[size])
-            } else {
-                (row, (row + h4).min(self.h.mi_rows), MI_HEIGHT_LOG2[size])
-            };
-            let mut left = limit.min(4);
-            while left > 0 && at < end {
-                let mi = if above {
-                    *self.at(row - 1, at | 1)
-                } else {
-                    *self.at(at | 1, col - 1)
-                };
-                let step = if above { MI_W } else { MI_H }[mi.size as usize].clamp(2, 16) as usize;
-                if mi.refs[0] > 0 {
-                    left -= 1;
-                    let part = if above {
-                        Area {
-                            x: (at * 4) >> sx,
-                            w: a.w.min((step * 4) >> sx),
-                            h: (a.h / 2).min(32 >> sy),
-                            ..a
-                        }
-                    } else {
-                        Area {
-                            y: (at * 4) >> sy,
-                            h: a.h.min((step * 4) >> sy),
-                            w: (a.w / 2).min(32 >> sx),
-                            ..a
-                        }
-                    };
-                    self.motion(part, &mi, 0, To::Single);
-                    let n = if above { part.h } else { part.w };
-                    let mask = OVERLAP[n.ilog2() as usize - 1];
-                    let p = &mut self.planes[a.plane];
-                    let stride = p.stride;
-                    let out = p.from(part.x, part.y);
-                    blend_overlap(
-                        out,
-                        stride,
-                        part.w,
-                        part.h,
-                        &self.t.inter.single,
-                        mask,
-                        above,
-                    );
-                }
-                at += step;
-            }
+
+        let (sx, sy) = a.sub(self.s);
+        let area = SUBSAMPLED_SIZE[b.mi.size as usize][sx][sy];
+        let (above, left) = (b.up && area >= 3, b.left);
+        if above {
+            self.overlap_pass(a, true);
         }
+        if left {
+            self.overlap_pass(a, false);
+        }
+    }
+    fn overlap_pass(&mut self, a: Area, above: bool) {
+        let b = &self.b;
+        let (row, col, w4, h4, size) = (b.row, b.col, b.w4, b.h4, b.mi.size as usize);
+        let (mut at, end, limit) = if above {
+            (col, (col + w4).min(self.h.mi_cols), MI_WIDTH_LOG2[size])
+        } else {
+            (row, (row + h4).min(self.h.mi_rows), MI_HEIGHT_LOG2[size])
+        };
+        let mut left = limit.min(4);
+        while left > 0 && at < end {
+            let mi = if above {
+                *self.at(row - 1, at | 1)
+            } else {
+                *self.at(at | 1, col - 1)
+            };
+            let step = if above { MI_W } else { MI_H }[mi.size as usize].clamp(2, 16) as usize;
+            if mi.refs[0] > 0 {
+                left -= 1;
+
+                let part = a.overlap(above, at, step, a.sub(self.s));
+                self.overlap_part(part, &mi, above);
+            }
+            at += step;
+        }
+    }
+    fn overlap_part(&mut self, part: Area, mi: &Mi, above: bool) {
+        self.motion(part, mi, 0, To::Single);
+        let n = if above { part.h } else { part.w };
+        let mask = OVERLAP[n.ilog2() as usize - 1];
+        let p = &mut self.planes[part.plane];
+        let stride = p.stride;
+        let out = p.from(part.x, part.y);
+        blend_overlap(
+            out,
+            stride,
+            part.w,
+            part.h,
+            &self.t.inter.single,
+            mask,
+            above,
+        );
     }
 }
 

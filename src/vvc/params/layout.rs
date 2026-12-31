@@ -42,23 +42,7 @@ impl Layout {
             slices: vec![],
         };
         let t = p.partition.as_ref().unwrap_or(&whole);
-        let col_edges = edges(&spread(cols, &t.cols)?);
-        let row_edges = edges(&spread(rows, &t.rows)?);
-        let starts = |list: &[usize], n: usize| -> Vec<usize> {
-            (0..=n)
-                .map(|i| *list.iter().rfind(|&&v| v <= i).unwrap_or(&0))
-                .collect()
-        };
-        let mut l = Self {
-            cols,
-            rows,
-            left: starts(&col_edges, cols),
-            top: starts(&row_edges, rows),
-            col_edges,
-            row_edges,
-            rectangles: t.rectangles,
-            ..Default::default()
-        };
+        let mut l = Self::grid(t, cols, rows)?;
         if t.rectangles && t.single {
             for sub in &s.subpictures {
                 let list = l.single(sub, s.subpictures.len() == 1)?;
@@ -68,6 +52,26 @@ impl Layout {
             l.rectangles(t)?;
         }
         l.index(s)?;
+        Some(l)
+    }
+    fn grid(t: &Partition, cols: usize, rows: usize) -> Option<Self> {
+        let col_edges = edges(&spread(cols, &t.cols)?);
+        let row_edges = edges(&spread(rows, &t.rows)?);
+        let starts = |list: &[usize], n: usize| -> Vec<usize> {
+            (0..=n)
+                .map(|i| *list.iter().rfind(|&&v| v <= i).unwrap_or(&0))
+                .collect()
+        };
+        let l = Self {
+            cols,
+            rows,
+            left: starts(&col_edges, cols),
+            top: starts(&row_edges, rows),
+            col_edges,
+            row_edges,
+            rectangles: t.rectangles,
+            ..Default::default()
+        };
         Some(l)
     }
     fn append(&self, list: &mut Vec<u32>, x: [usize; 2], y: [usize; 2]) {
@@ -96,14 +100,29 @@ impl Layout {
                 // Rows of a single tile.
                 self.append(&mut list, [x, x + w], [y, y + h])
             } else {
-                for j in (0..tiles_y).filter(|&j| cy[j] >= y && cy[j] < y + h) {
-                    for i in (0..tiles_x).filter(|&i| cx[i] >= x && cx[i] < x + w) {
-                        self.append(&mut list, [cx[i], cx[i + 1]], [cy[j], cy[j + 1]])
-                    }
-                }
+                self.selected_tiles(&mut list, sub.area)
             }
         }
         Some(list)
+    }
+    fn selected_tiles(&self, list: &mut Vec<u32>, [x, y, w, h]: [usize; 4]) {
+        let (cx, cy) = (&self.col_edges, &self.row_edges);
+        let (tiles_x, tiles_y) = (cx.len() - 1, cy.len() - 1);
+        for j in (0..tiles_y).filter(|&j| cy[j] >= y && cy[j] < y + h) {
+            for i in (0..tiles_x).filter(|&i| cx[i] >= x && cx[i] < x + w) {
+                self.append(list, [cx[i], cx[i + 1]], [cy[j], cy[j + 1]])
+            }
+        }
+    }
+    fn rectangle_tiles(&self, (x, y): (usize, usize), r: &Rectangle) -> Vec<u32> {
+        let (cx, cy) = (&self.col_edges, &self.row_edges);
+        let mut list = vec![];
+        for j in y..y + r.h {
+            for i in x..x + r.w {
+                self.append(&mut list, [cx[i], cx[i + 1]], [cy[j], cy[j + 1]])
+            }
+        }
+        list
     }
     fn rectangles(&mut self, t: &Partition) -> Option<()> {
         let (cx, cy) = (&self.col_edges, &self.row_edges);
@@ -114,12 +133,7 @@ impl Layout {
                 return None;
             }
             if r.heights.is_empty() {
-                let mut list = vec![];
-                for j in y..y + r.h {
-                    for i in x..x + r.w {
-                        self.append(&mut list, [cx[i], cx[i + 1]], [cy[j], cy[j + 1]])
-                    }
-                }
+                let list = self.rectangle_tiles((x, y), r);
                 self.slices.push(list);
                 continue;
             }

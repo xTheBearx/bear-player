@@ -8,8 +8,8 @@ impl Tile<'_, '_> {
         if h.intrabc {
             return;
         }
-        for plane in 0..self.s.planes() {
-            if h.lr_type[plane] == NONE {
+        for (plane, &kind) in h.lr_type.iter().enumerate().take(self.s.planes()) {
+            if kind == NONE {
                 continue;
             }
             self.restore_plane(r, c, n, plane);

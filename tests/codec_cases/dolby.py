@@ -10,21 +10,7 @@ from hybrid import checksum
 from .reference import STEREO
 
 
-def channels(rig):
-    # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
-    # interval. The custom map starts after chanmape at bit 52 of stream 1.
-    raw=base64.decodebytes(
-        (Path(__file__).parents[1]/"fixtures"/"dependent.eac3.b64").read_bytes()
-    )
-    core,dep=raw[:768],raw[768:]
-    def mapped(mask,stream=0):
-        bits=int.from_bytes(dep,"big")
-        shift=len(dep)*8-68
-        bits=(bits&~(65535<<shift))|(mask<<shift)
-        data=bytearray(bits.to_bytes(len(dep),"big"))
-        data[2]|=stream<<3
-        return checksum(data)
-    assert mapped(512)==dep
+def _block_offsets(rig, core):
     # E.1.3.2.27. Repackage the stereo core with block offsets just
     # below, at and above the 512-word boundary.
     original=f"{int.from_bytes(core,'big'):0{len(core)*8}b}"
@@ -50,6 +36,27 @@ def channels(rig):
         assert max(abs(x-y) for x,y in zip(pcm,ref))<0.002
         rig.example("seek",name)
     print("E-AC-3 variable-width block offsets and seeking OK")
+    return original
+
+
+def _restore_transient(plain, actual, onset, extension):
+    expected=plain[:]
+    pn=256+onset%256
+    for base in range(0,len(plain)//2,4*1536):
+        start=base+onset-pn-extension-256
+        source=base+onset-512-2*pn
+        for j in range(base+onset-start):
+            fade=min(j/255,(base+onset-start-j-1)/127,1)
+            weight=math.sin(math.pi*fade/2)**2
+            expected[2*(start+j)]=(
+                plain[2*(start+j)]*(1-weight)
+                +plain[2*(source+j)]*weight
+            )
+    assert max(abs(x-y) for x,y in zip(plain,expected))>0.01
+    assert max(abs(x-y) for x,y in zip(actual,expected))<0.002
+
+
+def _transient(rig, core, original):
     # E.2.7. Signal a left-channel onset in a later frame. Compare to
     # a separate time-domain reconstruction using the original stereo PCM.
     onset,extension=3972,72
@@ -66,24 +73,14 @@ def channels(rig):
     plain=array.array("f",rig.example("pcm","plain.eac3"))
     actual=array.array("f",rig.example("pcm",name))
     assert len(actual)==len(plain)==20*1536*2
-    expected=plain[:]
-    pn=256+onset%256
-    for base in range(0,len(plain)//2,4*1536):
-        start=base+onset-pn-extension-256
-        source=base+onset-512-2*pn
-        for j in range(base+onset-start):
-            fade=min(j/255,(base+onset-start-j-1)/127,1)
-            weight=math.sin(math.pi*fade/2)**2
-            expected[2*(start+j)]=(
-                plain[2*(start+j)]*(1-weight)
-                +plain[2*(source+j)]*weight
-            )
-    assert max(abs(x-y) for x,y in zip(plain,expected))>0.01
-    assert max(abs(x-y) for x,y in zip(actual,expected))<0.002
+    _restore_transient(plain, actual, onset, extension)
     rig.ff("-i",name,"-c","copy",name+".mkv")
     assert rig.example("pcm",name+".mkv")==actual.tobytes()
     rig.example("seek",name,name+".mkv")
     print("E-AC-3 transient pre-noise correction across frames and seeks OK")
+
+
+def _dependent_mix(rig, core, mapped):
     for mask in (512,40960):
         name=f"dependent-{mask}.eac3"
         (rig.root/name).write_bytes((core+mapped(mask))*8)
@@ -97,6 +94,26 @@ def channels(rig):
         rig.ff("-i",name,"-c","copy",name+".mkv")
         assert rig.example("pcm",name+".mkv")==pcm.tobytes()
         rig.example("seek",name,name+".mkv")
+
+
+def channels(rig):
+    # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
+    # interval. The custom map starts after chanmape at bit 52 of stream 1.
+    raw=base64.decodebytes(
+        (Path(__file__).parents[1]/"fixtures"/"dependent.eac3.b64").read_bytes()
+    )
+    core,dep=raw[:768],raw[768:]
+    def mapped(mask,stream=0):
+        bits=int.from_bytes(dep,"big")
+        shift=len(dep)*8-68
+        bits=(bits&~(65535<<shift))|(mask<<shift)
+        data=bytearray(bits.to_bytes(len(dep),"big"))
+        data[2]|=stream<<3
+        return checksum(data)
+    assert mapped(512)==dep
+    original = _block_offsets(rig, core)
+    _transient(rig, core, original)
+    _dependent_mix(rig, core, mapped)
     (rig.root/"anchors.eac3").write_bytes(raw*258)
     rig.example("seek","anchors.eac3")
     for invalid in [dep,core+dep[:-1],core+mapped(32768)]:
@@ -118,6 +135,16 @@ def _check_spectral_energy(a, ref):
         ref = [x - y for x, y in zip(ref, ref[1:])]
 
 
+def _spectral_noise(rig, name, spectral, noisy):
+    data = bytearray(spectral)
+    if noisy:
+        # Change the five-bit blend field from 31 to zero.
+        assert data[13] >> 3 == 31
+        data[13] &= 7
+        data = checksum(data)
+    (rig.root / name).write_bytes(data * 8)
+
+
 def _spectral(rig):
     # Single mono E-AC-3 interval built from a 6600 Hz tone. SPX copies
     # bins starting at 61 into 133..229 and crosses one source wrap.
@@ -128,13 +155,7 @@ def _spectral(rig):
     )
     for noisy in (False, True):
         name = f"spectral-{noisy}.eac3"
-        data = bytearray(spectral)
-        if noisy:
-            # Change the five-bit blend field from 31 to zero.
-            assert data[13] >> 3 == 31
-            data[13] &= 7
-            data = checksum(data)
-        (rig.root / name).write_bytes(data * 8)
+        _spectral_noise(rig, name, spectral, noisy)
         output = rig.example("pcm", name)
         assert output == rig.example("pcm", name)
         a = array.array("f", output)[::2]
@@ -211,6 +232,67 @@ def coupling(rig):
     print("Enhanced coupling, gain ratios and coordinate reuse OK")
 
 
+def _stereo_rates(rig, codec):
+    for hz in (32000,44100,48000):
+        name=f"pair-{hz}.{codec}"
+        rig.ff(
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=0.5*sin(440*2*PI*t)|"
+            f"0.3*sin(660*2*PI*t):s={hz}:d=0.6",
+            "-c:a",
+            codec,
+            "-b:a",
+            "192k",
+            name,
+        )
+        rig.compare_audio(name)
+        rig.example("seek",name)
+    return name
+
+
+def _stereo_streams(rig, codec, name):
+    for fmt in ("matroska","mpegts"):
+        mux=codec+"."+fmt
+        rig.ff(
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=160x120:d=0.6",
+            "-i",
+            name,
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-c:a",
+            "copy",
+            "-f",
+            fmt,
+            mux,
+        )
+        rig.example("seek",mux)
+
+
+def _surround(rig, codec):
+    surround="six."+codec
+    rig.ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "aevalsrc=sin(440*2*PI*t)*0.4:s=48000:d=0.6",
+        "-ac",
+        "6",
+        "-b:a",
+        "448k",
+        "-c:a",
+        codec,
+        surround,
+    )
+    rig.example("seek",surround)
+
+
 def hybrid_audio(rig):
     from hybrid import packet as hybrid_packet
     for snr,pointers in [
@@ -228,54 +310,6 @@ def hybrid_audio(rig):
             rig.example("seek",name)
     print("E-AC-3 adaptive hybrid transform, vector and all gain modes OK")
     for codec in ("ac3","eac3"):
-        for hz in (32000,44100,48000):
-            name=f"pair-{hz}.{codec}"
-            rig.ff(
-                "-f",
-                "lavfi",
-                "-i",
-                "aevalsrc=0.5*sin(440*2*PI*t)|"
-                f"0.3*sin(660*2*PI*t):s={hz}:d=0.6",
-                "-c:a",
-                codec,
-                "-b:a",
-                "192k",
-                name,
-            )
-            rig.compare_audio(name)
-            rig.example("seek",name)
-        for fmt in ("matroska","mpegts"):
-            mux=codec+"."+fmt
-            rig.ff(
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=160x120:d=0.6",
-                "-i",
-                name,
-                "-c:v",
-                "libx264",
-                "-bf",
-                "0",
-                "-c:a",
-                "copy",
-                "-f",
-                fmt,
-                mux,
-            )
-            rig.example("seek",mux)
-        surround="six."+codec
-        rig.ff(
-            "-f",
-            "lavfi",
-            "-i",
-            "aevalsrc=sin(440*2*PI*t)*0.4:s=48000:d=0.6",
-            "-ac",
-            "6",
-            "-b:a",
-            "448k",
-            "-c:a",
-            codec,
-            surround,
-        )
-        rig.example("seek",surround)
+        name = _stereo_rates(rig, codec)
+        _stereo_streams(rig, codec, name)
+        _surround(rig, codec)

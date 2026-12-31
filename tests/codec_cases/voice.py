@@ -139,18 +139,23 @@ def _adaptive_filters(rig,stem,settings,errors):
             _verify_copy(rig,key)
 
 
+def _adaptive_cases(rate):
+    cases = [
+        (m, False)
+        for m in (range(3, 20) if rate in (8000, 16000) else [17, 18, 19])
+    ]
+    if rate in (8000, 16000):
+        cases.extend((m, True) for m in (17, 18, 19))
+    return cases
+
+
 def adaptive(rig):
     # Adaptive speech. Cases 17–19 mix frame types, including fixed
     # speech, and seeks across both checkpoint boundaries.
     sustained_errors=[]
     transient_errors=[]
     for rate in [8000,11025,12000,16000,22050]:
-        cases = [
-            (m, False)
-            for m in (range(3, 20) if rate in (8000, 16000) else [17, 18, 19])
-        ]
-        if rate in (8000,16000):
-            cases.extend((m,True) for m in (17,18,19))
+        cases = _adaptive_cases(rate)
         for mode,sustained in cases:
             stem=f"pitch-{rate}-{mode}"+("-sustained" if sustained else "")
             _write_voice(rig,stem,rate,_adaptive_data(rate,mode,sustained))
@@ -175,6 +180,19 @@ def _offset_blocks(rng,off):
     return bits
 
 
+def _relative_pitch(case, first, span, k):
+    pitch = (
+        100
+        if case == "steady"
+        else first + k % 10
+        if case == "low"
+        else 60 + (k * 3) % 80
+    )
+    if case == "high":
+        pitch = first + span - 1 - (k % 15)
+    return pitch
+
+
 def _offset_data(rate,case,sustained):
     rng=random.Random(987)
     data=bytearray()
@@ -186,15 +204,7 @@ def _offset_data(rate,case,sustained):
         for j in range(3):
             k=3*i+j
             bits+=_spectral_index(rng,rate>=16000,sustained)
-            pitch = (
-                100
-                if case == "steady"
-                else first + k % 10
-                if case == "low"
-                else 60 + (k * 3) % 80
-            )
-            if case=="high":
-                pitch=first+span-1-(k%15)
+            pitch = _relative_pitch(case, first, span, k)
             if case=="mixed" and k%5==2:
                 bits+="01"+f"{20:08b}{32:06b}{87:08b}{32:06b}"
                 continue

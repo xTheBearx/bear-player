@@ -3,13 +3,7 @@
 import struct
 
 
-def make_disc(root):
-    video = (root / "audio.vob").read_bytes()
-    sectors, rem = divmod(len(video), 2048)
-    assert not rem and sectors >= 4
-    cut = sectors // 2
-    (root / "VTS_01_1.VOB").write_bytes(video[: 2048 * cut])
-    (root / "VTS_01_2.VOB").write_bytes(video[2048 * cut :])
+def _title_table(root):
     vmg = bytearray(4096)
     vmg[:12] = b"DVDVIDEO-VMG"
     struct.pack_into(">I", vmg, 0xC4, 1)
@@ -18,19 +12,9 @@ def make_disc(root):
     vmg[2062:2064] = bytes([99, 1])
     vmg[2074:2076] = bytes([1, 1])
     (root / "VIDEO_TS.IFO").write_bytes(vmg)
-    vts = bytearray(6144)
-    vts[:12] = b"DVDVIDEO-VTS"
-    struct.pack_into(">II", vts, 0xC8, 1, 2)
-    struct.pack_into(">H2xIIHHHH", vts, 2048, 1, 19, 12, 1, 1, 1, 2)
-    struct.pack_into(">H2xI4xI", vts, 4096, 1, 511, 16)
-    pgc = 4112
-    struct.pack_into(">BB", vts, pgc + 2, 2, 2)
-    struct.pack_into(">HH", vts, pgc + 0xE6, 236, 238)
-    vts[pgc + 236 : pgc + 238] = bytes([1, 2])
-    for k, (start, end) in enumerate([(0, cut), (cut, sectors)]):
-        struct.pack_into(
-            ">4xII8xI", vts, pgc + 238 + 24 * k, 0x45, start, end - 1
-        )
+
+
+def _menu(root, vts):
     # First menu language, one chain. Copy PTTN into GPRM0 and
     # branch to the return jump when the current chapter exceeds one.
     struct.pack_into(">I", vts, 0xD0, 3)
@@ -48,6 +32,9 @@ def make_disc(root):
     menu[276:308] = commands
     vts.extend(menu)
     (root / "VTS_01_0.IFO").write_bytes(vts)
+
+
+def _navigation(root):
     nav = bytearray(2048)
     nav[38:45] = bytes([0, 0, 1, 0xBF, 3, 0xD4, 0])
     nav[0x8E] = 1
@@ -65,9 +52,32 @@ def make_disc(root):
     (root / "VIDEO_TS.VOB").write_bytes(nav)
 
 
-def make_angles(root):
-    """Two chapters each contain two independently stored camera angles."""
-    make_disc(root)
+def make_disc(root):
+    video = (root / "audio.vob").read_bytes()
+    sectors, rem = divmod(len(video), 2048)
+    assert not rem and sectors >= 4
+    cut = sectors // 2
+    (root / "VTS_01_1.VOB").write_bytes(video[: 2048 * cut])
+    (root / "VTS_01_2.VOB").write_bytes(video[2048 * cut :])
+    _title_table(root)
+    vts = bytearray(6144)
+    vts[:12] = b"DVDVIDEO-VTS"
+    struct.pack_into(">II", vts, 0xC8, 1, 2)
+    struct.pack_into(">H2xIIHHHH", vts, 2048, 1, 19, 12, 1, 1, 1, 2)
+    struct.pack_into(">H2xI4xI", vts, 4096, 1, 511, 16)
+    pgc = 4112
+    struct.pack_into(">BB", vts, pgc + 2, 2, 2)
+    struct.pack_into(">HH", vts, pgc + 0xE6, 236, 238)
+    vts[pgc + 236 : pgc + 238] = bytes([1, 2])
+    for k, (start, end) in enumerate([(0, cut), (cut, sectors)]):
+        struct.pack_into(
+            ">4xII8xI", vts, pgc + 238 + 24 * k, 0x45, start, end - 1
+        )
+    _menu(root, vts)
+    _navigation(root)
+
+
+def _angle_files(root):
     first = (root / "audio.vob").read_bytes()
     second = (root / "second.vob").read_bytes()
     assert len(second) % 2048 == 0
@@ -77,6 +87,13 @@ def make_angles(root):
     vmg = bytearray(manager.read_bytes())
     vmg[2069] = 2
     manager.write_bytes(vmg)
+    return first, second
+
+
+def make_angles(root):
+    """Two chapters each contain two independently stored camera angles."""
+    make_disc(root)
+    first, second = _angle_files(root)
     path = root / "VTS_01_0.IFO"
     vts = bytearray(path.read_bytes())
     pgc = 4112
@@ -105,9 +122,7 @@ def make_angles(root):
     path.write_bytes(vts)
 
 
-def interleave(root):
-    """Patch the DVD muxer's empty DSI fields and alternate camera units."""
-    make_angles(root)
+def _camera_units(root):
     units = []
     for name in ("audio.vob", "second.vob"):
         data = (root / name).read_bytes()
@@ -123,39 +138,66 @@ def interleave(root):
                 for a, b in zip(starts, starts[1:] + [len(data)])
             ]
         )
-    path = root / "VTS_01_0.IFO"
-    vts = bytearray(path.read_bytes())
-    output = bytearray()
+    return units
+
+
+def _append_unit(output, vts, position, unit):
+    chapter, i, angle = position
+    cell = 2 * chapter + angle
+    offset = 4112 + 238 + 24 * cell
+    vts[offset] |= 4
+    sector = len(output) // 2048
+    if i == 0:
+        struct.pack_into(">I", vts, offset + 8, sector)
+    struct.pack_into(
+        ">II", unit, 1031 + 4, sector, len(unit) // 2048 - 1
+    )
+    struct.pack_into(
+        ">HBB", unit, 1031 + 24, angle + 1, 0, chapter + 1
+    )
+    output.extend(unit)
+    struct.pack_into(
+        ">I", vts, offset + 20, len(output) // 2048 - 1
+    )
+
+
+def _interleaved_video(units, output, vts):
     for chapter in range(2):
         pieces = [
             u[: len(u) // 2] if chapter == 0 else u[len(u) // 2 :]
             for u in units
         ]
-        for i in range(max(map(len, pieces))):
-            for angle, group in enumerate(pieces):
-                if i >= len(group):
-                    continue
-                unit = group[i]
-                cell = 2 * chapter + angle
-                offset = 4112 + 238 + 24 * cell
-                vts[offset] |= 4
-                sector = len(output) // 2048
-                if i == 0:
-                    struct.pack_into(">I", vts, offset + 8, sector)
-                struct.pack_into(
-                    ">II", unit, 1031 + 4, sector, len(unit) // 2048 - 1
-                )
-                struct.pack_into(
-                    ">HBB", unit, 1031 + 24, angle + 1, 0, chapter + 1
-                )
-                output.extend(unit)
-                struct.pack_into(
-                    ">I", vts, offset + 20, len(output) // 2048 - 1
-                )
-    cut = len(output) // 4096 * 2048
-    (root / "VTS_01_1.VOB").write_bytes(output[:cut])
-    (root / "VTS_01_2.VOB").write_bytes(output[cut:])
-    path.write_bytes(vts)
+        for i, angle, unit in _angle_order(pieces):
+            _append_unit(output, vts, (chapter, i, angle), unit)
+
+
+def _angle_order(pieces):
+    for i in range(max(map(len, pieces))):
+        for angle, group in enumerate(pieces):
+            if i < len(group):
+                yield i, angle, group[i]
+
+
+def _highlight(backdrop, menu):
+    backdrop[0xBB] |= 0x40
+    backdrop[0xA3:0xA7] = bytes.fromhex("001000f0")
+    spu = bytes.fromhex(
+        "001e0006 9090 00000006 01 033210 040000 05010011008009 0600040005 ff"
+    )
+    assert len(spu) == 30
+    packet = bytes.fromhex("000001bd002280000020") + spu
+    padding = 2048 - 14 - len(packet) - 6
+    pack = (
+        backdrop[:14]
+        + packet
+        + bytes.fromhex("000001be")
+        + struct.pack(">H", padding)
+    )
+    backdrop[2048:2048] = pack + bytes([255]) * padding
+    menu.write_bytes(backdrop)
+
+
+def _interleaved_menu(root, path, vts):
     # Give the interleaved fixture an authored MPEG menu picture. The
     # second and third commands are hidden at playback time zero.
     menu = root / "VTS_01_0.VOB"
@@ -173,22 +215,10 @@ def interleave(root):
     palette = 3 * 2048 + 32 + 0xA4 + 4
     vts[palette : palette + 4] = bytes([0, 235, 128, 128])
     path.write_bytes(vts)
-    backdrop[0xBB] |= 0x40
-    backdrop[0xA3:0xA7] = bytes.fromhex("001000f0")
-    spu = bytes.fromhex(
-        "001e0006 9090 00000006 01 033210 040000 05010011008009 0600040005 ff"
-    )
-    assert len(spu) == 30
-    packet = bytes.fromhex("000001bd002280000020") + spu
-    padding = 2048 - 14 - len(packet) - 6
-    pack = (
-        backdrop[:14]
-        + packet
-        + bytes.fromhex("000001be")
-        + struct.pack(">H", padding)
-    )
-    backdrop[2048:2048] = pack + bytes([255]) * padding
-    menu.write_bytes(backdrop)
+    _highlight(backdrop, menu)
+
+
+def _title_branch(root, vts, output, cut):
     # Separate title set with two chapter maps. Its post-command jumps
     # to chapter two of the second title using JumpVTS_PTT.
     branch = bytearray(vts)
@@ -199,3 +229,19 @@ def interleave(root):
     (root / "VTS_02_0.IFO").write_bytes(branch)
     (root / "VTS_02_1.VOB").write_bytes(output[:cut])
     (root / "VTS_02_2.VOB").write_bytes(output[cut:])
+
+
+def interleave(root):
+    """Patch the DVD muxer's empty DSI fields and alternate camera units."""
+    make_angles(root)
+    units = _camera_units(root)
+    path = root / "VTS_01_0.IFO"
+    vts = bytearray(path.read_bytes())
+    output = bytearray()
+    _interleaved_video(units, output, vts)
+    cut = len(output) // 4096 * 2048
+    (root / "VTS_01_1.VOB").write_bytes(output[:cut])
+    (root / "VTS_01_2.VOB").write_bytes(output[cut:])
+    path.write_bytes(vts)
+    _interleaved_menu(root, path, vts)
+    _title_branch(root, vts, output, cut)

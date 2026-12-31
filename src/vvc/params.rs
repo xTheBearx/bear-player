@@ -176,24 +176,28 @@ impl List {
             l.header = r.flag()?
         }
         for i in 0..count {
-            let entry = if s.layered && r.flag()? {
-                r.ue()?;
-                Entry::Layer
-            } else if !s.long || r.flag()? {
-                let size = r.ue()?;
-                if size >= 1 << 15 {
-                    return None;
-                }
-                let size = size as i32 + i32::from(!(i != 0 && (s.weight[0] || s.weight[1])));
-                Entry::Short(if size > 0 && r.flag()? { -size } else { size })
-            } else if l.header {
-                Entry::Long(None)
-            } else {
-                Entry::Long(Some(r.get(s.bits)? as i32))
-            };
+            let entry = l.read_entry(r, s, i)?;
             l.entries.push(entry)
         }
         Some(l)
+    }
+    fn read_entry(&self, r: &mut Bits, s: &Sequence, i: usize) -> Option<Entry> {
+        let entry = if s.layered && r.flag()? {
+            r.ue()?;
+            Entry::Layer
+        } else if !s.long || r.flag()? {
+            let size = r.ue()?;
+            if size >= 1 << 15 {
+                return None;
+            }
+            let size = size as i32 + i32::from(!(i != 0 && s.weight.contains(&true)));
+            Entry::Short(if size > 0 && r.flag()? { -size } else { size })
+        } else if self.header {
+            Entry::Long(None)
+        } else {
+            Entry::Long(Some(r.get(s.bits)? as i32))
+        };
+        Some(entry)
     }
 }
 /// Bits needed for `n` values.
@@ -234,12 +238,10 @@ fn decoding_buffer(r: &mut Bits, layers: usize, all: bool) -> Option<()> {
     Some(())
 }
 /// Picture rate from timing parameters. The rest is only skipped.
-fn timing(r: &mut Bits, layers: usize) -> Option<Option<f64>> {
-    let units = r.get(32)?;
-    let scale = r.get(32)?;
-    let [nal, vcl] = [r.flag()?, r.flag()?];
+
+fn buffering(r: &mut Bits, on: bool) -> Option<(bool, usize)> {
     let (mut sub, mut count) = (false, 1);
-    if nal || vcl {
+    if on {
         r.skip(1)?;
         sub = r.flag()?;
         if sub {
@@ -254,6 +256,22 @@ fn timing(r: &mut Bits, layers: usize) -> Option<Option<f64>> {
             return None;
         }
     }
+    Some((sub, count))
+}
+fn buffering_layer(r: &mut Bits, count: usize, sub: bool) -> Option<()> {
+    for _ in 0..count {
+        for _ in 0..if sub { 4 } else { 2 } {
+            r.ue()?;
+        }
+        r.skip(1)?
+    }
+    Some(())
+}
+fn timing(r: &mut Bits, layers: usize) -> Option<Option<f64>> {
+    let units = r.get(32)?;
+    let scale = r.get(32)?;
+    let [nal, vcl] = [r.flag()?, r.flag()?];
+    let (sub, count) = buffering(r, nal || vcl)?;
     let first = if layers > 1 && r.flag()? {
         0
     } else {
@@ -267,12 +285,7 @@ fn timing(r: &mut Bits, layers: usize) -> Option<Option<f64>> {
         } else if (nal || vcl) && count == 1 {
             r.skip(1)?
         }
-        for _ in 0..(nal as usize + vcl as usize) * count {
-            for _ in 0..if sub { 4 } else { 2 } {
-                r.ue()?;
-            }
-            r.skip(1)?
-        }
+        buffering_layer(r, (nal as usize + vcl as usize) * count, sub)?;
     }
     let fps = scale as f64 / (units as f64 * step as f64);
     Some((0.001..=1000.).contains(&fps).then_some(fps))
@@ -300,6 +313,11 @@ fn qp_table(r: &mut Bits, depth: usize) -> Option<Vec<i8>> {
     if from > 63 || !(low..=63).contains(&to) {
         return None;
     }
+    Some(interpolate_qp(&points, low))
+}
+fn interpolate_qp(points: &[(i32, i32)], low: i32) -> Vec<i8> {
+    let start = points[0].0;
+    let (from, to) = points[points.len() - 1];
     let mut table = vec![0; 112];
     let at = |k: i32| (k + 48) as usize;
     let mut set = |k: i32, v: i32| table[at(k)] = v as i8;
@@ -320,7 +338,7 @@ fn qp_table(r: &mut Bits, depth: usize) -> Option<Vec<i8>> {
         v = (v + 1).clamp(low, 63);
         set(k, v)
     }
-    Some(table)
+    table
 }
 /// Positions of virtual boundaries of one direction.
 pub fn boundaries(r: &mut Bits, size: usize) -> Option<Vec<usize>> {
@@ -437,4 +455,12 @@ pub fn spread(total: usize, explicit: &[usize]) -> Option<Vec<usize>> {
         rest -= n
     }
     Some(list)
+}
+
+#[test]
+fn quantizer_interpolation_rounds_half_steps_and_respects_depth() {
+    let table = interpolate_qp(&[(0, 0), (2, 3), (5, 6)], -12);
+    assert_eq!(&table[48..54], &[0, 2, 3, 4, 5, 6]);
+    assert_eq!(table[0], -12);
+    assert_eq!(table[111], 63);
 }

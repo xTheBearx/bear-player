@@ -246,7 +246,7 @@ impl Worker<'_> {
     fn luma_factor(&mut self, x: usize, y: usize) -> i32 {
         let size = 64.min(1 << self.s.ctb);
         let (x, y) = (x & !(size - 1), y & !(size - 1));
-        if let Some((a, b, f)) = self.factor
+        if let Some((a, b, f)) = self.state.factor
             && (a, b) == (x, y)
         {
             return f;
@@ -276,7 +276,7 @@ impl Worker<'_> {
             1 << (self.s.depth - 1)
         };
         let f = self.curve.map_or(1 << 11, |c| c.chroma(level as i32));
-        self.factor = Some((x, y, f));
+        self.state.factor = Some((x, y, f));
         f
     }
 }

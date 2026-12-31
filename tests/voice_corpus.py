@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import math
 import array
+from typing import NamedTuple
 
 
 def packet_frames(path, stride):
@@ -64,6 +65,73 @@ def payload_bits(mode, span, limit):
     )
 
 
+class VoiceFormat(NamedTuple):
+    wide: bool
+    codes: dict
+    span: int
+    limit: int
+
+
+def _mode_codes(fmt):
+    codes = {}
+    table = f"{int.from_bytes(fmt[40:47], 'big'):056b}"
+    for mode in range(17):
+        slot = 3 * int(table[3 * mode : 3 * mode + 3], 2)
+        while slot in codes:
+            slot += 1
+        codes[slot] = mode
+    return codes
+
+
+def _pitch_range(rate):
+    low = rate * 25 // 10000
+    high = (rate * 185 + 5000) // 10000
+    span = high - low
+    limit = high + span * 44 // 64 + 2 * (span * 25 // 64) - 4 * low
+    return span, limit
+
+
+def _payload_end(bits, pos, profile):
+    _, codes, span, limit = profile
+    code = 0
+    for _ in range(7):
+        pair = int(bits[pos : pos + 2], 2)
+        code += pair
+        pos += 2
+        if pair < 3:
+            break
+    mode = codes[code]
+    pos += payload_bits(mode, span, limit)
+    return pos
+
+
+def _frame_end(bits, pos, residual, profile):
+    wide = profile.wide
+    assert bits[pos] == "1"
+    pos += 14 if bits[pos + 1] == "1" else 2
+    if residual == "1":
+        pos += 60 if wide else 48
+    for _ in range(3):
+        if residual == "0":
+            pos += 34 if wide else 24
+        pos = _payload_end(bits, pos, profile)
+    assert pos <= len(bits)
+    return pos
+
+
+def _wave_body(fmt, data):
+    fmt[12:14] = pack("<H", 160)
+    body = (
+        b"WAVEfmt "
+        + pack("<I", len(fmt))
+        + fmt
+        + b"data"
+        + pack("<I", len(data))
+        + data
+    )
+    return body
+
+
 def repack_voice(path):
     # Only for the original short Windows ASF test signals. Extract the
     # encoded packets without decoding. Keep the encoder's private data.
@@ -74,59 +142,32 @@ def repack_voice(path):
     rate = unpack_from("<I", fmt, 4)[0]
     stride = unpack_from("<H", fmt, 12)[0]
     wide = bool(fmt[37] & 16)
-    codes = {}
-    table = f"{int.from_bytes(fmt[40:47], 'big'):056b}"
-    for mode in range(17):
-        slot = 3 * int(table[3 * mode : 3 * mode + 3], 2)
-        while slot in codes:
-            slot += 1
-        codes[slot] = mode
+    codes = _mode_codes(fmt)
 
     # Use one superframe per packet. No speech, gain or spectral fields
     # change. This avoids the reference decoder's large-tail limitation.
-    low = rate * 25 // 10000
-    high = (rate * 185 + 5000) // 10000
-    span = high - low
-    limit = high + span * 44 // 64 + 2 * (span * 25 // 64) - 4 * low
+    span, limit = _pitch_range(rate)
+    profile = VoiceFormat(wide, codes, span, limit)
+    data = _packets(packet_frames(path, stride), profile)
+    body = _wave_body(fmt, data)
+    return b"RIFF" + pack("<I", len(body)) + body
+
+
+def _packets(frames, profile):
     data = bytearray()
-    for residual, count, bits in packet_frames(path, stride):
+    for residual, count, bits in frames:
         pos = 0
         for number in range(count):
             if number:
                 assert bits[pos] == "0"
                 pos += 1
             start = pos
-            assert bits[pos] == "1"
-            pos += 14 if bits[pos + 1] == "1" else 2
-            if residual == "1":
-                pos += 60 if wide else 48
-            for _ in range(3):
-                if residual == "0":
-                    pos += 34 if wide else 24
-                code = 0
-                for _ in range(7):
-                    pair = int(bits[pos : pos + 2], 2)
-                    code += pair
-                    pos += 2
-                    if pair < 3:
-                        break
-                mode = codes[code]
-                pos += payload_bits(mode, span, limit)
-            assert pos <= len(bits)
+            pos = _frame_end(bits, pos, residual, profile)
             header = f"{len(data) // 160 % 16:04b}{residual}000001" + "0" * 11
             packet = header + bits[start:pos]
             assert len(packet) <= 1280
             data.extend(int(packet.ljust(1280, "0"), 2).to_bytes(160, "big"))
-    fmt[12:14] = pack("<H", 160)
-    body = (
-        b"WAVEfmt "
-        + pack("<I", len(fmt))
-        + fmt
-        + b"data"
-        + pack("<I", len(data))
-        + data
-    )
-    return b"RIFF" + pack("<I", len(body)) + body
+    return data
 
 
 SIGNALS = {
@@ -138,6 +179,28 @@ SIGNALS = {
     "voice-16000-16k": 63727,
     "voice-22050-20k": 87833,
 }
+
+
+def _mono_error(sample, raw, frames):
+    out = array.array("f", raw)
+    ref = array.array(
+        "f",
+        subprocess.check_output(
+            ["ffmpeg", "-v", "error", "-i", sample, "-f", "f32le", "-"],
+            timeout=60,
+        ),
+    )
+    if sys.byteorder != "little":
+        out.byteswap()
+        ref.byteswap()
+    assert len(ref) == frames and len(out) == frames * 2
+    assert out[::2] == out[1::2]
+    errors = [x - y for x, y in zip(out[::2], ref, strict=True)]
+    peak = max(map(abs, errors))
+    relative = math.sqrt(
+        sum(x * x for x in errors) / sum(x * x for x in ref)
+    )
+    return peak, relative
 
 
 def check(path, frames, examples, tmp):
@@ -159,24 +222,7 @@ def check(path, frames, examples, tmp):
         raw = subprocess.check_output([pcm, sample], timeout=60)
         if sample == enhanced:
             assert raw == original, path
-        out = array.array("f", raw)
-        ref = array.array(
-            "f",
-            subprocess.check_output(
-                ["ffmpeg", "-v", "error", "-i", sample, "-f", "f32le", "-"],
-                timeout=60,
-            ),
-        )
-        if sys.byteorder != "little":
-            out.byteswap()
-            ref.byteswap()
-        assert len(ref) == frames and len(out) == frames * 2
-        assert out[::2] == out[1::2]
-        errors = [x - y for x, y in zip(out[::2], ref, strict=True)]
-        peak = max(map(abs, errors))
-        relative = math.sqrt(
-            sum(x * x for x in errors) / sum(x * x for x in ref)
-        )
+        peak, relative = _mono_error(sample, raw, frames)
         print(
             path.name,
             sample.stem,

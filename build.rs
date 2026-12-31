@@ -20,13 +20,16 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         return;
     }
-    // That of GNU wants an object, which a tool next to it makes.
-    let object = Path::new(&out).join("icon.o");
-    let arch = var("CARGO_CFG_TARGET_ARCH");
+    gnu_icon(Path::new(&out), &res, &var("CARGO_CFG_TARGET_ARCH"));
+}
+
+/// GNU requires the resource to be wrapped in an object file.
+fn gnu_icon(out: &Path, res: &Path, arch: &str) {
+    let object = out.join("icon.o");
     let tools = [format!("{arch}-w64-mingw32-windres"), "windres".into()];
     let made = tools.iter().any(|tool| {
         let mut c = Command::new(tool);
-        c.args(["-J", "res", "-O", "coff", "-i"]).arg(&res);
+        c.args(["-J", "res", "-O", "coff", "-i"]).arg(res);
         c.arg("-o").arg(&object).status().is_ok_and(|s| s.success())
     });
     if made {

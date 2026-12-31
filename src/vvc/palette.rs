@@ -154,7 +154,7 @@ impl Worker<'_> {
             Tree::Chroma => 1..3,
         };
         let most = if tree == Tree::Single { 31 } else { 15 };
-        let list = std::mem::take(&mut self.palette.lists[(chroma && !shared) as usize]);
+        let list = std::mem::take(&mut self.state.palette.lists[(chroma && !shared) as usize]);
         let (mut colours, used) = self.palette_colours(&list, most, parts.clone())?;
         let escapes = colours.is_empty() || self.c.bypass();
         let last = colours.len() + escapes as usize - 1;
@@ -196,9 +196,9 @@ impl Worker<'_> {
             }
         }
         if !self.dual() {
-            self.palette.lists[1] = vec![]
+            self.state.palette.lists[1] = vec![]
         }
-        self.palette.lists[(chroma && !shared) as usize] = colours;
+        self.state.palette.lists[(chroma && !shared) as usize] = colours;
         Some(())
     }
 
@@ -239,10 +239,10 @@ impl Worker<'_> {
     }
     fn escape_quantizers(&mut self, tree: Tree) -> Option<()> {
         let chroma = tree == Tree::Chroma;
-        if !chroma && self.p.qp_delta && !self.delta_known {
+        if !chroma && self.p.qp_delta && !self.state.delta_known {
             self.quantiser()?
         }
-        if tree != Tree::Luma && self.sh.chroma_qp && !self.chroma_known {
+        if tree != Tree::Luma && self.sh.chroma_qp && !self.state.chroma_known {
             self.chroma_quantiser()
         }
         Some(())

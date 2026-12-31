@@ -18,50 +18,64 @@ impl Header {
             h.show_existing = Some(b.get(3)?);
             return Some(h);
         }
-        h.presentation(b, s)?;
-        h.coding_tools(b, s)?;
-        let size_override = h.kind == SWITCH || !s.reduced && b.flag()?;
-        h.order = b.get(s.order_bits)?;
-        if !(h.intra || h.resilient) {
-            h.primary = Some(b.get(3)?).filter(|&v| v != 7);
+        h.frame_flags(b, s, refs, layer)?;
+        h.frame_tools(b, s, refs)?;
+        Some(h)
+    }
+    fn frame_flags(
+        &mut self,
+        b: &mut Bits,
+        s: &Sequence,
+        refs: &Refs,
+        layer: [u8; 2],
+    ) -> Option<()> {
+        self.presentation(b, s)?;
+        self.coding_tools(b, s)?;
+        let size_override = self.kind == SWITCH || !s.reduced && b.flag()?;
+        self.order = b.get(s.order_bits)?;
+        if !(self.intra || self.resilient) {
+            self.primary = Some(b.get(3)?).filter(|&v| v != 7);
         }
 
         Self::removal_times(b, s, layer)?;
-        let hints = h.refresh_hints(b, s, refs)?;
-        if h.intra {
-            h.frame_size(b, s, size_override)?;
-            h.render_size(b)?;
-            if h.screen && h.upscaled == h.width {
-                h.intrabc = b.flag()?;
+        let hints = self.refresh_hints(b, s, refs)?;
+        if self.intra {
+            self.frame_size(b, s, size_override)?;
+            self.render_size(b)?;
+            if self.screen && self.upscaled == self.width {
+                self.intrabc = b.flag()?;
             }
         } else {
-            h.inter_prediction(b, s, refs, hints, size_override)?;
+            self.inter_prediction(b, s, refs, (hints, size_override))?;
         }
-        h.frame_end_update = !(s.reduced || h.disable_cdf_update || b.flag()?);
-        let previous = match h.primary {
+        self.frame_end_update = !(s.reduced || self.disable_cdf_update || b.flag()?);
+        Some(())
+    }
+    fn frame_tools(&mut self, b: &mut Bits, s: &Sequence, refs: &Refs) -> Option<()> {
+        let previous = match self.primary {
             Some(i) => {
-                let p = &refs[h.ref_idx[i]].as_ref()?.header;
-                h.lf_ref = p.lf_ref;
-                h.lf_mode = p.lf_mode;
-                h.seg = p.seg;
+                let p = &refs[self.ref_idx[i]].as_ref()?.header;
+                self.lf_ref = p.lf_ref;
+                self.lf_mode = p.lf_mode;
+                self.seg = p.seg;
                 p.gm
             }
-            None => h.gm,
+            None => self.gm,
         };
-        h.tiles(b, s)?;
+        self.tiles(b, s)?;
 
-        h.quantization(b, s)?;
-        h.loop_filter(b, s)?;
-        h.enhancement(b, s)?;
+        self.quantization(b, s)?;
+        self.loop_filter(b, s)?;
+        self.enhancement(b, s)?;
 
-        h.prediction_modes(b, s)?;
-        if !h.intra {
-            h.global_motion(b, &previous)?;
+        self.prediction_modes(b, s)?;
+        if !self.intra {
+            self.global_motion(b, &previous)?;
         }
-        if s.grain && (h.show || h.showable) {
-            h.film_grain(b, s, refs)?;
+        if s.grain && (self.show || self.showable) {
+            self.film_grain(b, s, refs)?;
         }
-        Some(h)
+        Some(())
     }
 
     fn prediction_modes(&mut self, b: &mut Bits, s: &Sequence) -> Option<()> {
@@ -171,13 +185,36 @@ impl Header {
         b: &mut Bits,
         s: &Sequence,
         refs: &Refs,
+        (hints, size_override): ([Option<usize>; 8], bool),
+    ) -> Option<()> {
+        self.reference_indices(b, s, hints)?;
+        self.reference_size(b, s, refs, size_override)?;
+        self.high_precision = !self.integer_mv && b.flag()?;
+        self.filter = if b.flag()? {
+            SWITCHABLE
+        } else {
+            b.get(2)? as u8
+        };
+        self.motion_switchable = b.flag()?;
+        self.ref_mvs = !self.resilient && s.ref_mvs && b.flag()?;
+        for (i, &r) in self.ref_idx.iter().enumerate() {
+            let hint = hints[r]?;
+            self.hints[i + 1] = hint;
+            self.sign_bias[i + 1] = s.distance(hint, self.order) > 0;
+        }
+        Some(())
+    }
+
+    fn reference_indices(
+        &mut self,
+        b: &mut Bits,
+        s: &Sequence,
         hints: [Option<usize>; 8],
-        size_override: bool,
     ) -> Option<()> {
         let short = s.order_bits > 0 && b.flag()?;
         if short {
             let known = hints.map(|v| v.unwrap_or(0));
-            self.ref_idx = short_refs(s, &known, self.order, b.get(3)?, b.get(3)?);
+            self.ref_idx = short_refs(s, &known, self.order, (b.get(3)?, b.get(3)?));
         }
         for v in &mut self.ref_idx {
             if !short {
@@ -187,6 +224,16 @@ impl Header {
                 b.get(n)?;
             }
         }
+
+        Some(())
+    }
+    fn reference_size(
+        &mut self,
+        b: &mut Bits,
+        s: &Sequence,
+        refs: &Refs,
+        size_override: bool,
+    ) -> Option<()> {
         let mut found = None;
         if size_override && !self.resilient {
             for &i in &self.ref_idx {
@@ -205,19 +252,6 @@ impl Header {
         } else {
             self.frame_size(b, s, size_override)?;
             self.render_size(b)?;
-        }
-        self.high_precision = !self.integer_mv && b.flag()?;
-        self.filter = if b.flag()? {
-            SWITCHABLE
-        } else {
-            b.get(2)? as u8
-        };
-        self.motion_switchable = b.flag()?;
-        self.ref_mvs = !self.resilient && s.ref_mvs && b.flag()?;
-        for (i, &r) in self.ref_idx.iter().enumerate() {
-            let hint = hints[r]?;
-            self.hints[i + 1] = hint;
-            self.sign_bias[i + 1] = s.distance(hint, self.order) > 0;
         }
         Some(())
     }
@@ -238,13 +272,23 @@ impl Header {
         Some(())
     }
 }
+
+fn latest(shifted: &[i32; 8], taken: &[bool; 8], back: bool) -> Option<usize> {
+    (0..8)
+        .filter(|&i| !taken[i] && (shifted[i] >= 0) == back)
+        .max_by_key(|&i| shifted[i])
+}
+fn earliest(shifted: &[i32; 8], taken: &[bool; 8]) -> Option<usize> {
+    (0..8)
+        .filter(|&i| !taken[i] && shifted[i] >= 0)
+        .min_by_key(|&i| shifted[i])
+}
 /// Derive all references from the last and golden ones (section 7.8).
 fn short_refs(
     s: &Sequence,
     hints: &[usize; 8],
     order: usize,
-    last: usize,
-    gold: usize,
+    (last, gold): (usize, usize),
 ) -> [usize; 7] {
     let shifted = hints.map(|v| s.distance(v, order));
     let mut used = [false; 8];
@@ -258,24 +302,24 @@ fn short_refs(
     };
     set(&mut out, LAST, Some(last));
     let mut taken = set(&mut out, GOLDEN, Some(gold));
-    let latest = |taken: &[bool; 8], back: bool| {
-        (0..8)
-            .filter(|&i| !taken[i] && (shifted[i] >= 0) == back)
-            .max_by_key(|&i| shifted[i])
-    };
-    let earliest = |taken: &[bool; 8]| {
-        (0..8)
-            .filter(|&i| !taken[i] && shifted[i] >= 0)
-            .min_by_key(|&i| shifted[i])
-    };
-    taken = set(&mut out, ALTREF, latest(&taken, true));
-    taken = set(&mut out, BWDREF, earliest(&taken));
-    taken = set(&mut out, ALTREF2, earliest(&taken));
+    taken = set(&mut out, ALTREF, latest(&shifted, &taken, true));
+    taken = set(&mut out, BWDREF, earliest(&shifted, &taken));
+    taken = set(&mut out, ALTREF2, earliest(&shifted, &taken));
     for name in [2, 3, BWDREF, ALTREF2, ALTREF] {
         if out[name - 1].is_none() {
-            taken = set(&mut out, name, latest(&taken, false));
+            taken = set(&mut out, name, latest(&shifted, &taken, false));
         }
     }
     let first = (0..8).min_by_key(|&i| shifted[i]).unwrap();
     out.map(|v| v.unwrap_or(first))
+}
+
+#[test]
+fn short_reference_assignment_keeps_last_gold_and_hint_order() {
+    let s = Sequence {
+        order_bits: 4,
+        ..Sequence::default()
+    };
+    let hints = [7, 5, 6, 9, 10, 12, 1, 4];
+    assert_eq!(short_refs(&s, &hints, 8, (0, 1)), [0, 2, 7, 1, 3, 4, 5]);
 }

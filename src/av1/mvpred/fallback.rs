@@ -53,13 +53,20 @@ impl Alternatives {
         }
         s.count = 2;
     }
+
+    fn finish(self, s: &mut Stack, compound: bool) {
+        if compound {
+            self.complete(s);
+        } else {
+            for v in &mut s.mv[s.count..2.max(s.count)] {
+                v[0] = s.global[0];
+            }
+        }
+    }
 }
 impl Tile<'_, '_> {
     pub(super) fn extra_search(&self, s: &mut Stack, compound: bool) {
         let b = &self.b;
-        let refs = b.mi.refs;
-        let bias = |r: i8| self.h.sign_bias[r.max(0) as usize];
-
         let mut choices = Alternatives::default();
         let w4 = b.w4.min(16).min(self.h.mi_cols - b.col);
         let h4 = b.h4.min(16).min(self.h.mi_rows - b.row);
@@ -76,39 +83,56 @@ impl Tile<'_, '_> {
                     break;
                 }
                 let c = self.at(row as usize, col as usize);
-                for k in 0..2 {
-                    let r = c.refs[k];
-                    if r <= 0 {
-                        continue;
-                    }
-                    let turned = |to: i8| {
-                        if bias(r) != bias(to) {
-                            c.mv[k].negate()
-                        } else {
-                            c.mv[k]
-                        }
-                    };
-                    if compound {
-                        choices.add(refs, r, c.mv[k], turned);
-                    } else {
-                        let mv = [turned(refs[0]), Mv::default()];
-                        if !s.mv[..s.count].contains(&mv) {
-                            s.mv[s.count] = mv;
-                            s.weight[s.count] = 2;
-                            s.count += 1;
-                        }
-                    }
-                }
+
+                self.add_alternative(s, &mut choices, c, compound);
                 let size = c.size as usize;
                 i += if pass == 0 { MI_W[size] } else { MI_H[size] } as usize;
             }
         }
-        if compound {
-            choices.complete(s);
-        } else {
-            for v in &mut s.mv[s.count..2.max(s.count)] {
-                v[0] = s.global[0];
+
+        choices.finish(s, compound);
+    }
+    fn add_alternative(&self, s: &mut Stack, choices: &mut Alternatives, c: &Mi, compound: bool) {
+        let refs = self.b.mi.refs;
+        let bias = |r: i8| self.h.sign_bias[r.max(0) as usize];
+        for k in 0..2 {
+            let r = c.refs[k];
+            if r <= 0 {
+                continue;
+            }
+            let turned = |to: i8| {
+                if bias(r) != bias(to) {
+                    c.mv[k].negate()
+                } else {
+                    c.mv[k]
+                }
+            };
+            if compound {
+                choices.add(refs, r, c.mv[k], turned);
+            } else {
+                let mv = [turned(refs[0]), Mv::default()];
+                if !s.mv[..s.count].contains(&mv) {
+                    s.mv[s.count] = mv;
+                    s.weight[s.count] = 2;
+                    s.count += 1;
+                }
             }
         }
     }
+}
+
+#[test]
+fn when_first_choice_matches_existing_pair_take_next() {
+    let same = Mv { x: 3, y: 4 };
+    let next = Mv { x: 10, y: 20 };
+    let mut options = Alternatives::default();
+    options.add([1, 2], 1, same, |_| Mv::default());
+    options.add([1, 2], 1, next, |_| Mv::default());
+    let mut s = Stack::default();
+    s.push([same, Mv::default()], 3);
+    options.complete(&mut s);
+    assert_eq!(s.count, 2);
+    assert_eq!(s.mv[0], [same, Mv::default()]);
+    assert_eq!(s.mv[1], [next, Mv::default()]);
+    assert_eq!(&s.weight[..2], &[3, 2]);
 }

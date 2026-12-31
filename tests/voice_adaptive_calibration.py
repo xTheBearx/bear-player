@@ -133,7 +133,8 @@ def phases(a):
     return level, np.array(taps)
 
 
-def emit(a,amp,hist,w,taps):
+def emit(a, model, taps):
+    amp, hist, w = model
     print(
         "// Estimated on synthetic speech by "
         "tests/voice_adaptive_calibration.py"
@@ -194,7 +195,7 @@ def generate():
     gain = adaptive_gain()
     first, phase = phases(gain)
     model = factors(gain, first)
-    emit(gain, *model, phase)
+    emit(gain, model, phase)
     emit_asymmetric(asymmetric(gain, *model))
 
 

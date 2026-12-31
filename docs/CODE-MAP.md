@@ -165,6 +165,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/header/parameters.rs`](../src/av1/header/parameters.rs) | Frame quantization, segmentation, filtering and motion syntax. |
 | [`src/av1/header/sequence.rs`](../src/av1/header/sequence.rs) | Operating points, sequence dimensions and colour configuration. |
 | [`src/av1/header.rs`](../src/av1/header.rs) | Sequence and frame headers (sections 5.5 and 5.9 of the specification). |
+| [`src/av1/inter/masks.rs`](../src/av1/inter/masks.rs) | Inter-intra and compound masks for the current prediction. |
+| [`src/av1/inter/motion/filter.rs`](../src/av1/inter/motion/filter.rs) | Fractional interpolation for direct and compound motion. |
+| [`src/av1/inter/motion/scaled.rs`](../src/av1/inter/motion/scaled.rs) | Resampling when the reference dimensions differ from the current picture. |
 | [`src/av1/inter/motion.rs`](../src/av1/inter/motion.rs) | Warped, scaled and translational sample prediction. |
 | [`src/av1/inter/tests.rs`](../src/av1/inter/tests.rs) | Compound prediction and output padding. |
 | [`src/av1/inter/wedges.rs`](../src/av1/inter/wedges.rs) | Wedge mask construction by block shape, sign and index. |
@@ -173,6 +176,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/intra.rs`](../src/av1/intra.rs) | Intra prediction (sections 7.11.2, 7.11.4 and 7.11.5 of the specification). |
 | [`src/av1/mod.rs`](../src/av1/mod.rs) | AV1 decoder written from the AV1 bitstream specification. |
 | [`src/av1/mvpred/fallback.rs`](../src/av1/mvpred/fallback.rs) | Additional spatial candidates when fewer than two vectors match. |
+| [`src/av1/mvpred/projection.rs`](../src/av1/mvpred/projection.rs) | Temporal references and 8x8 motion field projection. |
 | [`src/av1/mvpred/warp.rs`](../src/av1/mvpred/warp.rs) | Overlapping block eligibility and samples for local warping. |
 | [`src/av1/mvpred.rs`](../src/av1/mvpred.rs) | Motion vector prediction (sections 7.9 and 7.10 of the specification). |
 | [`src/av1/obu.rs`](../src/av1/obu.rs) | Open bitstream units and raw temporal unit framing. |
@@ -188,6 +192,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/tables/motion.rs`](../src/av1/tables/motion.rs) | Motion projection, interpolation, wedge masks and distance weights. |
 | [`src/av1/tables.rs`](../src/av1/tables.rs) | Constant tables of the AV1 specification. |
 | [`src/av1/tests.rs`](../src/av1/tests.rs) | Known AV1 key picture and quantized sample results. |
+| [`src/av1/transform/dct.rs`](../src/av1/transform/dct.rs) | AV1 inverse DCT rotations and butterflies in specification order. |
 | [`src/av1/transform/tests.rs`](../src/av1/transform/tests.rs) | Guard inverse transform ranges, rounding and lane independence. |
 | [`src/av1/transform.rs`](../src/av1/transform.rs) | Inverse transforms (section 7.13 of the specification). |
 | [`src/av1/units.rs`](../src/av1/units.rs) | Verify AV1 unit lengths, extension headers and raw stream framing. |
@@ -978,6 +983,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/field_cabac.py`](../tests/field_cabac.py) | Small CABAC encoder for deterministic AVC field residual tests only. |
 | [`tests/fixtures/mod.rs`](../tests/fixtures/mod.rs) | Load and decode the shared binary test vectors stored as Base64. |
 | [`tests/graphics.py`](../tests/graphics.py) | Test the graphics card of this computer and save what was found. |
+| [`tests/graphics_report.py`](../tests/graphics_report.py) | Format graphics-card diagnostics without running any device checks. |
 | [`tests/hostile.py`](../tests/hostile.py) | Play damaged files and see that nothing worse than an error happens. |
 | [`tests/hybrid.py`](../tests/hybrid.py) | Build E-AC-3 frames with one six-block exponent region, ETSI E.2.4. |
 | [`tests/large_video.rs`](../tests/large_video.rs) | Verify random access in large containers using two VP8 keyframes. |
@@ -1017,6 +1023,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_codec_vectors.py`](../tests/test_codec_vectors.py) | Verify bit-level boundaries used by the independent codec fixtures. |
 | [`tests/test_coverage.py`](../tests/test_coverage.py) | Guard line counting, Git diff selection and missing coverage inputs. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
+| [`tests/test_diagnostics.py`](../tests/test_diagnostics.py) | Exercise CLI reports with no graphics device or physical display. |
 | [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
 | [`tests/test_installed.py`](../tests/test_installed.py) | Verify the files and desktop tools available to an installed README. |
 | [`tests/test_media_harness.py`](../tests/test_media_harness.py) | Keep media comparisons and prebuilt survey routing strict. |

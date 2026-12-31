@@ -85,15 +85,30 @@ impl<'a> Post<'a> {
             .filter_map(|(a, b)| a.as_mut().or(b.as_mut()))
             .collect();
         let range = self.enhanced_to..done;
-        cdef::filter(s, h, self.canvas, &mut out, m, range);
+        cdef::Frame {
+            s,
+            h,
+            src: self.canvas,
+        }
+        .filter(&mut out, m, range);
         self.enhanced_to = done
+    }
+
+    fn deblock(&mut self, maps: &Maps, lf_tx: &[Vec<u8>; 2], end: usize) {
+        deblock::Frame {
+            s: self.s,
+            h: self.h,
+            maps,
+            lf_tx,
+        }
+        .filter(self.canvas, &mut self.deblocked, end);
     }
     /// Continue after everything above a line is reconstructed.
     pub fn step(&mut self, m: &Maps, lf_tx: &[Vec<u8>; 2], end: usize, shop: &Shop) {
-        let (s, h) = (self.s, self.h);
+        let h = self.h;
         let all = h.mi_rows * 4;
         let last = end >= all;
-        deblock::filter(s, h, self.canvas, m, lf_tx, &mut self.deblocked, end);
+        self.deblock(m, lf_tx, end);
         let mut done = if last { all } else { end - LAG };
         if h.cdef {
             self.enhance(m, done);
@@ -168,7 +183,7 @@ impl<'a> Post<'a> {
             return;
         };
         if h.lr_type[i] == NONE {
-            restore::upscale(s, h, i, source, out);
+            restore::upscale((s, h), i, source, out);
             return;
         }
 
@@ -199,6 +214,6 @@ fn widened(
     (p, shop): (&Plane<Writer<u16>>, &Shop),
 ) -> Plane<Writer<u16>> {
     let mut out = shop.plane(s, i, h.upscaled, h.height);
-    restore::upscale(s, h, i, p, &mut out);
+    restore::upscale((s, h), i, p, &mut out);
     out
 }

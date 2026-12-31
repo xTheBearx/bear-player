@@ -223,14 +223,14 @@ impl Worker<'_> {
         let intra = u.unit.mode == INTRA;
         let large = u.w.max(u.h) > 64;
         let colour = p.coded[1] || p.coded[2];
-        if (large || p.coded[0] || colour) && p.luma && self.p.qp_delta && !self.delta_known {
+        if (large || p.coded[0] || colour) && p.luma && self.p.qp_delta && !self.state.delta_known {
             self.quantiser()?
         }
         if (large || colour)
             && u.tree != Tree::Luma
             && p.chroma.is_some()
             && self.sh.chroma_qp
-            && !self.chroma_known
+            && !self.state.chroma_known
         {
             self.chroma_quantiser()
         }
@@ -267,7 +267,7 @@ impl Worker<'_> {
             if p.plain[i] && !self.sh.plain_skip {
                 p.extent[i] = plain(&mut self.c, logs, k, out)
             } else {
-                let history = self.s.persistent.then_some(&mut self.history[i]);
+                let history = self.s.persistent.then_some(&mut self.state.history[i]);
                 let e = levels(&mut self.c, logs, k, history, out);
                 t.more |= e.late && !p.plain[i];
                 t.spread |= !e.secondary;
@@ -302,18 +302,18 @@ impl Worker<'_> {
             v += self.c.golomb(0)?
         }
         let sign = v > 0 && self.c.bypass();
-        self.delta_known = true;
+        self.state.delta_known = true;
         let v = v.min(1 << 10) as i32;
-        self.delta = if sign { -v } else { v };
+        self.state.delta = if sign { -v } else { v };
         Some(())
     }
     pub fn chroma_quantiser(&mut self) {
-        self.chroma_known = true;
+        self.state.chroma_known = true;
         let list = &self.p.offsets;
-        self.chroma_offset = [0; 3];
+        self.state.chroma_offset = [0; 3];
         if self.c.bin(CHROMA_QP) {
             let i = self.c.unary(list.len().max(1) - 1, |_| CHROMA_QP_INDEX);
-            self.chroma_offset = list.get(i).copied().unwrap_or_default()
+            self.state.chroma_offset = list.get(i).copied().unwrap_or_default()
         }
     }
     /// Note the edges and coded residuals of a piece for deblocking.

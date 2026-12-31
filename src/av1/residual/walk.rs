@@ -58,7 +58,7 @@ impl Walk<'_> {
         for cy in (0..h4).step_by(16) {
             for cx in (0..w4).step_by(16) {
                 for plane in 0..1 + 2 * chroma as usize {
-                    self.plane_chunk(b, plane, [cx, cy], chunk, uv, &mut f);
+                    self.plane_chunk(b, (plane, chunk, uv), [cx, cy], &mut f);
                 }
             }
         }
@@ -67,37 +67,51 @@ impl Walk<'_> {
     fn plane_chunk(
         &self,
         b: &Block,
-        plane: usize,
+        (plane, chunk, uv): (usize, usize, usize),
         [cx, cy]: [usize; 2],
-        chunk: usize,
-        uv: usize,
         f: &mut impl FnMut(Spot),
     ) {
-        let (row, col) = (b.row, b.col);
-        let (inter, lossless) = (b.mi.inter, b.lossless);
         let (sx, sy) = self.sub(plane);
         let area = SUBSAMPLED_SIZE[chunk][sx][sy] as usize;
         let (w, h) = (MI_W[area] as usize, MI_H[area] as usize);
-        let x0 = ((col + cx) >> sx) * 4;
-        let y0 = ((row + cy) >> sy) * 4;
-        if inter && !lossless && plane == 0 {
-            self.tree(x0, y0, w * 4, h * 4, f);
+        let x0 = ((b.col + cx) >> sx) * 4;
+        let y0 = ((b.row + cy) >> sy) * 4;
+        if b.mi.inter && !b.lossless && plane == 0 {
+            self.tree((x0, y0), (w * 4, h * 4), f);
             return;
         }
-        let tx = match (lossless, plane) {
+        let tx = match (b.lossless, plane) {
             (true, _) => 0,
             (_, 0) => b.tx,
             _ => uv,
         };
+        let start = Spot {
+            plane,
+            tx,
+            x: x0,
+            y: y0,
+            first: [cx >> sx == 0, cy >> sy == 0],
+        };
+        self.uniform(start, (w, h), (sx, sy), f);
+    }
+    #[inline(always)]
+    fn uniform(
+        &self,
+        start: Spot,
+        (w, h): (usize, usize),
+        (sx, sy): (usize, usize),
+        f: &mut impl FnMut(Spot),
+    ) {
+        let (plane, tx, first) = (start.plane, start.tx, start.first);
         let (tw, th) = (1 << TX_WIDTH_LOG2[tx] >> 2, 1 << TX_HEIGHT_LOG2[tx] >> 2);
         for y in (0..h).step_by(th) {
             for x in (0..w).step_by(tw) {
                 let spot = Spot {
                     plane,
-                    x: x0 + x * 4,
-                    y: y0 + y * 4,
+                    x: start.x + x * 4,
+                    y: start.y + y * 4,
                     tx,
-                    first: [x + (cx >> sx) == 0, y + (cy >> sy) == 0],
+                    first: [x == 0 && first[0], y == 0 && first[1]],
                 };
                 let right = (self.h.mi_cols * 4) >> sx;
                 if spot.x < right && spot.y < (self.h.mi_rows * 4) >> sy {
@@ -106,7 +120,7 @@ impl Walk<'_> {
             }
         }
     }
-    fn tree(&self, x: usize, y: usize, w: usize, h: usize, f: &mut impl FnMut(Spot)) {
+    fn tree(&self, (x, y): (usize, usize), (w, h): (usize, usize), f: &mut impl FnMut(Spot)) {
         if x >= self.h.mi_cols * 4 || y >= self.h.mi_rows * 4 {
             return;
         }
@@ -127,13 +141,13 @@ impl Walk<'_> {
         );
         for dy in (0..h).step_by(ph) {
             for dx in (0..w).step_by(pw) {
-                self.tree(x + dx, y + dy, pw, ph, f);
+                self.tree((x + dx, y + dy), (pw, ph), f);
             }
         }
     }
 }
-#[test]
-fn cropped_lossless_walk_keeps_coding_order_before_chroma() {
+#[cfg(test)]
+fn cropped_order() -> Vec<[usize; 3]> {
     let s = Sequence {
         sx: 1,
         sy: 1,
@@ -161,6 +175,11 @@ fn cropped_lossless_walk_keeps_coding_order_before_chroma() {
         assert_eq!(spot.first, [spot.x == 0, spot.y == 0]);
         order.push([spot.plane, spot.x, spot.y]);
     });
+    order
+}
+#[test]
+fn cropped_lossless_walk_keeps_coding_order_before_chroma() {
+    let order = cropped_order();
     assert_eq!(
         order,
         [

@@ -6,10 +6,12 @@ No stored reference audio or third-party decoder code is used.
 """
 import sys
 
-from voice_calibration import GENERATED, run_calibration, np, ss, sl, pcm, lags
+from voice_calibration import (
+    GENERATED, Tolerances, lags, np, pcm, residual_pcm, run_calibration, sl, ss,
+)
 
 
-def probe(values, flags):
+def _fixed_excitation():
     # Repeat the same two position/gain pairs so the unknown excitation
     # cancels between two independently coded stationary filters.
     pairs = ([20, 87]*6, [32]*12)
@@ -18,8 +20,13 @@ def probe(values, flags):
     mat = np.column_stack((a[:, 1:], -b[:, 1:]))
     coeff = np.linalg.lstsq(mat, b[:, 0]-a[:, 0], rcond=None)[0]
     excitation = np.convolve(x, np.r_[1, coeff[:10]])[480:640]
+    return excitation
+
+
+def probe(values, flags):
+    excitation = _fixed_excitation()
     pairs = ([20, 87]*(len(values)*3), [32]*(len(values)*6))
-    audio = pcm(values, flags=flags, fixed=pairs, residual=True)
+    audio = residual_pcm(values, flags, pairs)
     order = 16 if flags & 4096 else 10
     blocks = lags(np.r_[np.zeros(order), audio], order).reshape(-1, 80, order+1)
     rhs = np.tile(excitation, len(audio)//160).reshape(-1, 80)-blocks[:, :, 0]
@@ -75,10 +82,7 @@ def fixture(wide):
     return (anchors << width) + rng.integers(1 << width, size=len(anchors))
 
 
-def fit(flags):
-    wide = flags & 4096
-    values = fixture(wide)
-    p = probe(values, flags)
+def _residual_matrix(values, wide):
     v = values[1:]
     selector = (v >> (21 if wide else 19)) & 31
     if wide:
@@ -92,6 +96,29 @@ def fit(flags):
         ),
         shape=(len(v), 384 if wide else 256),
     )
+    return v, selector, mat
+
+
+def _estimate(obs, k, x, target):
+    # Trim ill-conditioned inversions and constrained spectral gaps.
+    valid = (
+        (np.arange(len(obs)) < len(obs) - 500)
+        & (obs[:, k] > 0.00475)
+        & (obs[:, k] < 3.1368)
+    )
+    if k:
+        valid &= obs[:, k]-obs[:, k-1] > .03929
+    for threshold in [.25, .05, .01, .002, .0001, .00002]:
+        c = sl.lsqr(x[valid], target[valid], atol=1e-10, btol=1e-10)[0]
+        valid &= abs(x@c-target) < threshold
+    return c
+
+
+def fit(flags):
+    wide = flags & 4096
+    values = fixture(wide)
+    p = probe(values, flags)
+    v, selector, mat = _residual_matrix(values, wide)
     pred = np.zeros_like(p[1:, :2])
     tables = []
     for j in range(2):
@@ -103,17 +130,7 @@ def fit(flags):
                 (diff, (np.arange(len(v)), selector)), shape=(len(v), 32)
             )
             x = ss.hstack([mat, interp]).tocsr()
-            # Trim ill-conditioned inversions and constrained spectral gaps.
-            valid = (
-                (np.arange(len(v)) < len(v) - 500)
-                & (obs[:, k] > 0.00475)
-                & (obs[:, k] < 3.1368)
-            )
-            if k:
-                valid &= obs[:, k]-obs[:, k-1] > .03929
-            for threshold in [.25, .05, .01, .002, .0001, .00002]:
-                c = sl.lsqr(x[valid], target[valid], atol=1e-10, btol=1e-10)[0]
-                valid &= abs(x@c-target) < threshold
+            c = _estimate(obs, k, x, target)
             tables.append(c)
             low = np.pi*.0015 if k == 0 else pred[:, j, k-1]+np.pi/80
             pred[:, j, k] = np.clip(x@c+p[1:, 2, k], low, np.pi*.9985)
@@ -145,4 +162,4 @@ def generate():
 
 
 if __name__ == "__main__":
-    run_calibration(__doc__, generate, "residual", rtol=2e-8, atol=5e-10)
+    run_calibration(__doc__, generate, "residual", Tolerances(2e-8, 5e-10))

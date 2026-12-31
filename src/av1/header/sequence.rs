@@ -14,45 +14,10 @@ impl Sequence {
             sy: 1,
             ..Self::default()
         };
-        if s.profile > 2 {
-            return None;
-        }
-        if s.reduced {
-            b.get(5)?;
-            s.points.push((0, false));
-        } else {
-            s.timing(b)?;
-            s.operating_points(b)?;
-        }
-        s.size_bits = [b.get(4)? + 1, b.get(4)? + 1];
-        s.width = b.get(s.size_bits[0])? + 1;
-        s.height = b.get(s.size_bits[1])? + 1;
-        if !s.reduced && b.flag()? {
-            let diff = b.get(4)? + 2;
-            s.ids = Some([diff, diff + b.get(3)? + 1]);
-        }
-        s.sb128 = b.flag()?;
-        s.filter_intra = b.flag()?;
-        s.intra_edge = b.flag()?;
+        s.parse_timing(b)?;
+        s.dimensions(b)?;
         if !s.reduced {
-            s.interintra = b.flag()?;
-            s.masked = b.flag()?;
-            s.warped = b.flag()?;
-            s.dual_filter = b.flag()?;
-            let hints = b.flag()?;
-            if hints {
-                s.jnt_comp = b.flag()?;
-                s.ref_mvs = b.flag()?;
-            }
-            if !b.flag()? {
-                s.screen = b.get(1)?;
-            }
-            if s.screen > 0 && !b.flag()? {
-                s.integer_mv = b.get(1)?;
-            }
-            if hints {
-                s.order_bits = b.get(3)? + 1;
-            }
+            s.inter_tools(b)?;
         }
         s.superres = b.flag()?;
         s.cdef = b.flag()?;
@@ -60,6 +25,54 @@ impl Sequence {
         s.colour_config(b)?;
         s.grain = b.flag()?;
         Some(s)
+    }
+
+    fn parse_timing(&mut self, b: &mut Bits) -> Option<()> {
+        if self.profile > 2 {
+            return None;
+        }
+        if self.reduced {
+            b.get(5)?;
+            self.points.push((0, false));
+        } else {
+            self.timing(b)?;
+            self.operating_points(b)?;
+        }
+        Some(())
+    }
+    fn dimensions(&mut self, b: &mut Bits) -> Option<()> {
+        self.size_bits = [b.get(4)? + 1, b.get(4)? + 1];
+        self.width = b.get(self.size_bits[0])? + 1;
+        self.height = b.get(self.size_bits[1])? + 1;
+        if !self.reduced && b.flag()? {
+            let diff = b.get(4)? + 2;
+            self.ids = Some([diff, diff + b.get(3)? + 1]);
+        }
+        self.sb128 = b.flag()?;
+        self.filter_intra = b.flag()?;
+        self.intra_edge = b.flag()?;
+        Some(())
+    }
+    fn inter_tools(&mut self, b: &mut Bits) -> Option<()> {
+        self.interintra = b.flag()?;
+        self.masked = b.flag()?;
+        self.warped = b.flag()?;
+        self.dual_filter = b.flag()?;
+        let hints = b.flag()?;
+        if hints {
+            self.jnt_comp = b.flag()?;
+            self.ref_mvs = b.flag()?;
+        }
+        if !b.flag()? {
+            self.screen = b.get(1)?;
+        }
+        if self.screen > 0 && !b.flag()? {
+            self.integer_mv = b.get(1)?;
+        }
+        if hints {
+            self.order_bits = b.get(3)? + 1;
+        }
+        Some(())
     }
     fn timing(&mut self, b: &mut Bits) -> Option<()> {
         if b.flag()? {
@@ -120,25 +133,30 @@ impl Sequence {
         if self.mono {
             self.full = b.flag()?;
         } else {
-            if self.color == Some([1, 13, 0]) {
-                self.full = true;
-                (self.sx, self.sy) = (0, 0);
-            } else {
-                self.full = b.flag()?;
-                (self.sx, self.sy) = match (self.profile, self.depth) {
-                    (0, _) => (1, 1),
-                    (1, _) => (0, 0),
-                    (_, 12) => {
-                        let x = b.get(1)?;
-                        (x, if x == 1 { b.get(1)? } else { 0 })
-                    }
-                    _ => (1, 0),
-                };
-                if self.sx + self.sy == 2 {
-                    b.get(2)?;
-                }
-            }
+            self.color_sampling(b)?;
             self.separate_uv = b.flag()?;
+        }
+        Some(())
+    }
+
+    fn color_sampling(&mut self, b: &mut Bits) -> Option<()> {
+        if self.color == Some([1, 13, 0]) {
+            self.full = true;
+            (self.sx, self.sy) = (0, 0);
+        } else {
+            self.full = b.flag()?;
+            (self.sx, self.sy) = match (self.profile, self.depth) {
+                (0, _) => (1, 1),
+                (1, _) => (0, 0),
+                (_, 12) => {
+                    let x = b.get(1)?;
+                    (x, if x == 1 { b.get(1)? } else { 0 })
+                }
+                _ => (1, 0),
+            };
+            if self.sx + self.sy == 2 {
+                b.get(2)?;
+            }
         }
         Some(())
     }

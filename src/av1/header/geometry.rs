@@ -38,45 +38,13 @@ impl Header {
         let area = (4096 * 2304) >> (2 * (shift + 2));
         let min_cols = log2(widest, cols);
         let min_tiles = min_cols.max(log2(area, rows * cols));
-        let mut bits = [0; 2];
+        let shape = (cols, rows);
         self.tile_even = b.flag()?;
-        if self.tile_even {
-            let mut grow = |mut k: usize, max: usize| {
-                while k < max && b.flag()? {
-                    k += 1;
-                }
-                Some(k)
-            };
-            bits[0] = grow(min_cols, log2(1, cols.min(64)))?;
-            bits[1] = grow(min_tiles.saturating_sub(bits[0]), log2(1, rows.min(64)))?;
-            let starts = |n: usize, k: usize| {
-                let step = n.div_ceil(1 << k);
-                (0..n).step_by(step).map(|v| v << shift).collect()
-            };
-            self.tile_cols = starts(cols, bits[0]);
-            self.tile_rows = starts(rows, bits[1]);
+        let bits = if self.tile_even {
+            self.uniform_tiles(b, shape, shift, (min_cols, min_tiles))?
         } else {
-            let mut at = 0;
-            let mut wide = 0;
-            while at < cols {
-                self.tile_cols.push(at << shift);
-                let n = ns(b, (cols - at).min(widest))? + 1;
-                wide = wide.max(n);
-                at += n;
-            }
-            let area = if min_tiles > 0 {
-                (rows * cols) >> (min_tiles + 1)
-            } else {
-                rows * cols
-            };
-            let tallest = (area / wide).max(1);
-            at = 0;
-            while at < rows {
-                self.tile_rows.push(at << shift);
-                at += ns(b, (rows - at).min(tallest))? + 1;
-            }
-            bits = [log2(1, self.tile_cols.len()), log2(1, self.tile_rows.len())];
-        }
+            self.explicit_tiles(b, shape, shift, (widest, min_tiles))?
+        };
         if self.tile_cols.len() > 64 || self.tile_rows.len() > 64 {
             return None;
         }
@@ -88,5 +56,58 @@ impl Header {
             self.tile_size_bytes = b.get(2)? + 1;
         }
         Some(())
+    }
+
+    fn uniform_tiles(
+        &mut self,
+        b: &mut Bits,
+        (cols, rows): (usize, usize),
+        shift: usize,
+        (min_cols, min_tiles): (usize, usize),
+    ) -> Option<[usize; 2]> {
+        let mut bits = [0; 2];
+        let mut grow = |mut k: usize, max: usize| {
+            while k < max && b.flag()? {
+                k += 1;
+            }
+            Some(k)
+        };
+        bits[0] = grow(min_cols, log2(1, cols.min(64)))?;
+        bits[1] = grow(min_tiles.saturating_sub(bits[0]), log2(1, rows.min(64)))?;
+        let starts = |n: usize, k: usize| {
+            let step = n.div_ceil(1 << k);
+            (0..n).step_by(step).map(|v| v << shift).collect()
+        };
+        self.tile_cols = starts(cols, bits[0]);
+        self.tile_rows = starts(rows, bits[1]);
+        Some(bits)
+    }
+    fn explicit_tiles(
+        &mut self,
+        b: &mut Bits,
+        (cols, rows): (usize, usize),
+        shift: usize,
+        (widest, min_tiles): (usize, usize),
+    ) -> Option<[usize; 2]> {
+        let mut at = 0;
+        let mut wide = 0;
+        while at < cols {
+            self.tile_cols.push(at << shift);
+            let n = ns(b, (cols - at).min(widest))? + 1;
+            wide = wide.max(n);
+            at += n;
+        }
+        let area = if min_tiles > 0 {
+            (rows * cols) >> (min_tiles + 1)
+        } else {
+            rows * cols
+        };
+        let tallest = (area / wide).max(1);
+        at = 0;
+        while at < rows {
+            self.tile_rows.push(at << shift);
+            at += ns(b, (rows - at).min(tallest))? + 1;
+        }
+        Some([log2(1, self.tile_cols.len()), log2(1, self.tile_rows.len())])
     }
 }

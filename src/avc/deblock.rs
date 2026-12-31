@@ -30,6 +30,15 @@ pub struct Filter<'a, P: Sample> {
 /// Motion of one 4x4 block with picture codes instead of list positions.
 type Cell = ([u32; 2], [Vector; 2]);
 
+struct Block {
+    at: usize,
+    rule: Rule,
+    limit: i16,
+    large: bool,
+    intra: bool,
+    plain: bool,
+}
+
 impl<P: Sample> Filter<'_, P> {
     /// Rows of macroblocks that are filtered together.
     fn unit(&self) -> usize {
@@ -97,16 +106,16 @@ impl<P: Sample> Filter<'_, P> {
     fn coded(&self, mb: usize, x: usize, y: usize) -> bool {
         self.grid.coded[mb] >> (y * 4 + x) & 1 != 0
     }
-    fn macroblock(&mut self, x: usize, y: usize) {
+    fn block(&self, x: usize, y: usize) -> Option<Block> {
         let w = self.cols;
         let at = y * w + x;
         let m = self.motion;
         if m.slice[at] == 0 {
-            return;
+            return None;
         }
         let rule = self.grid.rules[m.slice[at] as usize - 1];
         if rule.mode == 1 {
-            return;
+            return None;
         }
         let kind = m.kind[at];
         let field = kind & FIELD != 0;
@@ -115,24 +124,44 @@ impl<P: Sample> Filter<'_, P> {
         let intra = self.solid(at);
         // Skipped and similar macroblocks have no edges inside.
         let plain = !intra && kind & (SPLIT | FINE) == 0 && self.grid.coded[at] == 0;
+
+        Some(Block {
+            at,
+            rule,
+            limit,
+            large,
+            intra,
+            plain,
+        })
+    }
+    fn macroblock(&mut self, x: usize, y: usize) {
+        let Some(block) = self.block(x, y) else {
+            return;
+        };
+        let Block {
+            at,
+            rule,
+            limit,
+            large,
+            intra,
+            plain,
+        } = block;
         self.left_boundary((x, y), rule, limit, intra);
         for e in 1..4 {
             if plain || large && e % 2 == 1 {
                 continue;
             }
-            let bs = self.inside(at, e, true, intra, limit);
-            self.vertical(x, y, e, bs, at, rule)
+            let bs = self.inside(&block, e, true);
+            self.vertical((x, y), (e, bs), at, rule)
         }
         self.top_boundary((x, y), rule, limit, intra);
         for e in 1..if plain { 1 } else { 4 } {
-            if large && e % 2 == 1 {
-                // 4:2:2 chroma still has transform edges here.
-                if self.format != 2 {
-                    continue;
-                }
+            // 4:2:2 chroma still has transform edges here.
+            if large && e % 2 == 1 && self.format != 2 {
+                continue;
             }
-            let bs = self.inside(at, e, false, intra, limit);
-            self.horizontal((x, y), e, bs, at, rule, None)
+            let bs = self.inside(&block, e, false);
+            self.horizontal((x, y), (e, bs), (at, rule), None)
         }
     }
 
@@ -156,7 +185,7 @@ impl<P: Sample> Filter<'_, P> {
                 } else {
                     self.outside(at, p, true, limit)
                 };
-                self.vertical(x, y, 0, bs, p, rule)
+                self.vertical((x, y), (0, bs), p, rule)
             }
         }
     }
@@ -171,22 +200,35 @@ impl<P: Sample> Filter<'_, P> {
         if self.mbaff {
             let pair = (y & !1) * w + x;
             if !field && y % 2 == 1 {
-                self.top(x, y, at - w, rule, limit)
+                self.top((x, y), at - w, rule, limit)
             } else if pair >= 2 * w && near(pair - 2 * w) {
                 let above = pair - 2 * w;
-                if m.kind[above] & FIELD != 0 && !field {
-                    self.mixed_top((x, y), rule, above, intra);
-                } else {
-                    let p = if field && y % 2 == 0 && m.kind[above] & FIELD != 0 {
-                        above
-                    } else {
-                        above + w
-                    };
-                    self.top(x, y, p, rule, limit)
-                }
+
+                self.pair_top((x, y), above, (field, intra), (rule, limit))
             }
         } else if at >= up && near(at - up) {
-            self.top(x, y, at - up, rule, limit)
+            self.top((x, y), at - up, rule, limit)
+        }
+    }
+
+    fn pair_top(
+        &mut self,
+        (x, y): (usize, usize),
+        above: usize,
+        (field, intra): (bool, bool),
+        (rule, limit): (Rule, i16),
+    ) {
+        let m = self.motion;
+        let w = self.cols;
+        if m.kind[above] & FIELD != 0 && !field {
+            self.mixed_top((x, y), rule, above, intra);
+        } else {
+            let p = if field && y % 2 == 0 && m.kind[above] & FIELD != 0 {
+                above
+            } else {
+                above + w
+            };
+            self.top((x, y), p, rule, limit)
         }
     }
     fn mixed_top(&mut self, (x, y): (usize, usize), rule: Rule, above: usize, intra: bool) {
@@ -202,10 +244,10 @@ impl<P: Sample> Filter<'_, P> {
                     1 + (self.coded(at, i, 0) || self.coded(p, i, 3)) as u8
                 }
             });
-            self.horizontal((x, y), 0, bs, p, rule, Some(k))
+            self.horizontal((x, y), (0, bs), (p, rule), Some(k))
         }
     }
-    fn top(&mut self, x: usize, y: usize, p: usize, rule: Rule, limit: i16) {
+    fn top(&mut self, (x, y): (usize, usize), p: usize, rule: Rule, limit: i16) {
         let m = self.motion;
         let at = y * self.cols + x;
         let field = |i: usize| m.kind[i] & FIELD != 0;
@@ -217,7 +259,7 @@ impl<P: Sample> Filter<'_, P> {
         } else {
             self.outside(at, p, false, limit)
         };
-        self.horizontal((x, y), 0, bs, p, rule, None)
+        self.horizontal((x, y), (0, bs), (p, rule), None)
     }
     fn strength(
         &self,
@@ -262,7 +304,8 @@ impl<P: Sample> Filter<'_, P> {
         })
     }
     /// Strengths of an edge inside a macroblock.
-    fn inside(&self, at: usize, e: usize, vertical: bool, intra: bool, limit: i16) -> Strengths {
+    fn inside(&self, block: &Block, e: usize, vertical: bool) -> Strengths {
+        let (at, intra, limit) = (block.at, block.intra, block.limit);
         if intra {
             return [3; 4];
         }

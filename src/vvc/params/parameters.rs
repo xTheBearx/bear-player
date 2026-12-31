@@ -22,16 +22,7 @@ impl Parameters {
         }
         p.output = r.flag()?;
         let whole = r.flag()?;
-        if r.flag()? {
-            let count = if whole { 1 } else { r.ue()?.checked_add(1)? };
-            let bits = r.ue()?.checked_add(1)?;
-            if count > 1000 || bits > 16 {
-                return None;
-            }
-            for _ in 0..count {
-                p.subpicture_ids.push(r.get(bits)?)
-            }
-        }
+        p.read_subpicture_ids(r, whole)?;
         if !whole {
             p.divide(r)?
         }
@@ -39,6 +30,19 @@ impl Parameters {
         p.quantizers(r)?;
         p.filters(r, whole)?;
         Some(p)
+    }
+    fn read_subpicture_ids(&mut self, r: &mut Bits, whole: bool) -> Option<()> {
+        if r.flag()? {
+            let count = if whole { 1 } else { r.ue()?.checked_add(1)? };
+            let bits = r.ue()?.checked_add(1)?;
+            if count > 1000 || bits > 16 {
+                return None;
+            }
+            for _ in 0..count {
+                self.subpicture_ids.push(r.get(bits)?)
+            }
+        }
+        Some(())
     }
     fn prediction(&mut self, r: &mut Bits) -> Option<()> {
         self.init = r.flag()?;
@@ -65,16 +69,7 @@ impl Parameters {
                 self.offset[2] = r.se()?
             }
             self.slice_offsets = r.flag()?;
-            if r.flag()? {
-                let count = r.ue()?.checked_add(1)?;
-                if count > 6 {
-                    return None;
-                }
-                for _ in 0..count {
-                    let list = [r.se()?, r.se()?, if joint { r.se()? } else { 0 }];
-                    self.offsets.push(list)
-                }
-            }
+            self.read_offsets(r, joint)?;
             if self
                 .offsets
                 .iter()
@@ -83,6 +78,19 @@ impl Parameters {
                 .any(|v| v.abs() > 12)
             {
                 return None;
+            }
+        }
+        Some(())
+    }
+    fn read_offsets(&mut self, r: &mut Bits, joint: bool) -> Option<()> {
+        if r.flag()? {
+            let count = r.ue()?.checked_add(1)?;
+            if count > 6 {
+                return None;
+            }
+            for _ in 0..count {
+                let list = [r.se()?, r.se()?, if joint { r.se()? } else { 0 }];
+                self.offsets.push(list)
             }
         }
         Some(())
@@ -121,6 +129,42 @@ impl Parameters {
         if count[0] > width || count[1] > height {
             return None;
         }
+        let t = Self::tile_sizes(r, count, width, height)?;
+        let cols = spread(width, &t.cols)?.len();
+        let rows = spread(height, &t.rows)?;
+        self.partition_slices(r, t, cols, &rows)
+    }
+    fn partition_slices(
+        &mut self,
+        r: &mut Bits,
+        mut t: Partition,
+        cols: usize,
+        rows: &[usize],
+    ) -> Option<()> {
+        if cols * rows.len() > 1 {
+            self.across_tiles = r.flag()?;
+            t.rectangles = r.flag()?
+        }
+        if t.rectangles {
+            t.single = r.flag()?
+        }
+        let count = if t.rectangles && !t.single {
+            t.read_slices(r, cols, rows)?
+        } else {
+            1
+        };
+        if !t.rectangles || t.single || count > 1 {
+            self.across_slices = r.flag()?
+        }
+        self.partition = Some(t);
+        Some(())
+    }
+    fn tile_sizes(
+        r: &mut Bits,
+        count: [usize; 2],
+        width: usize,
+        height: usize,
+    ) -> Option<Partition> {
         let mut sizes = |n: usize, total: usize| {
             let mut left = total;
             let mut list = vec![];
@@ -131,31 +175,13 @@ impl Parameters {
             }
             Some(list)
         };
-        let mut t = Partition {
+        let t = Partition {
             cols: sizes(count[0], width)?,
             rows: sizes(count[1], height)?,
             rectangles: true,
             ..Default::default()
         };
-        let cols = spread(width, &t.cols)?.len();
-        let rows = spread(height, &t.rows)?;
-        if cols * rows.len() > 1 {
-            self.across_tiles = r.flag()?;
-            t.rectangles = r.flag()?
-        }
-        if t.rectangles {
-            t.single = r.flag()?
-        }
-        let count = if t.rectangles && !t.single {
-            t.read_slices(r, cols, &rows)?
-        } else {
-            1
-        };
-        if !t.rectangles || t.single || count > 1 {
-            self.across_slices = r.flag()?
-        }
-        self.partition = Some(t);
-        Some(())
+        Some(t)
     }
     /// Cropped picture in luma samples: left, top, width and height.
     pub fn crop(&self, s: &Sequence) -> Option<[usize; 4]> {
@@ -198,36 +224,14 @@ impl Partition {
         let delta = count > 2 && r.flag()?;
         let (mut tile, mut i, mut tall) = (0, 0, 1);
         while i < count {
-            let (x, y) = (tile % cols, tile / cols);
-            if y >= rows.len() {
-                return None;
-            }
-            let mut s = Rectangle {
-                tile,
-                w: 1,
-                h: 1,
-                heights: vec![],
-            };
-            if i + 1 == count {
-                s.w = cols - x;
-                s.h = rows.len() - y;
+            let last = i + 1 == count;
+            let mut s = Rectangle::read(r, (cols, rows.len()), tile, (last, delta, tall))?;
+            if last {
                 self.slices.push(s);
                 break;
             }
-            if x + 1 != cols {
-                s.w = r.ue()?.checked_add(1)?
-            }
-            if y + 1 != rows.len() {
-                s.h = if delta || x == 0 {
-                    r.ue()?.checked_add(1)?
-                } else {
-                    tall
-                }
-            }
             tall = s.h;
-            if x + s.w > cols || y + s.h > rows.len() {
-                return None;
-            }
+            let y = tile / cols;
             let parts = s.split_rows(r, rows[y])?;
             i += parts;
             let (w, h) = (s.w, s.h);
@@ -236,20 +240,74 @@ impl Partition {
                 return None;
             }
             if i < count {
-                if delta {
-                    tile = tile.checked_add_signed(r.se()? as isize)?
-                } else {
-                    tile += w;
-                    if tile % cols == 0 {
-                        tile += (h - 1) * cols
-                    }
-                }
+                tile = slice_step(r, tile, (w, h), (cols, delta))?;
             }
         }
         Some(count)
     }
 }
+
+fn slice_step(
+    r: &mut Bits,
+    mut tile: usize,
+    (w, h): (usize, usize),
+    (cols, delta): (usize, bool),
+) -> Option<usize> {
+    if delta {
+        tile = tile.checked_add_signed(r.se()? as isize)?
+    } else {
+        tile += w;
+        if tile % cols == 0 {
+            tile += (h - 1) * cols
+        }
+    }
+    Some(tile)
+}
 impl Rectangle {
+    fn read(
+        r: &mut Bits,
+        (cols, rows): (usize, usize),
+        tile: usize,
+        (last, delta, tall): (bool, bool, usize),
+    ) -> Option<Self> {
+        let (x, y) = (tile % cols, tile / cols);
+        if y >= rows {
+            return None;
+        }
+        let (w, h) = if last {
+            (cols - x, rows - y)
+        } else {
+            Self::read_size(r, (cols, rows), (x, y), (delta, tall))?
+        };
+        if x + w > cols || y + h > rows {
+            return None;
+        }
+        Some(Self {
+            tile,
+            w,
+            h,
+            heights: vec![],
+        })
+    }
+    fn read_size(
+        r: &mut Bits,
+        (cols, rows): (usize, usize),
+        (x, y): (usize, usize),
+        (delta, tall): (bool, usize),
+    ) -> Option<(usize, usize)> {
+        let (mut w, mut h) = (1, 1);
+        if x + 1 != cols {
+            w = r.ue()?.checked_add(1)?
+        }
+        if y + 1 != rows {
+            h = if delta || x == 0 {
+                r.ue()?.checked_add(1)?
+            } else {
+                tall
+            }
+        }
+        Some((w, h))
+    }
     fn split_rows(&mut self, r: &mut Bits, height: usize) -> Option<usize> {
         let mut parts = 1;
         if self.w == 1 && self.h == 1 && height > 1 {

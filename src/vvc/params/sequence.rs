@@ -38,17 +38,21 @@ impl Sequence {
             let all = layers > 1 && r.flag()?;
             decoding_buffer(r, layers, all)?
         }
-        s.splits(r)?;
-        s.transforms(r)?;
-        s.references(r, video)?;
-        s.motion_tools(r)?;
-        s.intra_tools(r)?;
-        s.filter_tools(r)?;
+        s.read_tools(r, video)?;
         if described && r.flag()? {
             s.fps = timing(r, layers)?
         }
         s.extensions(r)?;
         Some(s)
+    }
+    fn read_tools(&mut self, r: &mut Bits, video: usize) -> Option<()> {
+        self.splits(r)?;
+        self.transforms(r)?;
+        self.references(r, video)?;
+        self.motion_tools(r)?;
+        self.intra_tools(r)?;
+        self.filter_tools(r)?;
+        Some(())
     }
     fn dimensions(&mut self, r: &mut Bits) -> Option<()> {
         r.skip(1)?;
@@ -209,41 +213,11 @@ impl Sequence {
             return None;
         }
         if count > 1 {
-            self.independent = r.flag()?;
-            let same = r.flag()?;
-            self.subpictures.clear();
-            for i in 0..count {
-                let mut p = whole;
-                if i == 0 || !same {
-                    let [x, y] = [width(cols), width(rows)];
-                    let mut field =
-                        |on: bool, n: usize, other: usize| Some(if on { r.get(n)? } else { other });
-                    let (wide, tall) = (cols > 1, rows > 1);
-                    let left = field(i > 0 && wide, x, 0)?;
-                    let top = field(i > 0 && tall, y, 0)?;
-                    let last = i + 1 == count;
-                    let w = field(!last && wide, x, cols.checked_sub(left + 1)?)? + 1;
-                    let h = field(!last && tall, y, rows.checked_sub(top + 1)?)? + 1;
-                    p.area = [left, top, w, h]
-                } else {
-                    let [_, _, w, h] = self.subpictures[0].area;
-                    let per = cols / w;
-                    if per == 0 {
-                        return None;
-                    }
-                    p.area = [i % per * w, i / per * h, w, h]
-                }
-                let [x, y, w, h] = p.area;
-                if x + w > cols || y + h > rows {
-                    return None;
-                }
-                if !self.independent {
-                    p.alone = r.flag()?;
-                    p.across = r.flag()?
-                }
-                self.subpictures.push(p)
-            }
+            self.regions(r, whole, count)?;
         }
+        self.region_ids(r, count)
+    }
+    fn region_ids(&mut self, r: &mut Bits, count: usize) -> Option<()> {
         self.subpicture_bits = r.ue()?.checked_add(1)?;
         if self.subpicture_bits > 16 {
             return None;
@@ -256,6 +230,50 @@ impl Sequence {
             }
         }
         Some(())
+    }
+    fn regions(&mut self, r: &mut Bits, whole: Subpicture, count: usize) -> Option<()> {
+        let [_, _, cols, rows] = whole.area;
+        self.independent = r.flag()?;
+        let same = r.flag()?;
+        self.subpictures.clear();
+        for i in 0..count {
+            let mut p = whole;
+            if i == 0 || !same {
+                p.area = Self::read_region(r, (cols, rows), (i, count))?
+            } else {
+                let [_, _, w, h] = self.subpictures[0].area;
+                let per = cols / w;
+                if per == 0 {
+                    return None;
+                }
+                p.area = [i % per * w, i / per * h, w, h]
+            }
+            let [x, y, w, h] = p.area;
+            if x + w > cols || y + h > rows {
+                return None;
+            }
+            if !self.independent {
+                p.alone = r.flag()?;
+                p.across = r.flag()?
+            }
+            self.subpictures.push(p)
+        }
+        Some(())
+    }
+    fn read_region(
+        r: &mut Bits,
+        (cols, rows): (usize, usize),
+        (i, count): (usize, usize),
+    ) -> Option<[usize; 4]> {
+        let [x, y] = [width(cols), width(rows)];
+        let mut field = |on: bool, n: usize, other: usize| Some(if on { r.get(n)? } else { other });
+        let (wide, tall) = (cols > 1, rows > 1);
+        let left = field(i > 0 && wide, x, 0)?;
+        let top = field(i > 0 && tall, y, 0)?;
+        let last = i + 1 == count;
+        let w = field(!last && wide, x, cols.checked_sub(left + 1)?)? + 1;
+        let h = field(!last && tall, y, rows.checked_sub(top + 1)?)? + 1;
+        Some([left, top, w, h])
     }
 }
 impl Sequence {
@@ -276,6 +294,15 @@ impl Sequence {
             return None;
         }
         self.sbt = r.flag()?;
+        self.affine_tools(r)?;
+        self.geometric_merge(r)?;
+        self.parallel = r.ue()?.checked_add(2)?;
+        if self.parallel > self.ctb {
+            return None;
+        }
+        Some(())
+    }
+    fn affine_tools(&mut self, r: &mut Bits) -> Option<()> {
         self.affine = r.flag()?;
         if self.affine {
             self.subblock_merge = 5usize.checked_sub(r.ue()?)?;
@@ -284,6 +311,9 @@ impl Sequence {
             self.prof = r.flag()?;
             self.prof_control = self.prof && r.flag()?
         }
+        Some(())
+    }
+    fn geometric_merge(&mut self, r: &mut Bits) -> Option<()> {
         self.bcw = r.flag()?;
         self.ciip = r.flag()?;
         if self.merge >= 2 {
@@ -298,10 +328,6 @@ impl Sequence {
                     return None;
                 }
             }
-        }
-        self.parallel = r.ue()?.checked_add(2)?;
-        if self.parallel > self.ctb {
-            return None;
         }
         Some(())
     }
@@ -368,6 +394,15 @@ impl Sequence {
         if r.flag()? {
             r.skip(1)?
         }
+        self.read_signal(r)?;
+        if r.flag()? {
+            for _ in 0..if progressive && !interlaced { 1 } else { 2 } {
+                r.ue()?;
+            }
+        }
+        Some(())
+    }
+    fn read_signal(&mut self, r: &mut Bits) -> Option<()> {
         if r.flag()? {
             let mut signal = crate::color::Signal {
                 primaries: r.get(8)?,
@@ -380,11 +415,6 @@ impl Sequence {
                 signal.matrix = usize::MAX
             }
             self.signal = Some(signal)
-        }
-        if r.flag()? {
-            for _ in 0..if progressive && !interlaced { 1 } else { 2 } {
-                r.ue()?;
-            }
         }
         Some(())
     }
