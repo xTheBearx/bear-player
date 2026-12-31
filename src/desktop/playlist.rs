@@ -16,7 +16,8 @@ pub(super) struct Pending {
     pub files: Vec<PathBuf>,
     pub captions: Vec<PathBuf>,
     pub saved: Option<library::Saved>,
-    replace: bool,
+    pub replace: bool,
+    pub position: Option<f64>,
     // Indices, so files supplied directly aren't mistaken for playlist URLs.
     external: Vec<usize>,
 }
@@ -28,6 +29,7 @@ impl Pending {
             captions: vec![],
             saved: None,
             replace,
+            position: None,
             external: vec![],
         }
     }
@@ -123,7 +125,7 @@ impl Player {
         if let Some(saved) = batch.saved {
             self.use_saved(saved, batch.files);
         } else {
-            self.add_files(batch.files, batch.captions, batch.replace);
+            self.add_files(batch);
         }
     }
 }

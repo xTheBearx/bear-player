@@ -241,6 +241,7 @@ impl Player {
             return;
         };
         if self.list.is_empty() {
+            self.cancel_import();
             self.clear();
             self.ui.lib.filter = 0;
             self.ui.lib.query.clear();

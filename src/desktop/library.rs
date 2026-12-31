@@ -157,7 +157,6 @@ impl Player {
             return;
         }
         self.remember();
-        self.cancel_import();
         let old = self.park_current();
         let lib = &mut self.ui.lib;
         lib.parked.insert(lib.place, old);
@@ -174,6 +173,8 @@ impl Player {
         self.show_tab(count, tab)
     }
     fn show_tab(&mut self, place: usize, tab: Tab) {
+        // Both switching and closing the active tab change the import owner.
+        self.cancel_import();
         self.clear();
         let lib = &mut self.ui.lib;
         lib.place = place;
@@ -435,7 +436,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     assert!(p.list == files && p.media.is_some() && p.ui.lib.place() == 0);
     p.switch_tab(None);
     assert_eq!(p.ui.lib.tabs(0), [("Queue 2", files.len()), ("Queue 1", 0)]);
-    p.close_tab(1);
+    close_importing_tab(p, &files);
     p.wait_ready();
     assert!(p.list == files && p.ui.lib.title() == "Queue 2");
     p.close_tab(0);
@@ -478,7 +479,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     assert!(!p.ui.append);
     p.action(Action::Hide, c).unwrap();
 
-    check_exit(p, &files);
+    check_exit(p, &files, c);
     queue_history(p, c, &files);
 }
 
@@ -507,6 +508,8 @@ fn queue_history(p: &mut Player, c: &mut WindowCanvas, files: &[PathBuf]) {
     p.ingest(vec![files[1].clone()], true);
     p.wait_ready();
     p.seek(8.25);
+    resume_bookmark(p, c);
+    p.seek(8.25);
     p.switch_tab(Some(0));
     p.wait_ready();
     assert_eq!(p.pos, 3.5);
@@ -532,9 +535,56 @@ fn queue_history(p: &mut Player, c: &mut WindowCanvas, files: &[PathBuf]) {
 }
 
 #[cfg(test)]
-fn check_exit(p: &mut Player, files: &[PathBuf]) {
+fn resume_bookmark(p: &mut Player, c: &mut WindowCanvas) {
+    // Carry a bookmark through both the worker and a replacement prompt.
+    p.record_edit();
+    p.action(Action::Mark(1), c).unwrap();
+    assert_eq!(p.ui.lib.pending, None);
+    p.drain_storage().unwrap();
+    assert_eq!(p.ui.menu, Some(Menu::Unsaved));
+    p.action(Action::Resolve(Decision::Discard), c).unwrap();
+    p.wait_ready();
+    assert_eq!(p.pos, 3.5);
+}
+
+#[cfg(test)]
+fn close_importing_tab(p: &mut Player, files: &[PathBuf]) {
+    // No event loop tick between submission and close. Even a finished
+    // worker must not deliver to the tab that replaces this one.
+    p.ingest(vec![files[0].clone()], true);
+    p.ingest(vec![files[2].clone()], false);
+    let (tx, answer) = std::sync::mpsc::channel();
+    p.ui.asking = Some(Asking {
+        target: p.ui.lib.save_target(),
+        dialog: Dialog::Add,
+        answer,
+        list: vec![],
+        file: None,
+    });
+    p.close_tab(1);
+    tx.send(Ok(vec![files[0].clone()])).unwrap();
+    p.answer();
+    p.drain_storage().unwrap();
+    assert_eq!(p.list, files);
+}
+
+#[cfg(test)]
+fn check_exit(p: &mut Player, files: &[PathBuf], c: &mut WindowCanvas) {
     let old = p.list.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("pending.m3u");
+    fs::write(&source, "https://example.invalid/music.mp3\n").unwrap();
+    p.ingest(vec![source], false);
     assert!(!p.confirm_exit(true));
+    p.drain_storage().unwrap();
+    assert_eq!(p.ui.menu, Some(Menu::Unsaved));
+    assert!(p.ui.pending_playlist.is_none());
+    p.action(Action::Hide, c).unwrap();
+    p.drain_storage().unwrap();
+    assert_eq!(p.ui.menu, Some(Menu::Playlist));
+    p.action(Action::Hide, c).unwrap();
+    assert!(!p.confirm_exit(false));
+    assert_eq!(p.ui.menu, Some(Menu::Unsaved));
     p.save_cancelled();
     assert_eq!(p.list, old);
     p.revision(false);

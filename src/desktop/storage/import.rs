@@ -64,10 +64,22 @@ impl Player {
     }
 
     pub(in crate::desktop) fn ingest(&mut self, paths: Vec<PathBuf>, replace: bool) {
+        self.ingest_at(paths, replace, None);
+    }
+
+    pub(in crate::desktop) fn ingest_at(
+        &mut self,
+        paths: Vec<PathBuf>,
+        replace: bool,
+        position: Option<f64>,
+    ) {
         let load = move |stop: &AtomicBool| expand_batch(paths, replace, stop);
         let status = self.read_queue(replace, load, move |p, items| {
             let mut batch = p.playlist_batch(replace);
             batch.append(items);
+            if position.is_some() {
+                batch.position = position;
+            }
             p.review_playlist(batch);
         });
         if let Err(error) = status {

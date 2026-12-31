@@ -1,10 +1,9 @@
-"""Regression tests for source coverage, warning budgets and PCM checks."""
+"""Regression tests for source coverage, lint failures and PCM checks."""
 
 import json
 import sys
 import tempfile
 import unittest
-from collections import Counter
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
@@ -97,16 +96,30 @@ class LintToolchainTests(unittest.TestCase):
         self.assertEqual(lint.command(), ["cargo", "clippy"])
 
     @patch("lint.subprocess.run")
-    def test_old_compiler_cannot_reinterpret_the_baseline(self, run):
+    def test_old_compiler_cannot_pass_the_lint_gate(self, run):
         missing = CompletedProcess([], 1, "")
         old = CompletedProcess([], 0, "clippy 0.1.93")
         run.side_effect = [missing, old]
         with patch("sys.stderr"):
-            self.assertEqual(lint.main(), 2)
+            self.assertEqual(lint.main([]), 2)
         self.assertEqual(run.call_count, 2)
 
 
 class QualityTests(unittest.TestCase):
+    def test_nested_guide_prose_does_not_hide_a_value_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            design = Path(tmp)
+            source = design / "tokens.json"
+            snapshot = design / "local.json"
+            source.write_text(
+                '{"overlay":{"about":"floating controls","track":"#70757e"}}'
+            )
+            snapshot.write_text('{"overlay":{"track":"#70757e"}}')
+            quality.check_tokens(design, snapshot)
+            snapshot.write_text('{"overlay":{"track":"#70757f"}}')
+            with self.assertRaisesRegex(ValueError, "Bundled tokens"):
+                quality.check_tokens(design, snapshot)
+
     def test_display_values_match_the_external_pin(self):
         with tempfile.TemporaryDirectory() as tmp:
             design = Path(tmp)
@@ -123,17 +136,25 @@ class QualityTests(unittest.TestCase):
         with patch.object(quality.subprocess, "run") as run:
             run.return_value.returncode = 1
             run.return_value.stdout = b'{"passed":false}'
-            report = quality.source_report(Path("."), None)
+            report = quality.source_report(Path("."))
             self.assertFalse(report["passed"])
             self.assertNotIn("--baseline", run.call_args.args[0])
             run.return_value.returncode = 2
             with self.assertRaises(RuntimeError):
                 quality.source_report(Path("."))
             args = run.call_args.args[0]
-            for option in ("--parsers", "--baseline", "advisory"):
+            self.assertNotIn("--baseline", args)
+            for option in ("--parsers", "advisory"):
                 self.assertIn(option, args)
 
-    def test_clippy_repeats_and_anchors(self):
+    def test_no_implicit_baseline(self):
+        response = b'{"passed":true,"baseline_matches":1}'
+        with patch.object(quality.subprocess, "run") as run:
+            run.return_value = CompletedProcess([], 0, response)
+            with self.assertRaisesRegex(RuntimeError, "baseline"):
+                quality.source_report(Path("."))
+
+    def test_clippy_repeats_and_locations(self):
         key = ("src/test.rs", "clippy::example", "example()")
         span = dict(file_name=key[0], line_start=1, column_start=2,
                     is_primary=True, text=[dict(text=key[2])])
@@ -144,12 +165,28 @@ class QualityTests(unittest.TestCase):
         span["line_start"] = 9
         current = lint.warnings([raw, raw, json.dumps(record)])
         self.assertEqual(current[key], 2)
-        self.assertEqual(lint.compare(current, [key]), Counter([key]))
-        span["text"][0]["text"] = "different()"
-        changed = lint.warnings([json.dumps(record)])
-        self.assertEqual(lint.compare(changed, [key, key]), changed)
-        with self.assertRaises(ValueError):
-            lint.compare(current, [("file", "unused_imports", "")])
+        span["line_start"] = 1
+        span["column_start"] = 3
+        current = lint.warnings([raw, raw, json.dumps(record)])
+        self.assertEqual(current[key], 2)
+
+    def test_compiler_warning_and_forced_lints_are_blocking(self):
+        span = dict(file_name="src/lib.rs", line_start=7, column_start=1,
+                    is_primary=True)
+        message = dict(level="warning", spans=[span], code=dict(code="unused"))
+        warning = json.dumps(dict(reason="compiler-message", message=message))
+        with (
+            patch.object(lint, "command", return_value=["cargo", "clippy"]),
+            patch.object(lint.subprocess, "run") as run,
+            patch("sys.stdout"),
+        ):
+            run.return_value = CompletedProcess([], 0, warning)
+            self.assertEqual(lint.main([]), 1)
+            flags = run.call_args.args[0]
+            self.assertEqual(flags.count("--force-warn"), 3)
+            self.assertIn("clippy::too_many_arguments", flags)
+            self.assertIn("clippy::let_unit_value", flags)
+            self.assertIn("clippy::manual_clamp", flags)
 
     def test_tracing_and_sample_checks_share_the_isolated_build(self):
         examples = Path("isolated") / "release" / "examples"

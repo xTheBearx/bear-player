@@ -129,6 +129,7 @@ impl Player {
         if !edits.move_to(redo, (&mut self.list, &mut self.idx)) {
             return;
         }
+        self.cancel_import();
         self.ui.offset = 0;
         self.reset_order();
         if self.list.is_empty() {

@@ -23,6 +23,13 @@ def headings(path):
 
 
 class Documentation(unittest.TestCase):
+    def check_reference(self, guide, ref):
+        path, _, anchor = unquote(ref).partition("#")
+        target = guide.parent / path if path else guide
+        self.assertTrue(target.exists(), ref)
+        if anchor:
+            self.assertIn(anchor, set(headings(target)))
+
     def test_local_links(self):
         guides = list(ROOT.glob("*.md")) + list((ROOT / "docs").glob("*.md"))
         for guide in guides:
@@ -30,11 +37,7 @@ class Documentation(unittest.TestCase):
                 if "://" in ref:
                     continue
                 with self.subTest(guide=guide.name, ref=ref):
-                    path, _, anchor = unquote(ref).partition("#")
-                    target = guide.parent / path if path else guide
-                    self.assertTrue(target.exists(), ref)
-                    if anchor:
-                        self.assertIn(anchor, set(headings(target)))
+                    self.check_reference(guide, ref)
 
     def test_user_guide_order(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")

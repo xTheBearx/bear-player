@@ -12,7 +12,7 @@ pub(in crate::desktop) enum Decision {
 pub(super) enum Pending {
     Quit(bool),
     Close(usize),
-    Replace(Vec<PathBuf>, Vec<PathBuf>),
+    Replace(playlist::Pending),
     History,
     Recovery,
 }
@@ -94,12 +94,8 @@ impl Player {
         false
     }
 
-    pub(in crate::desktop) fn prepare_replace(
-        &mut self,
-        songs: Vec<PathBuf>,
-        subtitles: Vec<PathBuf>,
-    ) {
-        self.defer(Pending::Replace(songs, subtitles));
+    pub(in crate::desktop) fn prepare_replace(&mut self, batch: playlist::Pending) {
+        self.defer(Pending::Replace(batch));
     }
 
     fn resolve(&mut self, choice: Decision) {
@@ -160,9 +156,9 @@ impl Player {
                 self.ui.updates.install()
             }
             Some(Pending::Quit(false)) => self.ui.lib.exit = true,
-            Some(Pending::Replace(songs, subs)) => {
+            Some(Pending::Replace(batch)) => {
                 self.ui.lib.edits.saved();
-                self.add_files(songs, subs, true)
+                self.add_files(batch)
             }
             Some(Pending::Close(i)) => self.close_tab(i),
             Some(Pending::History) => self.clear_recent(),

@@ -118,10 +118,11 @@ impl Player {
         self.ui.offset = 0;
         self.reset_order()
     }
-    pub(super) fn add_files(&mut self, songs: Vec<PathBuf>, subs: Vec<PathBuf>, replace: bool) {
-        if !songs.is_empty() {
+    pub(super) fn add_files(&mut self, batch: playlist::Pending) {
+        let replace = batch.replace;
+        if !batch.files.is_empty() {
             if replace && self.ui.lib.edited() {
-                return self.prepare_replace(songs, subs);
+                return self.prepare_replace(batch);
             }
             if replace {
                 self.ui.lib.replaced();
@@ -133,16 +134,19 @@ impl Player {
             if !empty && !replace {
                 self.record_edit();
             }
-            self.list.extend(songs);
+            self.list.extend(batch.files);
             if empty {
-                self.load(0)
+                self.load(0);
+                if batch.position.is_some() && self.idx == 0 {
+                    self.ui.lib.pending = batch.position;
+                }
             } else {
                 self.reset_order()
             }
-        } else if subs.is_empty() {
+        } else if batch.captions.is_empty() {
             self.msg = "No playable entries found".into()
         }
-        for p in subs {
+        for p in batch.captions {
             self.open_caption(p);
         }
     }

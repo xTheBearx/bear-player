@@ -527,10 +527,15 @@ clears the current checkpoint. Turning recovery off removes the saved queue.
 
 - [Offline Help and shortcuts](docs/HELP.md)
 - [Release history](https://github.com/xTheBearx/bear-player/releases)
-  and [upcoming changes](changes/)
+  and [upcoming changes][changes]
 - [Report a problem](https://github.com/xTheBearx/bear-player/issues/new/choose)
-- [Developer guide](DEVELOPMENT.md), [technical documentation](docs/)
-  and [custom controls](DEVELOPMENT.md#custom-controls)
+- [Developer guide][development], [technical documentation][docs]
+  and [custom controls][controls]
+
+[changes]: https://github.com/xTheBearx/bear-player/tree/main/changes
+[development]: https://github.com/xTheBearx/bear-player/blob/main/DEVELOPMENT.md
+[docs]: https://github.com/xTheBearx/bear-player/tree/main/docs
+[controls]: https://github.com/xTheBearx/bear-player/blob/main/DEVELOPMENT.md#custom-controls
 
 ## License
 

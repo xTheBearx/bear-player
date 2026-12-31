@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Every check of the project on this computer, so that nothing has to run on GitHub.
+"""Run the Bear Player checks locally.
 
     python3 tests/local.py            everything
-    python3 tests/local.py --quick    format, unit tests, release build and a few files
+    python3 tests/local.py --quick    format, unit tests, build and samples
     python3 tests/local.py NAME...    only the steps whose name contains a word
     python3 tests/local.py --list     show the steps
 
@@ -47,16 +47,21 @@ CROSS = (
 )
 WINE = CROSS or (None if shutil.which("wine") else "Wine")
 # Some builds of Wine crash when TMPDIR is set.
-wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine", "WINEDEBUG": "-all"}
+wine = {
+    "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine",
+    "WINEDEBUG": "-all",
+}
+docker_version = output("docker", "info", "--format", "{{.ServerVersion}}")
 DOCKER = (
     None
-    if output("docker", "info", "--format", "{{.ServerVersion}}").strip() and OLD
+    if docker_version.strip() and OLD
     else f"Docker and Rust {MSRV}"
 )
 # Name, command, what is missing, part of the quick run, further environment.
 ISOLATED = (
     "cargo build --locked --release --bin bear-player && "
-    'BEAR_TEST_WORKER="$(realpath "${CARGO_TARGET_DIR:-target}/release/bear-player")" '
+    'BEAR_TEST_WORKER="$(realpath '
+    '"${CARGO_TARGET_DIR:-target}/release/bear-player")" '
     "cargo test --release --locked --bin bear-player -- "
     "--ignored --test-threads=1 isolated::process_tests desktop::decoder::tests"
 )
@@ -104,7 +109,13 @@ STEPS = [
     ("format", ["cargo", "fmt", "--check"], None, True, {}),
     # Without optimization as in the release workflow, where functions need
     # far more of the stack.
-    ("plain tests", ["cargo", *([OLD] if OLD else []), "test", "--locked"], None, True, {}),
+    (
+        "plain tests",
+        ["cargo", *([OLD] if OLD else []), "test", "--locked"],
+        None,
+        True,
+        {},
+    ),
     (
         "tests",
         ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"],
@@ -144,7 +155,10 @@ STEPS = [
     ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),
     (
         "desktop bus",
-        ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
+        [
+            "bash", "-c",
+            "cargo build --locked && dbus-run-session -- bash tests/mpris.sh",
+        ],
         desktop_bus.missing(),
         False,
         {},
@@ -165,10 +179,19 @@ STEPS = [
         False,
         {},
     ),
-    ("windows plain", ["cargo", "test", "--locked", "--target", WINDOWS], WINE, False, wine),
+    (
+        "windows plain",
+        ["cargo", "test", "--locked", "--target", WINDOWS],
+        WINE,
+        False,
+        wine,
+    ),
     (
         "windows tests",
-        ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS],
+        [
+            "cargo", "test", "--release", "--locked", "--lib",
+            "--target", WINDOWS,
+        ],
         WINE,
         False,
         wine,
@@ -177,12 +200,21 @@ STEPS = [
 
 
 def selected(words, quick):
-    steps = [s for s in STEPS if s[3] or not quick]
+    available = [s for s in STEPS if s[3]] if quick else list(STEPS)
+    return match_steps(available, words)
+
+
+def match_steps(steps, words):
+    """Keep declared order and reject a partial match of the filter list."""
     if not words:
         return steps
-    if any(not any(w in s[0] for s in steps) for w in words):
-        return []
-    return [s for s in steps if any(w in s[0] for w in words)]
+    names = set()
+    for word in words:
+        matched = {s[0] for s in steps if word in s[0]}
+        if not matched:
+            return []
+        names.update(matched)
+    return [s for s in steps if s[0] in names]
 
 
 def prerequisite(step):

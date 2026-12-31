@@ -659,6 +659,11 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/reference.py`](../tests/codec_cases/reference.py) | FFmpeg comparisons and player example binaries scoped to one test directory. |
 | [`tests/codec_cases/reservoir.py`](../tests/codec_cases/reservoir.py) | WMA frame reservoirs, markers and high-band substitution. |
 | [`tests/codec_cases/standard.py`](../tests/codec_cases/standard.py) | WMA Standard window changes, noise bands and envelope reuse. |
+| [`tests/codec_cases/survey_audio.py`](../tests/codec_cases/survey_audio.py) | Audio codecs and multichannel layouts in the compatibility survey. |
+| [`tests/codec_cases/survey_images.py`](../tests/codec_cases/survey_images.py) | Raw pictures, stills and animation in the compatibility survey. |
+| [`tests/codec_cases/survey_legacy.py`](../tests/codec_cases/survey_legacy.py) | Legacy video and editing formats in the compatibility survey. |
+| [`tests/codec_cases/survey_options.py`](../tests/codec_cases/survey_options.py) | Default stream properties and encoder arguments for the survey. |
+| [`tests/codec_cases/survey_video.py`](../tests/codec_cases/survey_video.py) | AVC, HEVC, VP8, VP9 and AV1 in the compatibility survey. |
 | [`tests/codec_cases/vc1.py`](../tests/codec_cases/vc1.py) | VC-1 Simple and Main profile prediction and transforms. |
 | [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
 | [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | Speech excitation, interpolation and postfilter comparisons. |
@@ -676,7 +681,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/hostile.py`](../tests/hostile.py) | Play damaged files and see that nothing worse than an error happens. |
 | [`tests/hybrid.py`](../tests/hybrid.py) | Build E-AC-3 frames with one six-block exponent region, ETSI E.2.4. |
 | [`tests/large_video.rs`](../tests/large_video.rs) | Verify random access in large containers using two VP8 keyframes. |
-| [`tests/local.py`](../tests/local.py) | Every check of the project on this computer, so that nothing has to run on GitHub. |
+| [`tests/local.py`](../tests/local.py) | Run the Bear Player checks locally. |
 | [`tests/lossless.py`](../tests/lossless.py) | Compare lossless video formats sample by sample with FFmpeg. |
 | [`tests/matrix.py`](../tests/matrix.py) | Optional integration tests. |
 | [`tests/mpris.sh`](../tests/mpris.sh) | Exercise media keys and the Linux tray in a private D-Bus session. |
@@ -707,11 +712,13 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_coverage.py`](../tests/test_coverage.py) | Guard line counting, Git diff selection and missing coverage inputs. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
+| [`tests/test_installed.py`](../tests/test_installed.py) | Verify the files and desktop tools available to an installed README. |
 | [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
-| [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, warning budgets and PCM checks. |
+| [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, lint failures and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
 | [`tests/test_release.py`](../tests/test_release.py) | Exercise release metadata and verification using local package fixtures. |
 | [`tests/test_rtp_video.py`](../tests/test_rtp_video.py) | Check late UDP joins without depending on socket or build timing. |
+| [`tests/test_rust_graph.py`](../tests/test_rust_graph.py) | Exercise module discovery, dependency direction and cycle evidence. |
 | [`tests/test_timings.py`](../tests/test_timings.py) | Check the performance diagnostics for the damaged-file suite. |
 | [`tests/test_update_release.py`](../tests/test_update_release.py) | Check final checksum filenames and the installer version source. |
 | [`tests/threads.py`](../tests/threads.py) | Play files with different numbers of decoding threads and compare what comes out: pixels, inspector data, field order and lost packets. |
@@ -730,3 +737,4 @@ changing an opening description. Edit the source for changes below.
 | [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and Clippy diagnostics across Cargo targets. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |
 | [`tools/release.py`](../tools/release.py) | Assemble changes and verify release artifacts and test records. |
+| [`tools/rust_graph.py`](../tools/rust_graph.py) | Inventory Rust module references and show cycles with source evidence. |

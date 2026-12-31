@@ -3,9 +3,10 @@
 ## 2026-12-31 · Verification
 
 The full local suite checks the raw Bear Design and Clippy results.
-This supersedes the adoption gate of 2026-12-30. Historical counts in
-[data/baselines](../data/baselines/) remain available for comparison.
-They cannot excuse a finding. An unavailable mandatory check leaves
+This supersedes the adoption gate of 2026-12-30. Source and lint
+allowances have been removed. The functional references in
+[data/baselines](../data/baselines/) still protect expected media output.
+An unavailable mandatory check leaves
 verification incomplete. See [quality checks](QUALITY.md).
 
 ## 2026-12-31 · Desktop ownership

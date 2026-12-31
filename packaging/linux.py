@@ -61,7 +61,7 @@ Maintainer: Bear Player project <noreply@github.com>
 Section: video
 Priority: optional
 Depends: {screen}, fonts-dejavu-core, libglib2.0-bin, shared-mime-info, curl, \
-ca-certificates, libc6 (>= {libc}), libgcc-s1 | libgcc1
+ca-certificates, xdg-utils, libc6 (>= {libc}), libgcc-s1 | libgcc1
 Recommends: zenity | kdialog{more}
 Description: Rust desktop media player with local playlists and captions
 """)
@@ -122,6 +122,8 @@ THIRD-PARTY.txt beside this file.
     subprocess.run(["dpkg-deb", "--extract", dest, check], check=True)
     assert (check / "usr/bin/bear-player").read_bytes() == binary.read_bytes()
     assert (check / "usr/share/applications/bear-player.desktop").exists()
-    assert (check / "usr/share/icons/hicolor/256x256/apps/bear-player.png").exists()
+    icons = check / "usr/share/icons/hicolor/256x256/apps"
+    assert (icons / "bear-player.png").exists()
     for name in documents:
-        assert (check / manual / name).read_bytes() == (root / name).read_bytes()
+        installed = check / manual / name
+        assert installed.read_bytes() == (root / name).read_bytes()

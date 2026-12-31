@@ -45,9 +45,9 @@ cargo fmt --check
 The default checks and the full local run use no allowances. Every
 required, recommended and advisory finding is blocking. The pinned
 Clippy run forces warnings for excessive parameters, unit bindings and
-manual clamps even inside previously suppressed code. Use `--compare`
-only to investigate differences against historical measurements. The
-explicit `--raw` option takes priority over `--compare`.
+manual clamps even inside previously suppressed code. The tools do
+not load allowance files. The local runner uses the explicit `--raw`
+option so the intent is visible in the command log.
 
 The local runner exits with 1 for failed checks or 2 for an incomplete
 selection, including missing required tools. Read each row in the
@@ -83,8 +83,9 @@ and inspect `target/player-dark.png` before copying it to `docs/images/`.
 ## Scope
 
 The checker reads Rust, Python and C++ structurally. Its cycle analysis
-covers Python and C++ here. Shell and PowerShell get text checks. Rust
-module dependencies and platform-specific behaviour need separate review.
+covers Python and C++ here. Shell and PowerShell get text checks. Inspect
+[Rust module references](MODULES.md) separately and verify platform
+behavior on the native systems.
 Use the unmodified policy and default exclusions. The three generated WMA
 coefficient banks are under `src/generated/`. Their [calibration scripts
 and verification](WMA-TABLES.md) stay in scope.
@@ -134,23 +135,19 @@ the ordinary unit run because an absent external input cannot prove a pass.
   not independent bugs. The stricter 100-line maximum still applies to all
   new functions. Avoid artificial wrappers or unrelated whole-file rewrites.
 
-## Keeping the comparisons useful
+## Comparing results
 
-[Bear measurements](../data/baselines/bear.json) identify each occurrence by the
-upstream fingerprint and measured value. Each can match once. A moved
-source file or a changed signature may need review even if smaller. Inspect
-the old and new raw reports side by side before carrying a finding across a
-move. Remove resolved entries in the same change. For a proposed reduction,
-run the pinned checker with `--parsers --fail-on advisory --write-baseline`
-and a **new temporary path**. Review every added occurrence before replacing
-the tracked data. The normal checks never write baselines.
+Compare raw output from two checkouts using the same checker and compiler.
+Do not add exceptions to hide differences. The old allowance files are
+available only in [Git history][old]. Functional expectations for media
+and PCM output stay in [data/baselines](../data/baselines/).
 
-[Clippy measurements](../data/baselines/clippy.json) use relative path, warning
-code and a hash of the primary source text. Multiple targets can emit the
-same warning. The gate counts each source occurrence once, reports new
-locations, and refuses compiler warnings in the baseline. Use
-`rustup run 1.101.0 cargo clippy --locked --all-targets` to read the diagnostics. Review lint
-changes separately when switching toolchains.
+Clippy counts the same warning at one path, line and column once across
+Cargo targets. It counts the same warning at different locations separately.
+Use `rustup run 1.101.0 cargo clippy --locked --all-targets` to read the
+diagnostics. Compare lint changes separately when switching toolchains.
+
+[old]: https://github.com/xTheBearx/bear-player/tree/95502a1a36c48ebf1f759eabd48100f8cba4b617/quality
 
 The [PCM comparison](../tests/pcm_reference.py) writes eight deterministic
 stereo WAV files, including both amplitude limits and packet boundaries.

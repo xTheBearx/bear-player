@@ -56,14 +56,14 @@ describe a different revision.
 
 | ID | Change | Remaining evidence |
 |---|---|---|
-| 32 | Pin Bear Design and enforce raw results without historical allowances. | Recheck the exact merge tree. |
+| 32 | Pin Bear Design, remove source and lint allowances and enforce raw results. | Recheck the exact merge tree. |
 | 33 | Split AC-3 block stages, HEVC shape search, DVD menu decoding and AV1 restoration. | Complexity and nesting still exceed limits elsewhere. |
 | 34 | Group inputs and extract stages for desktop and codec operations. | More long functions and parameter lists remain. |
 | 35 | Separate rendering, input, playback, codec indexing, reconstruction and tests. | Complete remaining [module splits](LARGE-FILES.md). |
 | 36 | Shorten changed expressions and preserve generated license text. | Many lines still exceed 80 columns. |
 | 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Remove remaining Clippy warnings and local allowances. |
-| 38 | Document library exports and add executable examples. | Run Rustdoc with missing documentation denied. |
-| 39 | Separate desktop event, storage, presentation and update responsibilities. | Review remaining module dependencies and controller coupling. |
+| 38 | Document library exports and add executable examples. | Rustdoc passed with missing documentation denied. Two executable examples passed. |
+| 39 | Separate desktop event, storage, presentation and update responsibilities. | Review [cyclic module groups](MODULES.md) and controller coupling. |
 | 40 | Restore the registered green and yellow square icon. | Check the installed shortcuts and taskbar at multiple sizes. |
 | 41 | Add a dark SDL capture and link the current guide and limits. | Retake after visible changes and verify links. |
 | 42 | Move long references and measurements. Add decisions, templates and release fragments. | Review the generated [map](CODE-MAP.md). |

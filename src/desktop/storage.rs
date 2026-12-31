@@ -28,6 +28,7 @@ pub(super) enum Kind {
 #[derive(Default)]
 pub(super) struct Storage {
     pending: VecDeque<(Kind, Work)>,
+    deferred: VecDeque<Reply>,
     active: Option<(Kind, mpsc::Receiver<Reply>)>,
     cancel: Arc<AtomicBool>,
     privacy: u64,
@@ -44,7 +45,12 @@ impl Storage {
             self.pending
                 .retain(|(k, _)| !matches!(k, History | Settings));
         }
-        if matches!(kind, Save | Import) && self.pending.len() >= 16 {
+        let held = if kind == Import {
+            self.deferred.len()
+        } else {
+            0
+        };
+        if matches!(kind, Save | Import) && self.pending.len() + held >= 16 {
             return Err("Storage is busy. Retry when saving finishes.".into());
         }
         self.pending.push_back((kind, job));
@@ -69,18 +75,19 @@ impl Storage {
         Ok(())
     }
 
-    fn poll(&mut self) -> Result<Option<Reply>, String> {
+    fn poll(&mut self) -> Result<Option<(Kind, Reply)>, String> {
         self.start()?;
-        let Some((_, rx)) = &self.active else {
+        let Some((kind, rx)) = &self.active else {
             return Ok(None);
         };
         let reply = rx.try_recv();
         if matches!(reply, Err(mpsc::TryRecvError::Empty)) {
             return Ok(None);
         }
+        let kind = *kind;
         self.active = None;
         reply
-            .map(Some)
+            .map(|done| Some((kind, done)))
             .map_err(|_| "Storage worker stopped. Retry.".into())
     }
 
@@ -91,6 +98,7 @@ impl Storage {
     fn cancel_reads(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.cancel = Arc::default();
+        self.deferred.clear();
         self.pending.retain(|(k, _)| *k != Kind::Import);
     }
 }
@@ -111,9 +119,23 @@ impl Player {
         )
     }
 
+    fn hold_imports(&self) -> bool {
+        self.ui
+            .menu
+            .is_some_and(|m| m != Menu::Playlist && view::modal(m))
+    }
+
     pub(super) fn storage_tick(&mut self) {
-        match self.ui.storage.poll() {
-            Ok(Some(apply)) => apply(self),
+        // A late playlist prompt must not displace a modal decision.
+        // Keep processing writes, especially a Save requested by that dialog.
+        let hold = self.hold_imports();
+        let io = &mut self.ui.storage;
+        if !hold && let Some(apply) = io.deferred.pop_front() {
+            return apply(self);
+        }
+        match io.poll() {
+            Ok(Some((Kind::Import, apply))) if hold => io.deferred.push_back(apply),
+            Ok(Some((_, apply))) => apply(self),
             Err(e) => self.msg = e,
             _ => (),
         }
@@ -121,7 +143,9 @@ impl Player {
 
     pub(crate) fn drain_storage(&mut self) -> Result<(), String> {
         let start = Instant::now();
-        while self.ui.storage.busy() {
+        while self.ui.storage.busy()
+            || (!self.hold_imports() && !self.ui.storage.deferred.is_empty())
+        {
             if start.elapsed() > Duration::from_secs(5) {
                 return Err("Storage did not finish. Check saved changes.".into());
             }

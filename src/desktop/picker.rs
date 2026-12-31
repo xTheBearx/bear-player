@@ -67,6 +67,9 @@ impl Player {
                 }
                 .into()
             }
+            Ok(_) if !self.ui.lib.matches_target(&target) => {
+                self.msg = "Queue changed. Choose files again.".into();
+            }
             Ok(v) => self.ingest(
                 v,
                 !matches!(d, Dialog::Add | Dialog::AddFolder | Dialog::Subtitle),

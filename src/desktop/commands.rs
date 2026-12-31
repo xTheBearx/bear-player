@@ -108,8 +108,7 @@ impl Player {
             }
             Action::Mark(i) => {
                 if let Some((_, path, t)) = self.ui.lib.marks.get(i).cloned() {
-                    self.ingest(vec![path], true);
-                    self.ui.lib.pending = Some(t);
+                    self.ingest_at(vec![path], true, Some(t));
                 }
             }
 
