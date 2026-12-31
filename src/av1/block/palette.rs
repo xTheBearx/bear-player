@@ -168,7 +168,7 @@ impl Tile<'_, '_> {
                 map[at] = order[v];
             }
         }
-        for row in map.chunks_exact_mut(64).take(on_h) {
+        for row in map.as_chunks_mut::<64>().0.iter_mut().take(on_h) {
             let last = row[on_w - 1];
             row[on_w..w].fill(last);
         }

@@ -85,14 +85,13 @@ struct Tables {
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let (b, weights) = include_bytes!("express.bin").split_at(848 * 4);
     let v: Vec<f32> = b
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|w| f32::from_le_bytes([w[0], w[1], w[2], w[3]]))
         .collect();
     Tables {
-        shapes: v[..352]
-            .chunks_exact(11)
-            .map(|c| c.try_into().unwrap())
-            .collect(),
+        shapes: v[..352].as_chunks::<11>().0.iter().copied().collect(),
         window: v[352..480].to_vec(),
         steps: [v[480..624].to_vec(), v[624..725].to_vec()],
         levels: v[725..782].to_vec(),
@@ -721,7 +720,7 @@ impl Express {
                 }
                 let v = &mut self.channels[c].grids.second[i];
                 v.fill(0);
-                for v in v.chunks_exact_mut(8) {
+                for v in v.as_chunks_mut::<8>().0 {
                     if b.left() < 1 {
                         break;
                     }
@@ -939,14 +938,14 @@ impl Express {
             });
             let out = &mut c.times[band][PAST..];
             if band < 4 {
-                for (out, v) in out.chunks_exact_mut(16).zip(base) {
+                for (out, v) in out.as_chunks_mut::<16>().0.iter_mut().zip(base) {
                     let level = t.levels[(v as u8 as usize).min(LOUD)];
                     out.iter_mut().for_each(|v| *v *= level)
                 }
                 continue;
             }
             let second = &c.grids.second[part_of(&SECOND, band)];
-            for (k, out) in out.chunks_exact_mut(2).enumerate() {
+            for (k, out) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let v =
                     base[k / 8] - c.grids.average[band] as i32 - c.grids.third[band][k / 8] as i32;
                 // Values below zero wrap around to the loudest level.

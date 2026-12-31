@@ -1,5 +1,8 @@
 //! Search commands, aliases and labels without leaving the current draft.
 use super::*;
+use Action::Preference as Pref;
+
+type Pages = Vec<(Page, &'static str)>;
 
 fn matches_query(query: &str, text: &str) -> bool {
     let text = text.to_lowercase();
@@ -10,7 +13,7 @@ fn matches_query(query: &str, text: &str) -> bool {
 }
 
 impl Player {
-    pub(in crate::desktop) fn preference_pages(&self) -> Vec<(Page, &'static str)> {
+    pub(in crate::desktop) fn preference_pages(&self) -> Pages {
         let query = self.ui.preferences.query.trim();
         if query.is_empty() {
             return PAGES.to_vec();
@@ -22,11 +25,11 @@ impl Player {
                     .into_iter()
                     .any(|(label, action, _)| {
                         let mut text = format!("{name} {label}");
-                        if let Action::Preference(Change::List(choice)) = action {
+                        if let Pref(Change::List(choice)) = action {
                             text.push(' ');
                             text.push_str(&choice.labels().join(" "));
                         }
-                        if let Action::Preference(Change::Go(Page::Assign(i))) = action {
+                        if let Pref(Change::Go(Page::Assign(i))) = action {
                             text.push(' ');
                             text.push_str(bindings::COMMANDS[i].0);
                         }
@@ -69,7 +72,7 @@ impl Player {
         }
         let rows = self.preference_rows(page);
         match rows.get(prefs.focus + 1)?.1 {
-            Action::Preference(Change::List(choice)) => Some(choice),
+            Pref(Change::List(choice)) => Some(choice),
             _ => None,
         }
     }
@@ -98,7 +101,8 @@ impl Player {
         }
     }
 
-    pub(in crate::desktop) fn preference_key(&mut self, key: K, held: Mod) -> bool {
+    pub(in crate::desktop) fn preference_key(&mut self, k: K, m: Mod) -> bool {
+        let (key, held) = (k, m);
         let Some(Menu::Preferences(page)) = self.ui.menu else {
             return false;
         };
@@ -144,24 +148,14 @@ impl Player {
         };
         let open = prefs.listed.is_some();
         let i = prefs.listed.map_or_else(|| choice.index(d), |v| v.1);
-        let scheme = choice == Choice::Scheme;
         match key {
             K::Escape if open => prefs.listed = None,
-            K::Return | K::KpEnter | K::Space if open => self.preference(Change::Pick(choice, i)),
-            K::Left | K::Right if scheme => {
-                let next = if key == K::Left {
-                    i.saturating_sub(1)
-                } else {
-                    (i + 1).min(3)
-                };
-                choice.choose(d, next);
+            K::Return | K::KpEnter | K::Space if open => {
+                self.preference(Change::Pick(choice, i));
             }
-            K::Up | K::Down if !scheme => {
-                let last = choice.labels().len() - 1;
-                let next = if key == K::Up {
-                    i.saturating_sub(1)
-                } else {
-                    (i + 1).min(last)
+            _ => {
+                let Some(next) = choice.step(i, key) else {
+                    return false;
                 };
                 if open {
                     prefs.listed = Some((choice, next));
@@ -169,29 +163,38 @@ impl Player {
                     choice.choose(d, next);
                 }
             }
-            _ => return false,
         }
         true
+    }
+
+    fn tab_to(&mut self, page: Page, count: usize, back: bool) {
+        let i = &mut self.ui.preferences.focus;
+        match back {
+            true if *i > 0 => *i -= 1,
+            false if *i + 1 < count => *i += 1,
+            _ => self.preference(Change::Go(page.other(back))),
+        }
     }
 
     fn navigate(&mut self, page: Page, key: K, held: Mod) {
         let rows = self.preference_rows(page);
         let count = rows.len().saturating_sub(1);
         let at = self.ui.preferences.focus;
+        let last = count.saturating_sub(1);
         let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         match key {
             K::Escape => self.preference(Change::Close),
-            K::Tab if shift && at > 0 => self.ui.preferences.focus -= 1,
-            K::Tab if !shift && at + 1 < count => self.ui.preferences.focus += 1,
-            K::Left | K::Right | K::Tab => {
-                let back = key == K::Left || key == K::Tab && shift;
-                self.preference(Change::Go(page.other(back)));
+            K::Tab => self.tab_to(page, count, shift),
+            K::Left | K::Right => {
+                self.preference(Change::Go(page.other(key == K::Left)));
             }
             K::Up => self.ui.preferences.focus = at.saturating_sub(1),
-            K::Down => self.ui.preferences.focus = (at + 1).min(count.saturating_sub(1)),
+            K::Down => self.ui.preferences.focus = (at + 1).min(last),
             K::Home => self.ui.preferences.focus = 0,
-            K::End => self.ui.preferences.focus = count.saturating_sub(1),
-            K::Return | K::KpEnter | K::Space => self.activate(rows.get(at + 1)),
+            K::End => self.ui.preferences.focus = last,
+            K::Return | K::KpEnter | K::Space => {
+                self.activate(rows.get(at + 1));
+            }
             _ => (),
         }
     }

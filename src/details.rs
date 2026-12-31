@@ -23,6 +23,7 @@ use video::video;
 /// Titled groups of names and values.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Details {
+    /// Display sections in report order, including file location if known.
     pub sections: Vec<Section>,
     /// The format of pictures and sound in a few words.
     pub summary: Vec<String>,
@@ -50,6 +51,8 @@ impl Details {
         let mut rows = s.flat_map(|s| &s.rows);
         rows.find(|r| r.0 == name).map(|r| r.1.as_str())
     }
+    /// Format all sections as plain text, including any paths or addresses
+    /// supplied by the caller.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for s in &self.sections {

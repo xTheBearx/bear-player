@@ -77,7 +77,7 @@ pub fn filter(
         let cols = h.width.div_ceil(4).div_ceil(1 << sx);
         let mut rows = h.height.div_ceil(4).div_ceil(1 << sy);
         if end < h.mi_rows * 4 {
-            rows = (end / 4 >> sy) - 1
+            rows = ((end / 4) >> sy) - 1
         }
         for pass in 0..2 {
             let levels = Levels::new(h, if plane == 0 { pass } else { plane + 1 });

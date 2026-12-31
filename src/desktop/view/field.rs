@@ -34,6 +34,7 @@ impl Bar<'_> {
         }
         label(self.c, self.f, shown, (first, y), TEXT, t.ink, room);
         fill(self.c, rect(pixel(caret), y - 12, 1, 16), t.ink);
+        self.labels.mark(self.buttons.len(), name, false);
         self.buttons.push((r, Action::Field));
     }
 

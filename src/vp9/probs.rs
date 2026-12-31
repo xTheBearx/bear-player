@@ -139,9 +139,15 @@ impl Probs {
                 }
             }
         }
-        for size in self.coeff.chunks_exact_mut(432).take(m.tx + 1) {
+        for size in self
+            .coeff
+            .as_chunks_mut::<432>()
+            .0
+            .iter_mut()
+            .take(m.tx + 1)
+        {
             if r.flag() {
-                for kind in size.chunks_exact_mut(108) {
+                for kind in size.as_chunks_mut::<108>().0 {
                     // The first band has three contexts.
                     update_all(r, &mut kind[..9])?;
                     update_all(r, &mut kind[18..])?;

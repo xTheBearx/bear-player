@@ -23,7 +23,7 @@ pub fn upscale(
     let error = (to * step) as i32 - ((from << 14) as i32);
     let first = (-(((to - from) << 13) as i32) + (to / 2) as i32) / to as i32 + 128 - error / 2;
     let first = (first & 0x3fff) - (1 << 14);
-    let last = (h.mi_cols * 4 >> sx) as i32 - 1;
+    let last = ((h.mi_cols * 4) >> sx) as i32 - 1;
     let max = (1 << s.depth) - 1;
     // The filter reads 4 samples before and after the line.
     let mut line = vec![0; last as usize + 1 + 16];

@@ -308,7 +308,7 @@ impl super::Player {
     }
 
     pub(super) fn poll_update(&mut self) -> Option<bool> {
-        use super::Menu::{Updates, Unsaved};
+        use super::Menu::{Unsaved, Updates};
         if !matches!(self.ui.menu, Some(Updates | Unsaved)) {
             self.ui.updates.cancel();
         }

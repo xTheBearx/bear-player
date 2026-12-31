@@ -201,8 +201,8 @@ impl Walk<'_> {
                     let (sx, sy) = self.sub(plane);
                     let area = SUBSAMPLED_SIZE[chunk][sx][sy] as usize;
                     let (w, h) = (MI_W[area] as usize, MI_H[area] as usize);
-                    let x0 = (col + cx >> sx) * 4;
-                    let y0 = (row + cy >> sy) * 4;
+                    let x0 = ((col + cx) >> sx) * 4;
+                    let y0 = ((row + cy) >> sy) * 4;
                     if inter && !lossless && plane == 0 {
                         self.tree(x0, y0, w * 4, h * 4, &mut f);
                         continue;
@@ -222,8 +222,8 @@ impl Walk<'_> {
                                 tx,
                                 first: [x + (cx >> sx) == 0, y + (cy >> sy) == 0],
                             };
-                            let right = self.h.mi_cols * 4 >> sx;
-                            if spot.x < right && spot.y < self.h.mi_rows * 4 >> sy {
+                            let right = (self.h.mi_cols * 4) >> sx;
+                            if spot.x < right && spot.y < (self.h.mi_rows * 4) >> sy {
                                 f(spot)
                             }
                         }

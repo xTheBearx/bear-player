@@ -47,6 +47,7 @@ impl Pill {
 
 impl Desktop {
     pub(in crate::desktop) fn animate_choice(&mut self, action: Action) {
+        use captions::Edit;
         use preferences::{Change::Pick, Choice::Scheme};
         let (slot, target) = match action {
             Action::View(layout) => (0, layout as usize),
@@ -54,9 +55,7 @@ impl Desktop {
             Action::Sound(Control::Dynamics(n)) => (2, n),
             Action::Group(i) => (3, i),
             Action::Preference(Pick(Scheme, i)) => (4, i),
-            Action::Edit(captions::Edit::Pick(field, i)) if !field.dropdown() => {
-                (2 + field as usize, i)
-            }
+            Action::Edit(Edit::Pick(field, i)) if !field.dropdown() => (2 + field as usize, i),
             _ => return,
         };
         self.pills[slot].click(target, Instant::now(), look::reduced_motion());
@@ -64,7 +63,7 @@ impl Desktop {
 }
 
 #[test]
-fn pointer_motion_can_be_interrupted_and_programmatic_or_reduced_changes_snap() {
+fn pointer_motion_can_be_interrupted_and_other_changes_snap() {
     let mut p = Pill::default();
     let first = Instant::now();
     let mid = first + SLIDE / 2;

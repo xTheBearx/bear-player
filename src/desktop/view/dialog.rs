@@ -21,6 +21,7 @@ fn primary(a: Action) -> bool {
             | Store(_)
             | Report
             | InstallUpdate
+            | CheckUpdate
             | DownloadUpdate
             | ReleasePage
             | Playlist(playlist::Choice::Local)
@@ -71,20 +72,17 @@ impl Form {
     }
 }
 
-pub(super) fn show(b: &mut Bar, p: &mut Player, menu: Menu, rows: Vec<Row>, size: (i32, i32)) {
+type Size = (i32, i32);
+
+pub(super) fn show(b: &mut Bar, p: &mut Player, rows: Vec<Row>, size: Size) {
+    let Some(menu) = p.ui.menu else {
+        return;
+    };
     let Some(title) = dialog_name(menu) else {
         return;
     };
     let form = Form::new(menu, rows);
-    let nav = &mut p.ui.beside.nav;
-    nav.owner = Some(menu);
-    nav.parent.update(&form.rows);
-    if nav.keyboard {
-        b.mouse = (-1, -1);
-    }
-    let room = size.1 - EXTRAS - 24;
-    let cursor = nav.parent.index;
-    let (first, count) = flyout::visible(&form.rows, room, p.ui.page, cursor);
+    let (first, count, cursor) = visible(b, p, menu, (&form.rows, size.1));
     let page = flyout::Page {
         items: &form.rows,
         first,
@@ -92,6 +90,7 @@ pub(super) fn show(b: &mut Bar, p: &mut Player, menu: Menu, rows: Vec<Row>, size
         cursor,
     };
     let area = layout(size, page.height());
+    b.labels.clear();
     b.buttons.clear();
     b.dialog(area, title, dismiss_action(menu));
     let width = area.width() as i32 - 2 * INSET;
@@ -103,6 +102,24 @@ pub(super) fn show(b: &mut Bar, p: &mut Player, menu: Menu, rows: Vec<Row>, size
     p.ui.long = count < form.rows.len();
     p.ui.reveal = false;
     p.ui.page = first;
+}
+
+fn visible(
+    b: &mut Bar,
+    p: &mut Player,
+    menu: Menu,
+    (rows, h): (&[Row], i32),
+) -> (usize, usize, Option<usize>) {
+    let nav = &mut p.ui.beside.nav;
+    nav.owner = Some(menu);
+    nav.parent.update(rows);
+    if nav.keyboard {
+        b.mouse = (-1, -1);
+    }
+    let room = h - EXTRAS - 24;
+    let cursor = nav.parent.index;
+    let (first, count) = flyout::visible(rows, room, p.ui.page, cursor);
+    (first, count, cursor)
 }
 
 fn layout((w, h): (i32, i32), content: i32) -> Rect {

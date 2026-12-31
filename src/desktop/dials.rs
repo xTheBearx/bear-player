@@ -25,7 +25,7 @@ pub struct Level {
     pub high: i32,
     /// Where it stands at first.
     pub zero: i32,
-    step: i32,
+    pub(super) step: i32,
     /// Keys and the wheel go this far.
     limit: i32,
 }
@@ -81,7 +81,7 @@ impl Player {
             },
         }
     }
-    fn turn(&mut self, dial: Dial, value: i32) {
+    pub(super) fn turn(&mut self, dial: Dial, value: i32) {
         let old = self.level(dial);
         let low = if old.low < 0 { -old.limit } else { old.low };
         let value = value.clamp(low, old.limit);
@@ -239,11 +239,11 @@ impl Player {
         let level = self.level(dial);
         self.turn(dial, level.value + steps * level.step)
     }
-    /// Scroll long menus instead of changing their sliders.
+    /// The wheel always adjusts the slider under the pointer.
     pub(super) fn roll(&mut self, y: i32) -> bool {
         let sound = self.ui.menu == Some(Menu::Sound);
         let dial = match self.hit(self.ui.mouse.0, self.ui.mouse.1) {
-            Some(Action::Slide(dial)) if sound || !self.ui.long => dial,
+            Some(Action::Slide(dial)) => dial,
             Some(Action::Line) => match self.plot() {
                 Some(plot) => Dial::Band(self.nearest(plot, self.ui.mouse.0)),
                 None => return true,
@@ -251,7 +251,7 @@ impl Player {
             _ => return sound,
         };
         self.focus(dial);
-        self.nudge(dial, y);
+        self.nudge(dial, y.clamp(-20, 20));
         true
     }
     /// Keys for the sliders of the open menu. Returns whether it was used.

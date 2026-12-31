@@ -10,15 +10,23 @@ type Status = Checked<()>;
 /// are sampled for decoding and this count includes both outputs.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RepairStats {
+    /// Number of video packets in the reopened container.
     pub video_packets: usize,
+    /// Number of audio packets in the reopened container.
     pub audio_packets: usize,
+    /// Measured duration of the reopened copy in seconds.
     pub duration_seconds: f64,
     /// Latest audio packet end minus latest video packet end, when known.
     pub audio_end_delta_seconds: Option<f64>,
+    /// HEVC key pictures decoded for verification across the outputs.
     pub checked_pictures: usize,
+    /// Number of saved copies that passed the verification checks.
     pub verified_copies: usize,
+    /// Picture width and height in pixels when available.
     pub video_size: Option<[usize; 2]>,
+    /// Primary video sample precision in bits when known.
     pub bit_depth: Option<usize>,
+    /// Alternate copy's sample precision in bits when known.
     pub alternate_depth: Option<usize>,
 }
 

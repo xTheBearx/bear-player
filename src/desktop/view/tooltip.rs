@@ -1,6 +1,6 @@
 //! Delay and resolve hints from the current targets and current key bindings.
 use super::*;
-use look::tokens::{TOOLTIP_DELAY, TOOLTIP_MAX};
+use look::tokens::{DELAY, TOOLTIP_MAX};
 
 type Point = (i32, i32);
 
@@ -37,7 +37,7 @@ impl Hover {
             self.since = None;
         }
         let start = self.since.get_or_insert(now);
-        now.saturating_duration_since(*start) >= TOOLTIP_DELAY
+        now.saturating_duration_since(*start) >= DELAY
     }
 }
 
@@ -54,6 +54,12 @@ fn name(a: Action, p: &Player) -> Option<&'static str> {
                 "Play"
             }
         }
+        _ => return sound_video(a, p),
+    })
+}
+
+fn sound_video(a: Action, p: &Player) -> Option<&'static str> {
+    Some(match a {
         Action::Key(K::M) => {
             if p.volume == 0. {
                 "Unmute"
@@ -83,6 +89,12 @@ fn navigation(a: Action) -> Option<&'static str> {
         Action::Menu(Menu::Search) => "Filter queue",
         Action::Menu(Menu::Library) => "Queue commands",
         Action::Menu(Menu::Tabs) => "Switch queues",
+        _ => return tools(a),
+    })
+}
+
+fn tools(a: Action) -> Option<&'static str> {
+    Some(match a {
         Action::Details => "File details",
         Action::ToggleQueue => "Toggle queue",
         Action::Drop(_) => "Remove from queue",
@@ -101,9 +113,23 @@ fn shortcut(title: &str, binding: Option<String>) -> String {
 }
 
 fn describe(p: &Player, r: Rect, a: Action) -> Option<String> {
+    if matches!(a, Action::Menu(Menu::Diagnostics)) && p.ui.menu.is_none() {
+        return Some(status(p));
+    }
     if r.size() == (32, 32) && p.ui.menu.is_some_and(modal) {
         return Some("Close (Esc)".into());
     }
+    if let Some(text) = extra(p, r, a) {
+        return Some(text);
+    }
+    let binding = match a {
+        Action::Menu(Menu::Repeat) => p.binding_for(Action::Key(K::R)),
+        _ => p.binding_for(a),
+    };
+    Some(shortcut(name(a, p)?, binding))
+}
+
+fn extra(p: &Player, r: Rect, a: Action) -> Option<String> {
     if let Action::Track(i) | Action::Recent(i) = a {
         return if matches!(a, Action::Recent(_)) {
             p.ui.history.recent.get(i).map(|v| filename(&v.0))
@@ -111,7 +137,8 @@ fn describe(p: &Player, r: Rect, a: Action) -> Option<String> {
             p.list.get(i).map(|v| filename(v))
         };
     }
-    if matches!(a, Action::Keep) && r.height() == 28 && p.ui.menu == Some(Menu::Defaults) {
+    let disabled = matches!(a, Action::Keep) && r.height() == 28;
+    if disabled && p.ui.menu == Some(Menu::Defaults) {
         let hint = if p.ui.defaults.busy() {
             "Wait for the default applications to finish updating"
         } else {
@@ -119,11 +146,7 @@ fn describe(p: &Player, r: Rect, a: Action) -> Option<String> {
         };
         return Some(hint.into());
     }
-    let binding = match a {
-        Action::Menu(Menu::Repeat) => p.binding_for(Action::Key(K::R)),
-        _ => p.binding_for(a),
-    };
-    Some(shortcut(name(a, p)?, binding))
+    None
 }
 
 fn text(p: &Player) -> Option<String> {
@@ -153,9 +176,11 @@ fn placement((x, y): Point, (w, h): Point, (width, height): Point) -> Rect {
     rect(left, top, width.min(w), height.min(h))
 }
 
-pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player, theme: Theme) {
+pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player, t: Theme) {
+    let theme = t;
     let mouse = p.ui.mouse;
-    if !p.ui.tooltip.ready(mouse, p.ui.menu, Instant::now()) || p.ui.capture.tile.is_some() {
+    let ready = p.ui.tooltip.ready(mouse, p.ui.menu, Instant::now());
+    if !ready || p.ui.capture.tile.is_some() {
         return;
     }
     let Some(text) = text(p) else {

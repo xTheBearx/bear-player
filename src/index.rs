@@ -8,6 +8,8 @@ use std::{
     sync::OnceLock,
 };
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+/// Set the process-wide seek index directory once. Returns the supplied path
+/// unchanged if another call has already chosen a directory.
 pub fn set_index_directory(path: PathBuf) -> Result<(), PathBuf> {
     DIRECTORY.set(path)
 }
@@ -118,6 +120,9 @@ pub(crate) fn active() -> Option<()> {
         (!flag.as_ref().is_some_and(|v| v.load(Ordering::Relaxed))).then_some(())
     })
 }
+/// Open a playback source with a zero-based audio track and a shared
+/// cancellation flag. Setting the flag requests cancellation at the next
+/// checkpoint. Open, decoding and cancellation failures return a message.
 pub fn open_interruptible(
     path: &Path,
     track: usize,

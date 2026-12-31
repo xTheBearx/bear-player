@@ -1,6 +1,7 @@
 //! File associations are staged until the user submits a nonempty selection.
 use super::*;
 use associations::{GROUPS, Picker, TYPES};
+use dials::Pill;
 
 const WIDTH: i32 = 746;
 const HEIGHT: i32 = 434;
@@ -23,7 +24,7 @@ impl Bar<'_> {
         let hint = if cfg!(windows) {
             "Select extensions, then confirm each default in Windows Settings."
         } else {
-            "Choose file types to open by default. Types that share a MIME type change together."
+            "Select file types. Types that share a MIME type change together."
         };
         let width = WIDTH - MARGIN * 2;
         label(self.c, self.f, hint, (x, y), TEXT, self.theme.ink, width);
@@ -34,7 +35,7 @@ impl Bar<'_> {
         self.apply_types(area, picker);
     }
 
-    fn types(&mut self, (x, y): (i32, i32), picker: &Picker, pill: &dials::Pill) {
+    fn types(&mut self, (x, y): (i32, i32), picker: &Picker, pill: &Pill) {
         let choices: Vec<_> = GROUPS
             .iter()
             .enumerate()
@@ -56,7 +57,7 @@ impl Bar<'_> {
                 Action::FileType(i)
             };
             let selected = picker.selected.contains(&i);
-            self.tick(left, top, item.extensions, action, selected);
+            self.tick((left, top), (item.extensions, action, selected));
         }
     }
 

@@ -135,14 +135,14 @@ impl Work<'_> {
             FIRST
         }[distance];
         if same == backward {
-            return (v * t[0] >> 8) << half;
+            return ((v * t[0]) >> 8) << half;
         }
         let scaled = if v.abs() > [255, 63][axis] {
             v
         } else if v.abs() < t[3 + axis] {
-            v * t[1] >> 8
+            (v * t[1]) >> 8
         } else {
-            (v * t[2] >> 8) + if v < 0 { -t[5 + axis] } else { t[5 + axis] }
+            ((v * t[2]) >> 8) + if v < 0 { -t[5 + axis] } else { t[5 + axis] }
         };
         let limit = 1 << (WIDTHS[p.range][axis] - 1 - axis);
         let bias = i32::from(axis == 1 && p.bottom && !same);

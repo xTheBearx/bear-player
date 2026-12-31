@@ -288,7 +288,7 @@ impl Log {
     }
     fn add_palette(&mut self, colors: &[[u16; 8]], map: &ColorMap, [w, h]: [usize; 2]) {
         self.colors.extend(colors);
-        for row in map.0.chunks_exact(64).take(h) {
+        for row in map.0.as_chunks::<64>().0.iter().take(h) {
             self.indices.extend(&row[..w])
         }
     }
@@ -301,7 +301,7 @@ impl Log {
     ) {
         colors.copy_from_slice(&self.colors[at.colors..][..colors.len()]);
         at.colors += colors.len();
-        for row in map.0.chunks_exact_mut(64).take(h) {
+        for row in map.0.as_chunks_mut::<64>().0.iter_mut().take(h) {
             row[..w].copy_from_slice(&self.indices[at.indices..][..w]);
             at.indices += w
         }

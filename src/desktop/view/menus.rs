@@ -174,14 +174,10 @@ fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
 
 fn view_styles(ui: &Desktop, items: &mut Vec<Row>) {
     for v in Look::ALL {
-        items.push((
-            format!("{} colours", v.name()),
-            SelectLook(v),
-            v == ui.history.look,
-        ))
+        items.push((v.name().into(), SelectLook(v), v == ui.history.look))
     }
     items.push((
-        "Accent colour    ›".into(),
+        "Accent color    ›".into(),
         Beside(Side::List(M::Color)),
         false,
     ));
@@ -389,7 +385,7 @@ fn appearance_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             let own = ui.history.size;
             items.push(("As the desktop".into(), Size(None), own.is_none()));
             for v in zoom::SIZES {
-                items.push((format!("{v}%"), Size(Some(v)), own == Some(v)))
+                items.push((format!("{v} %"), Size(Some(v)), own == Some(v)))
             }
         }
         M::Color => {

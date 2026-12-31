@@ -248,7 +248,8 @@ impl Silk {
             let f = log & 127;
             let base = 1i64 << (log >> 7);
             gains.push(
-                (base + (((-174 * f * (128 - f) >> 16) + f) as i64) * (base >> 7)) as f64 / 65536.,
+                (base + ((((-174 * f * (128 - f)) >> 16) + f) as i64) * (base >> 7)) as f64
+                    / 65536.,
             );
         }
         let lsf = r.lsf(wb, voiced);

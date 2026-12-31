@@ -169,9 +169,14 @@ pub(super) fn open(url: &str, file: &mut File, limit: u64) -> Result<Option<Live
     Ok(None)
 }
 impl Media {
+    /// Return whether this segment still owns a live HLS source.
     pub fn is_hls_live(&self) -> bool {
         self.hls.is_some()
     }
+    /// Transfer the live source to a cancellable background fetch. Returns an
+    /// error if there is no source or the thread cannot start. Joining yields
+    /// the next segment with the source attached, `None` at end of stream, or
+    /// an error on cancellation, transfer, decoding or format change.
     pub fn prefetch_hls(
         &mut self,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -214,6 +219,8 @@ impl Media {
             })
             .map_err(|e| e.to_string())
     }
+    /// Count video frames in this segment, including indexed frames that have
+    /// yet to be decoded.
     pub fn segment_frames(&self) -> usize {
         if let Some(m) = &self.movie {
             m.frame_count()

@@ -1,7 +1,7 @@
 //! Direct values shared by typed, keyboard and pointer selections.
 use super::*;
 
-const ACCENTS: [&str; 7] = ["Blue", "Amber", "Mint", "Sky", "Violet", "Rose", "Lime"];
+const ACCENTS: [&str; 6] = ["Amber", "Mint", "Sky", "Violet", "Rose", "Lime"];
 const CHANNELS: [u8; 5] = [0, 1, 2, 6, 8];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,14 +12,34 @@ pub(in crate::desktop) enum Choice {
     Channels,
 }
 
+fn index<T: Eq>(values: &[T], item: T) -> usize {
+    values.iter().position(|v| *v == item).unwrap_or_default()
+}
+
 impl Choice {
+    pub(super) fn step(self, i: usize, key: K) -> Option<usize> {
+        let last = self.labels().len() - 1;
+        let (up, down) = if self == Self::Scheme {
+            (K::Left, K::Right)
+        } else {
+            (K::Up, K::Down)
+        };
+        match key {
+            k if k == up => Some(i.saturating_sub(1)),
+            k if k == down => Some((i + 1).min(last)),
+            _ => None,
+        }
+    }
+
     pub(in crate::desktop) fn labels(self) -> Vec<String> {
         match self {
             Self::Scheme => Look::ALL.map(|l| l.name().into()).into(),
             Self::Size => std::iter::once("Automatic".into())
                 .chain(zoom::SIZES.map(|v| format!("{v} %")))
                 .collect(),
-            Self::Accent => ACCENTS.map(String::from).into(),
+            Self::Accent => std::iter::once("Blue".to_string())
+                .chain(ACCENTS.map(String::from))
+                .collect(),
             Self::Channels => ["Automatic", "Mono", "Stereo", "5.1", "7.1"]
                 .map(String::from)
                 .into(),
@@ -28,13 +48,13 @@ impl Choice {
 
     pub(in crate::desktop) fn index(self, d: &Draft) -> usize {
         match self {
-            Self::Scheme => Look::ALL.iter().position(|l| *l == d.look).unwrap_or(0),
+            Self::Scheme => index(&Look::ALL, d.look),
             Self::Size => zoom::SIZES
                 .iter()
                 .position(|v| Some(*v) == d.size)
                 .map_or(0, |i| i + 1),
             Self::Accent => d.accent.map_or(0, |i| i + 1),
-            Self::Channels => CHANNELS.iter().position(|v| *v == d.channels).unwrap_or(0),
+            Self::Channels => index(&CHANNELS, d.channels),
         }
     }
 

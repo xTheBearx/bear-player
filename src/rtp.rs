@@ -621,11 +621,14 @@ impl Receiver {
 }
 
 impl Media {
+    /// Return whether the controlled RTP session has an audio track.
     pub fn has_rtp_audio(&self) -> bool {
         self.rtp
             .as_ref()
             .is_some_and(|s| matches!(&s.source,Source::Control(c) if c.audio.is_some()))
     }
+    /// Request stereo PCM frames from a controlled RTP session. An absent audio
+    /// track yields an empty vector. Read or decode failures return a message.
     pub fn rtp_audio(&mut self, frames: usize) -> Result<Vec<[f32; 2]>> {
         if let Some(s) = self.rtp.as_mut()
             && let Source::Control(c) = &mut s.source
@@ -635,6 +638,9 @@ impl Media {
         }
         Ok(vec![])
     }
+    /// Take a buffered picture or read and decode the next RTP picture. Returns
+    /// owned frame bytes, `None` when no picture is produced or an error
+    /// message for a closed or failed stream.
     pub fn next_rtp_frame(&mut self) -> Result<Option<Vec<u8>>> {
         if let Some(frame) = self.frames.pop() {
             return Ok(Some(frame));
@@ -649,23 +655,5 @@ impl Media {
     }
 }
 
-#[test]
-fn reorder_wrap_duplicate_timeout_and_capacity() {
-    let mut q = Reorder::default();
-    let now = Instant::now();
-    q.push(1, vec![1], now);
-    q.push(1, vec![9], now);
-    assert_eq!(q.ready(65535, now), None);
-    q.push(0, vec![0], now);
-    assert_eq!(q.ready(65535, now), Some(vec![0]));
-    assert_eq!(q.ready(0, now), Some(vec![1]));
-    assert!(q.pending.is_empty());
-    q.push(5, vec![5], now);
-    q.push(3, vec![3], now + GAP_WAIT / 2);
-    assert_eq!(q.ready(1, now + GAP_WAIT), Some(vec![3]));
-    assert_eq!(q.ready(3, now + GAP_WAIT), Some(vec![5]));
-    for i in 0..MAX_PENDING {
-        q.push(10 + i as u16, vec![i as u8], now);
-    }
-    assert_eq!(q.ready(5, now), Some(vec![0]));
-}
+#[cfg(test)]
+mod tests;

@@ -39,7 +39,7 @@ impl<'a> Range<'a> {
     }
     #[inline(always)]
     fn bit(&mut self, state: &mut u8, steps: &Steps) -> bool {
-        let part = self.range * *state as u32 >> 8;
+        let part = (self.range * *state as u32) >> 8;
         self.range -= part;
         let one = self.low >= self.range;
         if one {

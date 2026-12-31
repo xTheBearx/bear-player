@@ -227,13 +227,13 @@ impl Picture {
                 let i = i % 23;
                 let (run, level) = match i {
                     ..16 => (i, 0),
-                    ..20 => (i - 16, 1),
-                    ..22 => (i - 20, 2),
+                    16..20 => (i - 16, 1),
+                    20..22 => (i - 20, 2),
                     _ => (0, 3),
                 };
                 (run, level, last)
             }
-            ..73 => {
+            46..73 => {
                 let (n, runs, run, level) = LONG[i - 46];
                 let more = b.get(n as usize)?;
                 let (run, level) = (run as usize, level as i32);

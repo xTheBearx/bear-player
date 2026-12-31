@@ -40,6 +40,9 @@ pub(super) enum Change {
 }
 
 impl Analysis {
+    pub(super) fn busy(&self) -> bool {
+        self.work.is_some()
+    }
     pub(crate) fn begin(&mut self) -> Arc<AtomicBool> {
         self.cancel = Arc::default();
         self.cancel.clone()
@@ -152,7 +155,8 @@ impl Player {
         if a.cancel.load(Ordering::Relaxed) {
             return;
         }
-        self.msg = match value {
+        let ok = matches!(&value, Ok(Ok(_)));
+        let text = match value {
             Ok(Ok(bins)) => {
                 a.peaks = meter::peaks(&bins);
                 a.bins = bins;
@@ -161,6 +165,7 @@ impl Player {
             Ok(Err(e)) => e,
             Err(_) => "Analysis stopped".into(),
         };
+        self.note_result(ok, text);
     }
 
     fn waveform(&mut self) {

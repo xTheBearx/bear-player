@@ -47,7 +47,7 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
         p.msg = p.ui.updates.message.clone();
     }
     if let Some(message) = p.ui.defaults.poll() {
-        p.msg = message;
+        p.note_result(message.is_ok(), message.unwrap_or_else(|error| error));
     }
     p.update_capture(w, h);
     p.update_mend();
@@ -411,7 +411,19 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
         Event::MouseMotion {
             x, y, mousestate, ..
         } => {
+            if mousestate.middle() && p.pan_image(x, y) {
+                return None;
+            }
             motion(p, c, x, y, mousestate.left());
+        }
+        Event::MouseButtonDown {
+            x,
+            y,
+            mouse_btn: sdl2::mouse::MouseButton::Middle,
+            ..
+        } if p.on_film(x, y) => {
+            p.let_go();
+            p.ui.picture.grab_photo(x, y);
         }
         Event::MouseButtonDown {
             x,
@@ -475,6 +487,11 @@ fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
         Some(Action::Line) => p.grab_line((x, y), double),
         Some(Action::Slide(dial)) => p.grab(dial, (x, y), double),
         Some(a @ Action::Track(_)) => return Some(a),
+        Some(Action::Scroll(first, shown, all)) => p.ui.grab_scroll((x, y), (first, shown, all)),
+        Some(Action::Volume) if double => {
+            p.ui.dial = None;
+            p.volume = 0.8;
+        }
         Some(Action::Volume) => {
             let mut buttons = p.ui.buttons.iter();
             let area = buttons.find(|b| matches!(b.1, Action::Volume));
@@ -508,6 +525,9 @@ fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
 fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
     p.ui.beside.nav.pointer();
     p.ui.mouse = (x, y);
+    if left && p.ui.drag_to(y) {
+        return;
+    }
     if left && p.ui.editor.dragging {
         p.ui.editor.point(x, true);
         return;
@@ -550,6 +570,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let creator = c.texture_creator();
     p.ui.detect_renderer(&c);
     let mut surface = view::Surface::new(&creator);
+    let mut reader = access::Bridge::new(&mut c);
     let mut events = ctx.event_pump()?;
     #[cfg(windows)]
     let _timer = modal::Timer::start();
@@ -581,6 +602,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         let typing = mode(&mut p, &c, &input);
         p.remember_layout(&c);
         p.update_menu(cycle);
+        reader.begin(&mut p);
         p.ui.health.pulse("drawing");
         if let Err(e) = view::present(&mut surface, &mut c, &f, &mut p) {
             // Windows takes the card away for a while when it locks the
@@ -590,6 +612,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             }
             surface = view::Surface::new(&creator)
         } else {
+            reader.publish(&mut c, &mut p);
             drawn = true
         }
         p.ui.health.pulse("events");

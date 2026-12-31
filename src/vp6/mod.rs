@@ -202,7 +202,7 @@ impl Models {
         for (near, mean) in self.near.iter_mut().zip(&self.mean) {
             for (near, adapt) in near.iter_mut().zip(&ADAPT) {
                 for ((v, &m), [slope, offset]) in near.iter_mut().zip(mean).zip(adapt) {
-                    *v = ((m as i32 * slope + 128 >> 8) + offset).clamp(1, 255) as u8
+                    *v = (((m as i32 * slope + 128) >> 8) + offset).clamp(1, 255) as u8
                 }
             }
         }
@@ -255,8 +255,8 @@ impl Code {
         weight[n] = 256;
         for (i, (pair, &p)) in split.chunks_exact(2).zip(model).enumerate() {
             let w = weight[n + i];
-            weight[pair[0] as usize] = (w * p as u32 >> 8).max(1);
-            weight[pair[1] as usize] = (w * (255 - p as u32) >> 8).max(1);
+            weight[pair[0] as usize] = ((w * p as u32) >> 8).max(1);
+            weight[pair[1] as usize] = ((w * (255 - p as u32)) >> 8).max(1);
         }
         // Join the two lightest again and again. Of equal ones the joined
         // come first, and then those of a higher value.
@@ -658,7 +658,7 @@ impl Decoder {
                     }
                 }
                 // Halves are rounded away from zero.
-                let mean = sum.map(|s| (s + 2 - (s <= 0) as i32 >> 2) as i16);
+                let mean = sum.map(|s| ((s + 2 - (s <= 0) as i32) >> 2) as i16);
                 (vectors[4], vectors[5]) = (mean, mean);
                 self.motion[place] = (kind, vectors[3]);
                 return kind;
@@ -741,7 +741,7 @@ impl Decoder {
             if reach > 1 {
                 dsp::inverse(&mut b, 8, block, reach, false)
             } else if block[0] != 0 {
-                dsp::shift(&mut b, (block[0] as i32 + 15 >> 5) as i16)
+                dsp::shift(&mut b, ((block[0] as i32 + 15) >> 5) as i16)
             }
             for (out, b) in out.chunks_mut(stride).zip(b.as_chunks::<8>().0) {
                 out[..8].copy_from_slice(b)
@@ -761,7 +761,7 @@ impl Decoder {
         // Vectors count quarter samples, which are eighths in chroma.
         let unit = if chroma { 8 } else { 4 };
         let whole = v.map(|v| v / unit);
-        let part = v.map(|v| (v & unit - 1) * (8 / unit));
+        let part = v.map(|v| (v & (unit - 1)) * (8 / unit));
         let mut near = [0; 12 * 16];
         dsp::window(plane, size, [0, 1].map(|i| at[i] + whole[i] - 2), &mut near);
         // The edges between blocks of the reference are smoothed.
@@ -808,7 +808,7 @@ impl Decoder {
         for (k, p) in f.planes.iter().enumerate() {
             let half = (k > 0) as usize;
             let stride = f.stride >> half;
-            let (w, h) = (w + half >> half, h + half >> half);
+            let (w, h) = ((w + half) >> half, (h + half) >> half);
             if self.form == Form::Upturned {
                 for row in p.chunks_exact(stride).rev().take(h) {
                     out.extend_from_slice(&row[..w])

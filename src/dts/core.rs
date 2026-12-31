@@ -217,10 +217,10 @@ fn predictors(b: &mut Bits, list: &mut [Channel], from: usize) -> Option<()> {
 /// Two numbers of 10 to 19 bits hold four samples each.
 fn blocks(b: &mut Bits, quantizer: usize, out: &mut [i32; 8]) -> Option<()> {
     let levels = LEVELS[quantizer];
-    for half in out.chunks_exact_mut(4) {
+    for half in out.as_chunks_mut::<4>().0 {
         half[0] = b.number(BLOCKS[quantizer])?
     }
-    for half in out.chunks_exact_mut(4) {
+    for half in out.as_chunks_mut::<4>().0 {
         let mut code = half[0];
         for v in half {
             *v = code % levels - levels / 2;

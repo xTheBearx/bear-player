@@ -188,7 +188,7 @@ fn envelope(b: &mut Bits, frame: usize, n: usize, out: &mut Vec<f32>) -> Option<
     for i in 0..n {
         let x = 2. * (std::f64::consts::PI * i as f64 / frame as f64).cos();
         let (mut even, mut odd) = (1., 1.);
-        for pair in roots.chunks_exact(2) {
+        for pair in roots.as_chunks::<2>().0 {
             even *= x - pair[0];
             odd *= x - pair[1];
         }

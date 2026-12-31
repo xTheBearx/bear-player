@@ -3,24 +3,15 @@ use super::*;
 use Action::Preference as Pref;
 use preferences::{Change, Choice, Draft, Page};
 
+type Point = (i32, i32);
+type Item<'a> = (&'a str, Action, bool);
 const WIDTH: i32 = 748;
 const HEIGHT: i32 = 454;
 
-pub(super) fn draw(b: &mut Bar, p: &mut Player, (w, h): (i32, i32), page: Page) {
+pub(super) fn draw(b: &mut Bar, p: &mut Player, (w, h): Point, page: Page) {
     let close = Pref(Change::Close);
     if w < WIDTH || h < HEIGHT {
-        let area = rect(4, (h - 84) / 2, w - 8, 84);
-        b.dialog(area, "Preferences", close);
-        let at = (area.x() + 12, area.y() + 64);
-        label(
-            b.c,
-            b.f,
-            "Enlarge the window to edit",
-            at,
-            TEXT,
-            b.theme.ink,
-            w - 32,
-        );
+        small(b, (w, h), close);
         return;
     }
     if p.ui.preferences.draft.is_none() {
@@ -32,24 +23,33 @@ pub(super) fn draw(b: &mut Bar, p: &mut Player, (w, h): (i32, i32), page: Page) 
     categories(b, p, area, &pages);
     let at = (area.x() + 196, area.y() + 64);
     if pages.is_empty() {
-        label(
-            b.c,
-            b.f,
-            "No matching settings",
-            at,
-            TEXT,
-            b.theme.muted,
-            440,
-        );
+        let text = "No matching settings";
+        label(b.c, b.f, text, at, TEXT, b.theme.muted, 440);
     } else {
         let rows = p.preference_rows(page);
         choices(b, p, at, &rows);
     }
     footer(b, p, area);
     if p.ui.preferences.saving {
+        b.labels.clear();
         b.buttons.clear();
         b.buttons.push((rect(0, 0, w, h), Action::Keep));
     }
+}
+
+fn small(b: &mut Bar, (w, h): Point, close: Action) {
+    let area = rect(4, (h - 84) / 2, w - 8, 84);
+    b.dialog(area, "Preferences", close);
+    let at = (area.x() + 12, area.y() + 64);
+    label(
+        b.c,
+        b.f,
+        "Enlarge the window to edit",
+        at,
+        TEXT,
+        b.theme.ink,
+        w - 32,
+    );
 }
 
 fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
@@ -70,10 +70,12 @@ fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
     };
     label(b.c, b.f, hint, (x + 26, y + 17), TEXT, ink, 129);
     b.buttons.push((search, Pref(Change::Search)));
+    let Some(Menu::Preferences(current)) = p.ui.menu else {
+        return;
+    };
     for (i, (target, name)) in pages.iter().enumerate() {
         let slot = rect(x, y + 32 + 28 * i as i32, 159, 28);
-        let selected =
-            matches!(p.ui.menu, Some(Menu::Preferences(page)) if *target == page.category());
+        let selected = *target == current.category();
         let ink = row_color(b, slot, selected);
         label(b.c, b.f, name, (x + 9, slot.y() + 18), TEXT, ink, 148);
         b.buttons.push((slot, Pref(Change::Go(*target))));
@@ -100,6 +102,22 @@ fn choices(b: &mut Bar, p: &Player, (x, y): (i32, i32), rows: &[menus::Row]) {
         return;
     };
     label(b.c, b.f, &title.0, (x, y), 15., b.theme.ink, 526);
+    let list = rows_at(b, p, (x, y), rest);
+    if matches!(p.ui.menu, Some(Menu::Preferences(Page::Main))) {
+        preview(b, (x, y + 142), d);
+    }
+    if let Some((r, c, cursor)) = list {
+        popup(b, r, c, cursor);
+    }
+}
+
+type Rows<'a> = &'a [menus::Row];
+type OpenList = Option<(Rect, Choice, usize)>;
+
+fn rows_at(b: &mut Bar, p: &Player, at: Point, rest: Rows<'_>) -> OpenList {
+    let (x, y) = at;
+    let prefs = &p.ui.preferences;
+    let d = prefs.draft.as_ref()?;
     let split = rest.len() > 13;
     let width = if split { 255 } else { 534 };
     let mut list = None;
@@ -123,15 +141,10 @@ fn choices(b: &mut Bar, p: &Player, (x, y): (i32, i32), rows: &[menus::Row]) {
             control(b, r, (name, *action, *on), focus);
         }
     }
-    if matches!(p.ui.menu, Some(Menu::Preferences(Page::Main))) {
-        preview(b, (x, y + 142), d);
-    }
-    if let Some((r, c, cursor)) = list {
-        popup(b, r, c, cursor);
-    }
+    list
 }
 
-fn control(b: &mut Bar, r: Rect, (name, a, on): (&str, Action, bool), focus: bool) {
+fn control(b: &mut Bar, r: Rect, (name, a, on): Item<'_>, focus: bool) {
     use Change::*;
     match a {
         Action::Keep => {
@@ -139,9 +152,11 @@ fn control(b: &mut Bar, r: Rect, (name, a, on): (&str, Action, bool), focus: boo
             label(b.c, b.f, name, at, TEXT, b.theme.muted, r.width() as i32);
         }
         Pref(Button(_) | Card | SkipMissing | Recent | Recovery) => {
-            b.tick(r.x() + 4, r.y() + 2, name, a, on);
+            b.tick((r.x() + 4, r.y() + 2), (name, a, on));
         }
-        Pref(Reset | Clear(_)) => b.button(rect(r.x(), r.y(), 206, 28), name, a, false),
+        Pref(Reset | Clear(_)) => {
+            b.button(rect(r.x(), r.y(), 206, 28), name, a, false);
+        }
         _ => b.entry(r, name, a, on),
     }
     if focus && !matches!(a, Action::Keep) {
@@ -161,20 +176,7 @@ fn field(
     let labels = choice.labels();
     let picked = choice.index(d);
     if choice == Choice::Scheme {
-        let items: Vec<_> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let name = if Look::ALL[i] == Look::System {
-                    "System"
-                } else {
-                    name
-                };
-                (None, name, Pref(Change::Pick(choice, i)))
-            })
-            .collect();
-        let width = b.switch((x, r.y(), 28), &items, Some(101), pill);
-        return rect(x, r.y(), width, 28);
+        return scheme(b, (x, r.y()), pill);
     }
     let at = rect(x, r.y(), 268, 28);
     look::frame(b.c, at, b.theme.edge);
@@ -192,6 +194,23 @@ fn field(
     b.theme.icon(b.c, Icon::Down, at.right() - 14, y, ink);
     b.buttons.push((at, Pref(Change::List(choice))));
     at
+}
+
+fn scheme(b: &mut Bar, (x, y): Point, pill: &dials::Pill) -> Rect {
+    let options: Vec<_> = Look::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, look)| {
+            let name = if look == Look::System {
+                "System"
+            } else {
+                look.name()
+            };
+            (None, name, Pref(Change::Pick(Choice::Scheme, i)))
+        })
+        .collect();
+    let width = b.switch((x, y, 28), &options, Some(101), pill);
+    rect(x, y, width, 28)
 }
 
 fn swatch(b: &mut Bar, r: Rect, choice: Choice, i: usize) -> i32 {
@@ -271,5 +290,35 @@ fn footer(b: &mut Bar, p: &Player, area: Rect) {
     let at = |i| rect(area.right() - 265 + 86 * i, y, 80, 28);
     b.primary(at(0), "OK", Pref(Change::Ok));
     b.button(at(1), "Cancel", Pref(Change::Close), false);
-    b.button(at(2), "Apply", Pref(Change::Apply), false);
+    apply_button(b, p, at(2));
+}
+
+fn apply_button(b: &mut Bar, p: &Player, r: Rect) {
+    let prefs = &p.ui.preferences;
+    let outcome = p.ui.feedback.result().filter(|_| !prefs.notice.is_empty());
+    if let Some(ok) = outcome {
+        let (text, color) = if ok {
+            ("✓ Saved", b.theme.pass)
+        } else {
+            ("✕ Retry", b.theme.fail)
+        };
+        fill(b.c, r, color);
+        label(
+            b.c,
+            b.f,
+            text,
+            (r.x() + 12, r.y() + 18),
+            TEXT,
+            b.theme.on_state,
+            65,
+        );
+        b.buttons.push((r, Pref(Change::Apply)));
+    } else {
+        let name = if prefs.saving {
+            "◐ Saving…"
+        } else {
+            "Apply"
+        };
+        b.button(r, name, Pref(Change::Apply), false);
+    }
 }

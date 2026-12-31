@@ -11,6 +11,11 @@ pub(super) fn create(video: &VideoSubsystem) -> Result<Window, String> {
     let base = || {
         let mut b = video.window("Bear Player", w, h);
         b.position_centered().resizable().allow_highdpi();
+        // Register the UI Automation adapter before the first window show.
+        #[cfg(windows)]
+        if video.current_video_driver() == "windows" {
+            b.hidden();
+        }
         b
     };
     #[cfg(not(windows))]

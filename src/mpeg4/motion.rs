@@ -116,7 +116,7 @@ fn half(t: &mut Target, src: &[u8], stride: usize, half: [bool; 2], low: u16) {
 /// The eight tap filter along rows. It sees `n + 1` samples and mirrors
 /// there, so that no block needs more of its neighbours.
 fn across(out: &mut [u8], src: &[u8], stride: usize, n: usize, rows: usize, low: i16) {
-    for (out, row) in out.chunks_exact_mut(16).zip(src.chunks(stride)).take(rows) {
+    for (out, row) in out.as_chunks_mut::<16>().0.iter_mut().zip(src.chunks(stride)).take(rows) {
         let mut t = [0i16; 24];
         for i in 0..=n {
             t[3 + i] = row[i] as i16
@@ -140,7 +140,7 @@ fn down(out: &mut [u8], src: &[u8], stride: usize, n: usize, low: i16) {
         let i = if i > n { 2 * n + 1 - i } else { i };
         &src[i * stride..][..n]
     };
-    for (y, out) in out.chunks_exact_mut(16).take(n).enumerate() {
+    for (y, out) in out.as_chunks_mut::<16>().0.iter_mut().take(n).enumerate() {
         let l: [&[u8]; 8] = std::array::from_fn(|k| line(y, k));
         for (x, o) in out[..n].iter_mut().enumerate() {
             let t = |k: usize| l[k][x] as i16;
@@ -152,7 +152,7 @@ fn down(out: &mut [u8], src: &[u8], stride: usize, n: usize, low: i16) {
 }
 /// Average with samples in rows of sixteen.
 fn blend(out: &mut [u8], src: &[u8], stride: usize, n: usize, rows: usize, low: u16) {
-    for (out, src) in out.chunks_exact_mut(16).zip(src.chunks(stride)).take(rows) {
+    for (out, src) in out.as_chunks_mut::<16>().0.iter_mut().zip(src.chunks(stride)).take(rows) {
         for (o, s) in out[..n].iter_mut().zip(&src[..n]) {
             *o = ((*o as u16 + *s as u16 + 1 - low) >> 1) as u8
         }

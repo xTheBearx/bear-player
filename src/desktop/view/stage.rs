@@ -49,11 +49,12 @@ pub(super) fn stage(
                 center(&p.msg, h / 2 + 18, 13., theme.warn)
             }
             Some(name) => center(&name, h / 2 - 8, 18., theme.ink),
-            None => {
+            None if p.ui.full || p.ui.hidden => {
                 center("Drop media here", h / 2 - 8, 22., theme.ink);
                 let hint = "Files, folders, playlists or subtitles";
                 center(hint, h / 2 + 18, 13., theme.muted)
             }
+            None => (),
         }
     }
     transitions::draw(surface, c, p)

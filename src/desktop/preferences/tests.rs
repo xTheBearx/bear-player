@@ -56,6 +56,10 @@ fn apply(p: &mut Player) {
     p.preference(Change::Button(1));
     p.preference(Change::Close);
     assert!(!p.ui.preferences.shows(K::N));
+    reload(p);
+}
+
+fn reload(p: &mut Player) {
     p.ui.preferences = Default::default();
     p.ui.bindings.aliases.clear();
     p.drain_storage().unwrap();

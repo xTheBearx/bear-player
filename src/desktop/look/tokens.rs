@@ -16,12 +16,14 @@ pub(in crate::desktop) const DIALOG_TITLE: i32 = 32;
 pub(in crate::desktop) const INDICATOR: i32 = 14;
 pub(in crate::desktop) const INDICATOR_GAP: i32 = 6;
 pub(in crate::desktop) const TOOLTIP_MAX: i32 = 400;
-pub(in crate::desktop) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+pub(in crate::desktop) const DELAY: Duration = Duration::from_millis(500);
 pub(in crate::desktop) const SLIDE: Duration = Duration::from_millis(150);
 pub(in crate::desktop) const SIDE: i32 = 300;
 pub(in crate::desktop) const SPLITTER: i32 = 4;
 pub(in crate::desktop) const STATUS: i32 = 32;
 pub(in crate::desktop) const TAB_ROW: i32 = 28;
+pub(in crate::desktop) const OUTCOME: Duration = Duration::from_secs(2);
+pub(in crate::desktop) const SPINNER: Duration = Duration::from_millis(110);
 pub(in crate::desktop) const BODY: f32 = 12.;
 pub(in crate::desktop) const FOCUS: i32 = 2;
 pub(in crate::desktop) const CONTROL_RADIUS: i32 = 2;
@@ -39,7 +41,10 @@ fn named(group: &Value, key: &str) -> Color {
 }
 
 fn palette(kind: &str) -> Theme {
-    let c = |key| named(&TOKENS["colors"][kind], key);
+    from_colors(|key| named(&TOKENS["colors"][kind], key))
+}
+
+fn from_colors(c: impl Fn(&str) -> Color) -> Theme {
     Theme {
         window: c("window"),
         panel: c("panel"),
@@ -60,6 +65,7 @@ fn palette(kind: &str) -> Theme {
         outline: c("button-border"),
         name: c("name"),
         warn: c("warn"),
+        on_state: c("on-state"),
         pass: c("pass"),
         fail: c("fail"),
         level: c("idle"),
@@ -104,13 +110,22 @@ fn check_pin_and_type_roles() {
 }
 
 #[test]
-fn layout_matches_palette_revision() {
-    let sizes = &TOKENS["sizes"];
+fn motion_matches_palette_revision() {
+    assert_eq!(TOKENS["motion"]["outcome-ms"], OUTCOME.as_millis() as u64);
+    assert_eq!(
+        TOKENS["motion"]["spinner-frame-ms"],
+        SPINNER.as_millis() as u64
+    );
     assert_eq!(TOKENS["motion"]["slide-ms"], SLIDE.as_millis() as u64);
     assert_eq!(
         TOKENS["motion"]["tooltip-delay-ms"],
-        TOOLTIP_DELAY.as_millis() as u64
+        DELAY.as_millis() as u64
     );
+}
+
+#[test]
+fn layout_matches_palette_revision() {
+    let sizes = &TOKENS["sizes"];
     for (key, n) in [
         ("menu-row", MENU_ROW),
         ("side-panel-media", SIDE),

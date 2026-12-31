@@ -254,7 +254,7 @@ impl Format {
                 }
             }
             QT => {
-                for (ch, b) in b.chunks_exact(34).enumerate() {
+                for (ch, b) in b.as_chunks::<34>().0.iter().enumerate() {
                     let head = i16::from_be_bytes([b[0], b[1]]) as i32;
                     let mut s = (head & !127, (head & 127).min(88));
                     for (i, v) in b[2..].iter().flat_map(|v| [v & 15, v >> 4]).enumerate() {
@@ -266,7 +266,7 @@ impl Format {
                 if b.len() < 4 * c {
                     return;
                 }
-                for (ch, h) in b.chunks_exact(4).take(c).enumerate() {
+                for (ch, h) in b.as_chunks::<4>().0.iter().take(c).enumerate() {
                     let first = i16::from_le_bytes([h[0], h[1]]) as i32;
                     let mut s = (first, (h[2] as i32).min(88));
                     put(0, ch, first);

@@ -287,7 +287,7 @@ impl<P: Sample> Slice<'_, '_, P> {
         let list = &motion.lists[motion.slice[mb] as usize - 1][l];
         let code = if fields && !paired {
             // A field macroblock of a frame names fields by parity.
-            let side = 1 << (row % 2 ^ (r as usize & 1));
+            let side = 1 << ((row % 2) ^ (r as usize & 1));
             list[r as usize / 2] & !3 | side
         } else {
             list[r as usize]

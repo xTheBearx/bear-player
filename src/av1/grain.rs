@@ -152,7 +152,7 @@ pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usiz
                 let (sx, sy) = if p > 0 { (sx, sy) } else { (0, 0) };
                 let from_x = if sx == 1 { 6 + ox } else { 9 + ox * 2 };
                 let from_y = if sy == 1 { 6 + oy } else { 9 + oy * 2 };
-                let at = x * 2 >> sx;
+                let at = (x * 2) >> sx;
                 for i in 0..34 >> sy {
                     let src = &templates[p][from_y + i][from_x..][..34 >> sx];
                     let line = &mut stripes[p][1][i * wide + at..][..34 >> sx];

@@ -599,23 +599,33 @@ impl Media {
         self.movie = Some(a);
         ok.ok_or_else(|| "Unsupported or damaged movie packet".into())
     }
+    /// Count available audio tracks, including stereo or surround audio held
+    /// directly in the sample buffer.
     pub fn audio_tracks(&self) -> usize {
         self.movie
             .as_ref()
             .map_or(0, |m| m.tracks)
             .max(usize::from(!self.samples.is_empty()))
     }
+    /// Borrow the language labels in subtitle track order. Individual labels
+    /// may be empty.
     pub fn languages(&self) -> &[String] {
         self.movie.as_ref().map_or(&[], |m| m.languages.as_slice())
     }
+    /// Remove and return embedded font attachments as owned byte buffers.
+    /// Repeated calls return an empty list until new attachments are loaded.
     pub fn take_fonts(&mut self) -> Vec<Vec<u8>> {
         self.movie
             .as_mut()
             .map_or_else(Vec::new, |m| std::mem::take(&mut m.layout.fonts))
     }
+    /// Borrow chapter start times in seconds and their titles, or an empty
+    /// slice when none are available.
     pub fn chapters(&self) -> &[(f64, String)] {
         self.movie.as_ref().map_or(&[], |m| m.chapters.as_slice())
     }
+    /// Borrow embedded text tracks, each containing its own sequence of
+    /// subtitle cues.
     pub fn subtitle_tracks(&self) -> &[Vec<text::Cue>] {
         self.movie.as_ref().map_or(&[], |m| m.captions.as_slice())
     }
@@ -641,6 +651,9 @@ impl Media {
     pub fn notice(&self) -> Option<&str> {
         self.movie.as_ref()?.notice.as_deref()
     }
+    /// Open a local or network source at a zero-based audio track. This can
+    /// start a transfer. Returns a message if opening the source or selecting
+    /// the track fails.
     pub fn playback_track(path: &Path, index: usize) -> Result<Self, String> {
         if network::remote(path) {
             return network::open(path, index);
@@ -652,44 +665,6 @@ impl Media {
         }
     }
 }
-#[test]
-fn names_of_partial_files() {
-    assert_eq!(whole_name("a.mkv"), ("a.mkv", false));
-    assert_eq!(whole_name("a.mkv.part"), ("a.mkv", true));
-    assert_eq!(whole_name("b.mp4.crdownload"), ("b.mp4", true));
-    assert_eq!(whole_name("c.avi.!qB"), ("c.avi", true));
-}
-#[test]
-fn pictures_after_a_gap_wait_for_a_key() {
-    let mut t = Track::new(Codec::Avc, "");
-    // Key, three pictures, key with a leading picture, one more.
-    for (i, (time, key)) in [
-        (0., true),
-        (1., false),
-        (2., false),
-        (3., false),
-        (5., true),
-        (4., false),
-        (6., false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut p = demux::Packet::new(100 * i as u64, 100, time);
-        p.key = key;
-        t.packets.push(p)
-    }
-    let clocks = times(&t, 1.);
-    let mut holes = Holes::default();
-    assert_eq!(lost(&t, &clocks, &holes), [false; 7]);
-    holes.add(150..160);
-    assert_eq!(
-        lost(&t, &clocks, &holes),
-        [false, true, true, true, false, true, false]
-    );
-    holes.add(0..1);
-    assert_eq!(
-        lost(&t, &clocks, &holes),
-        [true, true, true, true, false, true, false]
-    );
-}
+
+#[cfg(test)]
+mod tests;

@@ -1230,7 +1230,7 @@ impl Output<'_> {
         let count = if sps.format == 0 { 1 } else { 3 };
         for (k, p) in planes.iter().enumerate().take(count) {
             let (sx, sy) = if k == 0 { (0, 0) } else { (sx, sy) };
-            let stride = sps.cols * 16 >> sx;
+            let stride = (sps.cols * 16) >> sx;
             let width = w.div_ceil(1 << sx);
             for y in 0..h.div_ceil(1 << sy) {
                 let y = (top >> sy) + y;

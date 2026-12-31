@@ -376,7 +376,7 @@ impl Synth {
         if let Some(post) = &mut self.post {
             #[cfg(feature = "wma-trace")]
             crate::wma_trace::record("voice-postfilter");
-            for (half, samples) in voiced.chunks_exact_mut(80).enumerate() {
+            for (half, samples) in voiced.as_chunks_mut::<80>().0.iter_mut().enumerate() {
                 let a = predictor(
                     &self.previous,
                     &current,

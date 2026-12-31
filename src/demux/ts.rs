@@ -456,7 +456,7 @@ fn programs(input: &mut Input, step: usize) -> Option<Vec<(usize, Track)>> {
             continue;
         };
         if c.pid == 0 && b[0] == 0 {
-            for pair in b.get(8..).unwrap_or_default().chunks_exact(4) {
+            for pair in b.get(8..).unwrap_or_default().as_chunks::<4>().0 {
                 let pid = word(pair, 2)? & 8191;
                 if word(pair, 0) != Some(0) && !maps.contains(&pid) {
                     maps.push(pid)

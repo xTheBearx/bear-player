@@ -45,7 +45,7 @@ impl<'a> Reader<'a> {
     /// Read a bit that is zero with a probability of p / 256.
     #[inline(always)]
     pub fn bit(&mut self, p: u8) -> bool {
-        let cut = 1 + ((self.range - 1) * p as u32 >> 8);
+        let cut = 1 + (((self.range - 1) * p as u32) >> 8);
         let high = (cut as u64) << 56;
         let one = self.value >= high;
         if one {
@@ -109,7 +109,7 @@ mod tests {
         };
         let end = [(false, 128); 32];
         for &(bit, p) in bits.iter().chain(&end) {
-            let cut = 1 + ((range - 1) * p as u32 >> 8);
+            let cut = 1 + (((range - 1) * p as u32) >> 8);
             if bit {
                 let (sum, over) = bottom.overflowing_add(cut);
                 bottom = sum;

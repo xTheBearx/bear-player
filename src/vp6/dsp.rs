@@ -138,7 +138,7 @@ pub fn window(plane: &[u8], [w, h]: [i32; 2], [x, y]: [i32; 2], out: &mut [u8; 1
 pub fn deblock(near: &mut [u8; 192], [x, y]: [usize; 2], limit: i32) {
     let mut edge = |at: usize, step: usize| {
         let p = [0, 1, 2, 3].map(|k| near[at + k * step - 2 * step] as i32);
-        let v = p[0] - p[3] + 3 * (p[2] - p[1]) + 4 >> 3;
+        let v = (p[0] - p[3] + 3 * (p[2] - p[1]) + 4) >> 3;
         // Strong steps are taken for part of the picture.
         let v = v.signum() * v.abs().min(2 * limit - v.abs()).max(0);
         near[at - step] = (p[1] + v).clamp(0, 255) as u8;
@@ -160,7 +160,7 @@ pub fn variance(near: &[u8]) -> i32 {
             squares += *v as i32 * *v as i32
         }
     }
-    16 * squares - sum * sum >> 8
+    (16 * squares - sum * sum) >> 8
 }
 #[cfg(test)]
 mod tests {

@@ -13,7 +13,7 @@ pub(super) fn append(items: &mut Vec<Row>, gpu: bool, colour: bool, on: bool) {
     if gpu || on {
         items.push(row("Graphics card", Keep, false));
         if gpu {
-            items.push(row("Colours on the graphics card", Card, colour));
+            items.push(row("Colors on the graphics card", Card, colour));
         }
         items.push(option(crate::antivirus::enabled(), on));
     }

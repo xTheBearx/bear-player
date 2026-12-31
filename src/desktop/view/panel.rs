@@ -1,5 +1,7 @@
 // Switches and sliders, and the panel for the sound.
 use super::*;
+type Point = (i32, i32);
+type Tick<'a> = (&'a str, Action, bool);
 use dials::{Dial, Pill, across};
 use dsp::{BANDS, Control, FLOOR};
 /// Width of what the panel for the sound holds.
@@ -76,6 +78,7 @@ impl Bar<'_> {
             }
             let y = r.center().y + 4;
             label(self.c, face, s, (x, y), size, color, n + 4);
+            self.labels.mark(self.buttons.len(), s, i == pill.chosen());
             self.buttons.push((*r, *a))
         }
         width
@@ -296,7 +299,7 @@ impl Bar<'_> {
         let theme = self.theme;
         let v = p.level(dial).value;
         let value = match dial {
-            Dial::Zoom => format!("{v}%"),
+            Dial::Zoom => format!("{v} %"),
             Dial::Delay => signed(v) + " ms",
             Dial::Bass | Dial::Treble => signed(v) + " dB",
             _ => signed(v),
@@ -307,9 +310,12 @@ impl Bar<'_> {
         let x = r.right() - n;
         label(self.c, self.f, &value, (x, y + 4), TEXT, theme.ink, n + 4);
         let size = r.width() as i32 - room - 72;
+        self.labels.mark(self.buttons.len(), name, false);
         self.track(dial, (r.x() + room, y, size), p)
     }
-    pub(super) fn tick(&mut self, x: i32, y: i32, s: &str, a: Action, active: bool) -> i32 {
+    pub(super) fn tick(&mut self, pos: Point, item: Tick<'_>) -> i32 {
+        let (s, a, active) = item;
+        let (x, y) = pos;
         let theme = self.theme;
         let n = measure(self.f, s, TEXT);
         use look::tokens::{INDICATOR, INDICATOR_GAP};
@@ -332,6 +338,7 @@ impl Bar<'_> {
         }
         let ink = if disabled { theme.faint } else { theme.ink };
         label(self.c, self.f, s, (x + inset, y + 16), TEXT, ink, n + 4);
+        self.labels.check(self.buttons.len(), s, active);
         self.buttons.push((r, a));
         r.width() as i32
     }
@@ -427,7 +434,7 @@ impl Bar<'_> {
             ("Show spectrum", Control::Spectrum, sound.spectrum),
         ] {
             let action = Action::Sound(control);
-            left += self.tick(left, y + 38, name, action, active) + 20
+            left += self.tick((left, y + 38), (name, action, active)) + 20
         }
     }
 

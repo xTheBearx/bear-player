@@ -25,7 +25,7 @@ impl Range<'_> {
         let mut x = self.range >> (16 - self.range.leading_zeros());
         let mut n = 0;
         for _ in 0..3 {
-            x = x * x >> 15;
+            x = (x * x) >> 15;
             let up = x >> 16;
             n = 2 * n + up;
             x >>= up
@@ -88,11 +88,11 @@ impl Range<'_> {
             return 0;
         }
         let mut lo = zero;
-        let mut size = ((32768 - 32 - zero) * (16384 - decay) >> 15) + 1;
+        let mut size = (((32768 - 32 - zero) * (16384 - decay)) >> 15) + 1;
         let mut v = 1;
         while size > 1 && x >= lo + 2 * size {
             lo += 2 * size;
-            size = ((size - 1) * decay >> 14) + 1;
+            size = (((size - 1) * decay) >> 14) + 1;
             v += 1;
         }
         if size == 1 {
@@ -297,7 +297,7 @@ impl Layout {
             if j == 11 {
                 return (b.cap + b.trim).max(0) + b.boost;
             }
-            let base = b.n * c * BAND_ALLOCATION[j * 21 + i] >> 2;
+            let base = (b.n * c * BAND_ALLOCATION[j * 21 + i]) >> 2;
             (if base > 0 { (base + b.trim).max(0) } else { 0 }) + if j > 0 { b.boost } else { 0 }
         };
         let mut sum = 0;
@@ -707,7 +707,7 @@ impl Shape<'_, '_> {
                 if theta > 8192 {
                     delta -= delta >> (5 - lm).max(1)
                 } else {
-                    delta = (delta + (half as i32 * 8 >> (6 - lm))).min(0)
+                    delta = (delta + ((half as i32 * 8) >> (6 - lm))).min(0)
                 }
             }
             let a = ((budget - delta) / 2).clamp(0, budget.max(0));
@@ -835,7 +835,7 @@ impl Shape<'_, '_> {
             haar(x, b)
         }
         for k in 0..tf {
-            mask = (0..8).fold(0, |m, i| m | (mask >> i & 1) * 3 << (2 * i));
+            mask = (0..8).fold(0, |m, i| m | ((mask >> i & 1) * 3) << (2 * i));
             haar(x, 1 << k)
         }
         mask & ((1 << blocks) - 1)
@@ -1068,7 +1068,7 @@ impl Layout {
     fn revive(&self, spectra: &mut [Vec<f64>; 2], masks: &[[u32; 21]; 2], state: &mut Celt) {
         for i in self.start..self.end {
             let width = B[i + 1] - B[i];
-            let depth = (1 + self.bands[i].bits) / width as i32 >> self.lm;
+            let depth = ((1 + self.bands[i].bits) / width as i32) >> self.lm;
             let limit = 0.5 * 2f64.powf(-0.125 * depth as f64);
             for c in 0..self.ch {
                 let old = |k: usize| {

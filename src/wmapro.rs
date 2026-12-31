@@ -115,7 +115,7 @@ fn group(b: &mut Bits) -> Option<[usize; 4]> {
     if symbol < 65536 {
         return Some(std::array::from_fn(|i| (symbol >> (12 - 4 * i)) & 15));
     }
-    for pair in v.chunks_exact_mut(2) {
+    for pair in v.as_chunks_mut::<2>().0 {
         let symbol = b.code(127)?;
         if symbol < 256 {
             pair[0] = symbol >> 4;

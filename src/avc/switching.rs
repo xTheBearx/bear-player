@@ -57,7 +57,7 @@ impl Steps {
             level + self.quantize(prediction, class, extra)
         } else {
             let gain = SCALE[self.qp % 6][class] as i64 * [16, 25, 20][class];
-            let v = (level as i64 * gain << (self.qp / 6)) >> (6 - extra);
+            let v = ((level as i64 * gain) << (self.qp / 6)) >> (6 - extra);
             self.quantize(prediction.wrapping_add(v as i32), class, extra)
         };
         level.wrapping_mul(SCALE[self.qs % 6][class]) << (self.qs / 6)

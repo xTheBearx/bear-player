@@ -692,7 +692,7 @@ impl Worker<'_> {
                 }
                 let up = up + l;
                 for v in &mut block[..area] {
-                    *v = (((*v as i64) << up) + (1 << (shift - 1)) >> shift) as i32
+                    *v = ((((*v as i64) << up) + (1 << (shift - 1))) >> shift) as i32
                 }
             }
             match o.steps {

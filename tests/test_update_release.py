@@ -17,7 +17,8 @@ class DeliveryTests(unittest.TestCase):
         path = ROOT / ".github" / "workflows" / "build.yml"
         workflow = path.read_text(encoding="utf8")
         start = workflow.index('packages+=("$list")')
-        stop = workflow.index("gh release upload", start)
+        stop = workflow.index("python3 tools/release.py", start)
+        self.assertLess(stop, workflow.index("gh release upload", start))
         script = """
         packages=(installers/bear-player.exe installers/setup.exe)
         list=installers/bear-player-update.txt
@@ -41,7 +42,10 @@ class DeliveryTests(unittest.TestCase):
         package = ROOT / "packaging"
         script = (package / "windows.ps1").read_text(encoding="utf8")
         setup = (package / "windows.iss").read_text(encoding="utf8")
-        self.assertIn('/DVersion=$version', script)
+        self.assertIn("/DVersion=$version", script)
+        self.assertIn("cargo metadata --locked", script)
+        self.assertIn("$installed.DisplayVersion -ne $version", script)
+        self.assertIn("Installer version differs", script)
         self.assertIn("#error", setup.split("[Setup]")[0])
         self.assertNotIn("#define Version", setup)
 

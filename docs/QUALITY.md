@@ -1,7 +1,7 @@
 # Bear Player quality checks
 
 Bear Player follows the [Bear Design coding standard][standard] at
-`5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6`. The project adopted the
+`0d9b9008fae14649f4a53ebc18652979109e77ce`. The project adopted the
 [existing-project rules][adopt] on 2026-12-30, starting from
 [1dbd9d0 on main][base]. Retain public behaviour, enforce the maximums on
 new code and reduce measured debt as each implementation changes.
@@ -14,7 +14,7 @@ Use a Python 3.10+ environment outside the source tree.
 
 ```sh
 git clone https://github.com/xTheBearx/bear-design.git ../bear-design
-git -C ../bear-design checkout --detach 5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6
+git -C ../bear-design checkout --detach 0d9b9008fae14649f4a53ebc18652979109e77ce
 export BEAR_DESIGN="$(cd ../bear-design && pwd)"
 python3 -m venv ../player-checks
 . ../player-checks/bin/activate
@@ -129,7 +129,7 @@ frame counts, zero differences and a five-second limit per pass after build.
 Reproduce a failure on the same workload before changing a time limit.
 Run it directly after `cargo build --locked --release --example pcm`.
 
-[standard]: https://github.com/xTheBearx/bear-design/blob/5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6/CODE_QUALITY.md
-[adopt]: https://github.com/xTheBearx/bear-design/blob/5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6/CHECKS.md#adopting-the-standard-in-an-existing-project
+[standard]: https://github.com/xTheBearx/bear-design/blob/0d9b9008fae14649f4a53ebc18652979109e77ce/CODE_QUALITY.md
+[adopt]: https://github.com/xTheBearx/bear-design/blob/0d9b9008fae14649f4a53ebc18652979109e77ce/CHECKS.md#adopting-the-standard-in-an-existing-project
 [base]: https://github.com/xTheBearx/bear-player/commit/1dbd9d072ad020ebee91dcb07fa93207cc8a338d
 [large]: LARGE-FILES.md

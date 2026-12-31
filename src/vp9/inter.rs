@@ -70,7 +70,7 @@ impl Sources<'_> {
         let last = if scale.same() {
             last + 12
         } else {
-            (last * scale.y >> 14) + 24
+            ((last * scale.y) >> 14) + 24
         };
         // Vectors that point far outside are changed to end near the edge.
         frame.lines.wait(last.max(24).min(height) as usize);

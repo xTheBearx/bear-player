@@ -41,11 +41,17 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// An AV1 open bitstream unit borrowing its payload from a sample. See the OBU
+/// syntax in the [AV1 specification](https://aomediacodec.github.io/av1-spec/).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Obu<'a> {
+    /// Four-bit OBU type code from the header.
     pub kind: u8,
+    /// Temporal layer identifier, defaulting to zero without an extension.
     pub temporal_id: u8,
+    /// Spatial layer identifier, defaulting to zero without an extension.
     pub spatial_id: u8,
+    /// Unit contents excluding the header, extension and length field.
     pub payload: &'a [u8],
 }
 impl<'a> Obu<'a> {
@@ -935,32 +941,7 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn packet_bounds_and_layer_ids() {
-        let (first, rest) = Obu::parse(&[0x12, 0, 0x36, 0x68, 0x81, 0, 5]).unwrap();
-        assert_eq!(first.kind, 2);
-        let (second, rest) = Obu::parse(rest).unwrap();
-        assert_eq!(
-            (second.kind, second.temporal_id, second.spatial_id),
-            (6, 3, 1)
-        );
-        assert_eq!(second.payload, &[5]);
-        assert!(rest.is_empty());
-        assert!(Obu::parse(&[0x32, 2, 1]).is_none());
-        assert!(Obu::parse(&[0x32, 128, 128, 128, 128, 128, 128, 128, 128, 0]).is_none());
-    }
-    #[test]
-    fn units_of_both_raw_formats() {
-        // Two temporal units holding a delimiter and a padding unit.
-        let plain = [0x12, 0, 0x7a, 1, 128, 0x12, 0, 0x7a, 2, 1, 128];
-        assert_eq!(units(&plain).unwrap(), [0..5, 5..11]);
-        assert_eq!(units(&plain[..10]).unwrap(), [0..5, 5..7]);
-        let delimited = [6, 5, 1, 0x10, 2, 0x78, 128, 7, 6, 1, 0x10, 3, 0x78, 1, 128];
-        assert_eq!(units(&delimited).unwrap(), [0..7, 7..15]);
-        assert_eq!(units(&delimited[..14]).unwrap(), [0..7]);
-        assert_eq!(split(&delimited[..7]).unwrap().len(), 2);
-        assert_eq!(key(&delimited[..7]), Some(false));
-        assert!(units(&[1, 2, 3]).is_none());
-        assert!(units(&[]).is_none());
-    }
 }
+
+#[cfg(test)]
+mod units;

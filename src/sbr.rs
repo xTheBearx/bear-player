@@ -674,7 +674,7 @@ impl Bank {
     fn pass(&mut self, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
         self.tail.resize(8, [[0.; 2]; 64]);
         let mut slots = std::mem::take(&mut self.tail);
-        for p in core.chunks_exact(32) {
+        for p in core.as_chunks::<32>().0 {
             slots.push(self.analysis(p, ch))
         }
         self.tail = slots[32..].to_vec();
@@ -689,7 +689,7 @@ impl Bank {
     fn render(&mut self, h: &Header, d: &Data, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
         self.tail.resize(8, [[0.; 2]; 64]);
         let mut slots = std::mem::take(&mut self.tail);
-        for p in core.chunks_exact(32) {
+        for p in core.as_chunks::<32>().0 {
             slots.push(self.analysis(p, ch))
         }
         self.tail = slots[32..].to_vec();

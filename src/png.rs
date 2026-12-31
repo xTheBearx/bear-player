@@ -47,6 +47,17 @@ fn chunk(out: &mut impl Write, tag: &[u8; 4], data: &[u8]) -> io::Result<()> {
     out.write_all(data)?;
     out.write_all(&crc(tag.iter().chain(data).copied()).to_be_bytes())
 }
+/// Write one PNG from packed RGB8 rows, ordered top to bottom. Both dimensions
+/// must be between 1 and 8,192 pixels and the buffer must contain exactly three
+/// bytes per pixel. Invalid input fails before writing. An I/O error may leave
+/// partial output.
+///
+/// ```
+/// let mut png = Vec::new();
+/// bear_player::png::encode(&mut png, 1, 1, &[30, 80, 150])?;
+/// assert!(png.starts_with(b"\x89PNG"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn encode(mut out: impl Write, w: usize, h: usize, rgb: &[u8]) -> io::Result<()> {
     if w == 0 || h == 0 || w > 8192 || h > 8192 || rgb.len() != 3 * w * h {
         return Err(io::ErrorKind::InvalidInput.into());

@@ -19,16 +19,22 @@ pub static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let (a, b) = b.split_at(4096 * 8);
     let (v, b) = b.split_at(1024 * 32);
     let words: Vec<i32> = b
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|w| i32::from_le_bytes([w[0], w[1], w[2], w[3]]))
         .collect();
     Tables {
         predictors: a
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| std::array::from_fn(|i| i16::from_le_bytes([c[2 * i], c[2 * i + 1]]) as i32))
             .collect(),
         shapes: v
-            .chunks_exact(32)
+            .as_chunks::<32>()
+            .0
+            .iter()
             .map(|c| std::array::from_fn(|i| c[i] as i8 as i32))
             .collect(),
         exact: words[..512].to_vec(),

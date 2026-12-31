@@ -102,7 +102,7 @@ pub fn read(
                         // Annex T adds bits in reverse order.
                         let low = b.get(5)? as i32;
                         let high = b.get(6)? as i32;
-                        raw = (high - (high & 32) * 2) * 32 | low
+                        raw = ((high - (high & 32) * 2) * 32) | low
                     }
                 }
                 Escape::Flash => {

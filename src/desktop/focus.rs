@@ -51,7 +51,7 @@ impl Desktop {
             .skip(skip)
             .filter_map(|(i, (r, a))| {
                 let excluded = match a {
-                    Action::Keep => true,
+                    Action::Keep | Action::Scroll(..) => true,
                     Action::Hide | Action::CancelDecoder(_) => r.height() > 50,
                     Action::Drop(_) => true,
                     _ => false,
@@ -76,7 +76,7 @@ impl Desktop {
         stops
     }
 
-    fn set_cursor(&mut self, index: Option<usize>) {
+    pub(super) fn set_cursor(&mut self, index: Option<usize>) {
         if self.menu.is_none() {
             self.keyboard.main = index
         } else {
@@ -84,7 +84,7 @@ impl Desktop {
         }
     }
 
-    fn active_index(&self) -> Option<usize> {
+    pub(super) fn active_index(&self) -> Option<usize> {
         if self.menu != self.input_owner {
             return None;
         }
@@ -129,7 +129,13 @@ impl Desktop {
         if events::typing(self.menu) && !matches!(action, Some(Action::Field)) {
             return;
         }
-        self.set_cursor(None);
+        let slider = matches!(
+            action,
+            Some(
+                Action::Volume | Action::Seek | Action::Interval | Action::Slide(_) | Action::Line
+            )
+        );
+        self.set_cursor(if slider { chosen } else { None });
         self.focus = None;
     }
 

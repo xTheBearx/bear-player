@@ -65,7 +65,7 @@ fn convert(b: &[u8]) -> Cow<'_, [u8]> {
         None | Some(Order::Big) => return Cow::Borrowed(b),
         Some(o) => o,
     };
-    let words = b.chunks_exact(2).map(|w| match order {
+    let words = b.as_chunks::<2>().0.iter().map(|w| match order {
         Order::Big14 => u16::from_be_bytes([w[0], w[1]]),
         _ => u16::from_le_bytes([w[0], w[1]]),
     });

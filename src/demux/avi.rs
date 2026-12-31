@@ -195,7 +195,9 @@ fn indexed(
         .get(place & ((1 << 40) - 1), (place >> 40) as usize)?
         .to_vec();
     let entries: Vec<(usize, u64, usize)> = index
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .filter_map(|e| {
             let digit = |v: u8| v.is_ascii_digit().then(|| (v - 48) as usize);
             let i = digit(e[0])? * 10 + digit(e[1])?;
@@ -297,8 +299,8 @@ fn groups(b: &[u8]) -> Option<Vec<(u64, usize)>> {
     if short(b, 0)? != 4 || b[3] != 0 {
         return None;
     }
-    let list = b.get(24..)?.chunks_exact(16).take(le(b, 4)?);
-    let entry = |e: &[u8]| {
+    let list = b.get(24..)?.as_chunks::<16>().0.iter().take(le(b, 4)?);
+    let entry = |e: &[u8; 16]| {
         Some((
             number(&[e[7], e[6], e[5], e[4], e[3], e[2], e[1], e[0]]),
             le(e, 8)?,
@@ -692,7 +694,7 @@ impl List {
             if short(b, 8)? != 2 || b[11] != 1 {
                 return None;
             }
-            for e in b.get(32..)?.chunks_exact(8).take(le(b, 12)?) {
+            for e in b.get(32..)?.as_chunks::<8>().0.iter().take(le(b, 12)?) {
                 let size = le(e, 4)?;
                 entries.push(Entry {
                     stream: i,
@@ -716,7 +718,7 @@ impl List {
                     _ => return None,
                 }
             };
-            for e in input.get(pos + 8, size)?.chunks_exact(16) {
+            for e in input.get(pos + 8, size)?.as_chunks::<16>().0 {
                 if let Some(i) = stream(e) {
                     entries.push(Entry {
                         stream: i,

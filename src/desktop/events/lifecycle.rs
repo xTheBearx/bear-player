@@ -89,7 +89,10 @@ fn display(event: &Event) -> bool {
 
 pub(super) fn mode(p: &mut Player, c: &WindowCanvas, input: &Text) -> bool {
     let typing = typing(p.ui.menu)
-        || matches!(p.ui.menu, Some(Menu::Guide | Menu::Preferences(_) | Menu::Style));
+        || matches!(
+            p.ui.menu,
+            Some(Menu::Guide | Menu::Preferences(_) | Menu::Style)
+        );
     if typing && !input.is_active() {
         input.start()
     } else if !typing && input.is_active() {

@@ -777,10 +777,9 @@ impl Band {
         let Some((order, factors)) = &self.pairs else {
             return;
         };
-        for (pair, &c) in self.samples.chunks_exact_mut(2).zip(factors) {
-            if c != 0
-                && let [a, b] = pair
-            {
+        for (pair, &c) in self.samples.as_chunks_mut::<2>().0.iter_mut().zip(factors) {
+            if c != 0 {
+                let [a, b] = pair;
                 for (b, &a) in b.iter_mut().zip(&*a) {
                     *b = b.wrapping_add(a.wrapping_mul(c).wrapping_add(4) >> 3)
                 }

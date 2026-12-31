@@ -301,7 +301,7 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
             .unwrap_or(0);
         for (_, r) in atoms(track).filter(|(k, _)| *k == b"tref") {
             if let Some(c) = atom(r, b"chap") {
-                refs.extend(c.chunks_exact(4).map(|v| number(v) as usize))
+                refs.extend(c.as_chunks::<4>().0.iter().map(|v| number(v) as usize))
             }
         }
         let Some((mut t, mut s)) = describe(track, scale) else {
@@ -971,7 +971,7 @@ fn samples(t: &mut Track, s: &State, table: &[u8]) -> Option<()> {
         for p in &mut t.packets {
             p.key = false
         }
-        for k in sync.get(8..)?.chunks_exact(4).take(be(sync, 4)?) {
+        for k in sync.get(8..)?.as_chunks::<4>().0.iter().take(be(sync, 4)?) {
             if let Some(p) = t.packets.get_mut((number(k) as usize).wrapping_sub(1)) {
                 p.key = true
             }

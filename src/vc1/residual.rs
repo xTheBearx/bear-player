@@ -178,7 +178,7 @@ impl Work<'_> {
         } else {
             128
         };
-        for (i, row) in a.chunks_exact(8).enumerate() {
+        for (i, row) in a.as_chunks::<8>().0.iter().enumerate() {
             let at = start + i * line;
             if wide {
                 for (o, &v) in self.wide[plane][at..at + 8].iter_mut().zip(row) {

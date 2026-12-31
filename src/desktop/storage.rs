@@ -229,11 +229,13 @@ impl Player {
             } else {
                 p.save_cancelled();
             }
-            p.msg = match result {
+            let ok = result.is_ok();
+            let text = match result {
                 Ok(()) if saved == p.list => "Playlist saved".into(),
                 Ok(()) => "Previous playlist saved".into(),
                 Err(e) => format!("Cannot save playlist · {e}"),
             };
+            p.note_result(ok, text);
         });
         if let Err(e) = status {
             self.save_cancelled();

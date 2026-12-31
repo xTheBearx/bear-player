@@ -106,6 +106,15 @@ impl Desktop {
         edit(&mut self.editor, value, limit);
     }
 
+    pub(super) fn replace_field(&mut self, text: &str) {
+        self.change_field(|editor, value, limit| {
+            if text.len() <= limit && !text.chars().any(char::is_control) {
+                *value = text.to_owned();
+                *editor = Editor::default();
+            }
+        });
+    }
+
     pub(super) fn insert(&mut self, text: &str) {
         if text.is_empty() || text.chars().any(char::is_control) {
             return;

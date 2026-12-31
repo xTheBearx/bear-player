@@ -32,11 +32,15 @@ fn part(b: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 /// The place and the size of a drawn letter.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Metrics {
+    /// Left edge relative to the pen position, in pixels.
     pub xmin: i32,
     /// The lowest row, counted from the baseline upwards.
     pub ymin: i32,
+    /// Width of the rasterised glyph in pixels.
     pub width: usize,
+    /// Height of the rasterised glyph in pixels.
     pub height: usize,
+    /// Horizontal distance in pixels to advance the pen for the next glyph.
     pub advance_width: f32,
 }
 type Letter = Arc<(Metrics, Vec<u8>)>;
@@ -44,6 +48,7 @@ struct Table {
     at: usize,
     len: usize,
 }
+/// Owned font data with a cache of glyph bitmaps and metrics.
 pub struct Font {
     data: Vec<u8>,
     tables: HashMap<[u8; 4], Table>,
@@ -57,6 +62,8 @@ pub struct Font {
     kept: Mutex<HashMap<(char, u32), Letter>>,
 }
 impl Font {
+    /// Parse an owned TrueType or OpenType font, using the first face of a
+    /// collection. Returns `None` if required tables are missing or invalid.
     pub fn from_bytes(data: Vec<u8>) -> Option<Self> {
         // A collection starts with the places of its fonts.
         let start = if data.starts_with(b"ttcf") {
@@ -109,6 +116,7 @@ impl Font {
         let t = self.tables.get(name)?;
         part(&self.data, t.at, t.len)
     }
+    /// Borrow the font name when a supported name record was found.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -230,6 +238,8 @@ impl Font {
         let last = count.checked_sub(1)?;
         Some(short(self.table(b"hmtx")?, 4 * glyph.min(last))? as f32)
     }
+    /// Measure a character at a pixel size clamped to 1 through 256, using the
+    /// same cached glyph as [`Self::letter`].
     pub fn metrics(&self, ch: char, size: f32) -> Metrics {
         self.letter(ch, size).0
     }
@@ -858,26 +868,9 @@ impl Pen {
         Some((m, mask))
     }
 }
-/// Add a line that crosses a row of pixels: what lies right of it is covered.
-fn cover(cells: &mut [f32], from: f32, to: f32, height: f32) {
-    let (a, b) = (from.min(to), from.max(to));
-    let (first, last) = (a as usize, b as usize);
-    let mut add = |x: usize, share: f32, middle: f32| {
-        // The middle says how much of this pixel lies left of the line.
-        let v = share * height;
-        if let Some([here, next]) = cells.get_mut(x..x + 2) {
-            *here += v * (1. - middle);
-            *next += v * middle
-        }
-    };
-    if first == last {
-        return add(first, 1., (a + b) / 2. - first as f32);
-    }
-    for x in first..=last {
-        let (l, r) = (a.max(x as f32), b.min(x as f32 + 1.));
-        add(x, (r - l) / (b - a), (l + r) / 2. - x as f32)
-    }
-}
+
+mod coverage;
+use coverage::cover;
 
 #[cfg(test)]
 mod tests;

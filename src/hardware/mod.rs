@@ -272,7 +272,7 @@ impl Sheet {
         let get = |p: &[u8]| (u16::from_le_bytes([p[0], p[1]]) >> shift).to_le_bytes();
         for (r, to) in luma.chunks_exact_mut(2 * w).enumerate() {
             let from = line(y + r)[2 * x..].chunks_exact(2);
-            for (to, p) in to.chunks_exact_mut(2).zip(from) {
+            for (to, p) in to.as_chunks_mut::<2>().0.iter_mut().zip(from) {
                 to.copy_from_slice(&get(p))
             }
         }
@@ -280,7 +280,11 @@ impl Sheet {
         let rows = u.chunks_exact_mut(2 * cw).zip(v.chunks_exact_mut(2 * cw));
         for (r, (u, v)) in rows.enumerate() {
             let from = &self.data[self.chroma + (y / 2 + r) * self.stride..][x / 2 * 4..];
-            let to = u.chunks_exact_mut(2).zip(v.chunks_exact_mut(2));
+            let to = u
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(v.chunks_exact_mut(2));
             for ((u, v), p) in to.zip(from.chunks_exact(4)) {
                 u.copy_from_slice(&get(p));
                 v.copy_from_slice(&get(&p[2..]))

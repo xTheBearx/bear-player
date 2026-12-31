@@ -324,7 +324,7 @@ fn tokens(
             let p = &TAILS[probs[at + 2] as usize];
             (v, energy[pos]) = large(r, p, depth);
         }
-        let v = (v as i64 * step as i64 >> (tx == 3) as u32) as i32;
+        let v = ((v as i64 * step as i64) >> (tx == 3) as u32) as i32;
         values[pos] = if r.flag() { v.wrapping_neg() } else { v };
         step = steps[1];
     }

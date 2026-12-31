@@ -141,7 +141,7 @@ impl Canvas {
         let chroma = if sps.format == 0 {
             0
         } else {
-            n * 256 >> (sx + sy)
+            (n * 256) >> (sx + sy)
         };
         let sizes = [n * 256, chroma, chroma];
         let mut k = 0;

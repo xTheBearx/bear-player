@@ -3,7 +3,9 @@ use super::pulse::offset;
 use super::*;
 fn bytes(s: &str) -> Vec<u8> {
     s.as_bytes()
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|b| b.iter().fold(0u8, |acc, &x| 2 * acc + (x - b'0')))
         .collect()
 }

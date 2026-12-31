@@ -36,6 +36,14 @@ pub(crate) fn mkv(b: &[u8]) -> Option<Vec<(f64, String)>> {
     }
     Some(out)
 }
+/// Parse up to 4,096 lines of timestamp and title in input order.
+/// Colon-separated time fields are accumulated in base 60. Invalid lines are
+/// skipped and start times are returned in seconds.
+///
+/// ```
+/// let chapters = bear_player::chapters::sidecar("01:30.5 Intro");
+/// assert_eq!(chapters, [(90.5, String::from("Intro"))]);
+/// ```
 pub fn sidecar(s: &str) -> Vec<(f64, String)> {
     s.lines()
         .filter_map(|line| {

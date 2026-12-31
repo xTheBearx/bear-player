@@ -535,12 +535,12 @@ impl Decoder {
                 c[32..].copy_from_slice(&d[..32])
             }
             2 => {
-                for (d, c) in d.chunks_exact_mut(8).zip(c.chunks_exact(8)) {
+                for (d, c) in d.as_chunks_mut::<8>().0.iter_mut().zip(c.chunks_exact(8)) {
                     d[..4].copy_from_slice(&c[4..])
                 }
                 transform::tall(c);
                 transform::tall(&mut d);
-                for (d, c) in d.chunks_exact(8).zip(c.chunks_exact_mut(8)) {
+                for (d, c) in d.as_chunks::<8>().0.iter().zip(c.chunks_exact_mut(8)) {
                     c[4..].copy_from_slice(&d[..4])
                 }
             }

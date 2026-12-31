@@ -144,7 +144,7 @@ impl Bar<'_> {
         let path = &p.list[i];
         let ui = &p.ui;
         let theme = self.theme;
-        let (x, width) = (r.x() - 1, r.width() as i32 + 1);
+        let x = r.x() - 1;
         let selected = ui.rows.selected(i);
         let hover = r.contains_point(self.mouse);
         if selected {

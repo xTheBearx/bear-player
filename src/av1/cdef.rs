@@ -72,9 +72,9 @@ pub fn filter(
                 }
                 let damping = h.cdef_damping + up as i32 - (plane > 0) as i32;
                 let p = &src[plane];
-                let (x, y) = (col * 4 >> sx, row * 4 >> sy);
+                let (x, y) = ((col * 4) >> sx, (row * 4) >> sy);
                 let (w, height) = (8 >> sx, 8 >> sy);
-                let full = [h.mi_cols * 4 >> sx, h.mi_rows * 4 >> sy];
+                let full = [(h.mi_cols * 4) >> sx, (h.mi_rows * 4) >> sy];
                 let f = Filter {
                     pri,
                     sec,

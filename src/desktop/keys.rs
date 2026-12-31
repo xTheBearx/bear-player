@@ -5,6 +5,14 @@ use sdl2::keyboard::Mod;
 mod catalog;
 pub(super) use catalog::{SHORTCUTS, same};
 
+pub(super) fn command_name(action: Action) -> Option<&'static str> {
+    catalog::BINDINGS
+        .iter()
+        .zip(SHORTCUTS)
+        .find(|(v, _)| same(v.2, action))
+        .map(|(_, v)| v.1)
+}
+
 pub(super) fn reserved(key: K, ctrl: bool) -> bool {
     let mods = if ctrl { Mod::LCTRLMOD } else { Mod::NOMOD };
     catalog::lookup(key, mods).is_some()
@@ -104,6 +112,9 @@ impl Player {
         }
         let (x, top) = self.ui.mouse;
         let volume = Action::Key(if y > 0 { K::Up } else { K::Down });
+        if matches!(self.hit(x, top), Some(Action::Seek)) {
+            return Some(Action::Skip(5 * y.signum()));
+        }
         if matches!(self.hit(x, top), Some(Action::Volume)) {
             return Some(volume);
         }

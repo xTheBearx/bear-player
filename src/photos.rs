@@ -21,8 +21,11 @@ use series::Series;
 /// premultiplied. Deep samples use the full 0..=65535 range in RGBA order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Photo {
+    /// Sample precision in bits per component.
     pub depth: u8,
+    /// Straight 8-bit alpha values in pixel order, empty if unavailable.
     pub alpha: Vec<u8>,
+    /// Shared full-range RGBA samples, empty if deep data is unavailable.
     pub rgba16: Arc<[u16]>,
 }
 
@@ -51,6 +54,8 @@ impl Media {
         self.photos.source
     }
 
+    /// Borrow additional photo samples by zero-based buffered frame index.
+    /// Returns `None` if the image lacks such data at that index.
     pub fn photo_at(&self, i: usize) -> Option<&Photo> {
         if i == 0 {
             self.photo.as_ref()

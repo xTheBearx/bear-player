@@ -335,6 +335,9 @@ impl Media {
         m.stream = Some(s);
         Some(m)
     }
+    /// Open a local media source for playback, preferring buffered decoding and
+    /// falling back to a whole-file read. Initial probing and decoding can
+    /// block. Returns a message on cancellation, read or format failure.
     pub fn playback(path: &Path) -> Result<Self, String> {
         // Photo containers also look like MP4, AVI or elementary video.
         if crate::photos::probe(path) {
@@ -358,18 +361,27 @@ impl Media {
         }
         Self::open_whole(path)
     }
+    /// Return whether the active stream is a fixed-layout YUV4MPEG picture
+    /// sequence.
     pub fn fixed_video(&self) -> bool {
         self.stream
             .as_ref()
             .is_some_and(|s| matches!(s.layout, Layout::Y4(_)))
     }
+    /// Return whether playback uses a movie, stream or animation decoder that
+    /// can supply frames on demand, including from local files.
     pub fn is_streaming(&self) -> bool {
         let timed = self.stream.is_some() || self.movie.is_some();
         timed || self.photos.animation.is_some()
     }
+    /// Absolute index of the first buffered sample or frame for the active
+    /// playback window.
     pub fn origin(&self) -> usize {
         self.origin
     }
+    /// Update the playback window for a zero-based picture index, or a sample
+    /// index for an audio stream. May replace buffered data. A read or decode
+    /// failure returns a message.
     pub fn prepare(&mut self, index: usize) -> Result<(), String> {
         if self.photos.animation.is_some() {
             return self.prepare_animation(index);
@@ -397,6 +409,9 @@ impl Media {
         }
         Ok(())
     }
+    /// Read a stereo pair by absolute sample index, refilling the playback
+    /// window as needed. Returns silence if absent after a successful refill,
+    /// or an error message if decoding fails.
     pub fn sample(&mut self, index: usize) -> Result<[f32; 2], String> {
         if self.movie.is_some() {
             if index < self.origin || index - self.origin >= self.samples.len() {

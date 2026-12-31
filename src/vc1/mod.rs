@@ -838,7 +838,7 @@ impl Decoder {
             p.bottom = !p.top_first;
             if matches!(p.kind, B | BI) {
                 p.fraction(b)?;
-                let near = self.refdist * p.fraction as usize >> 8;
+                let near = (self.refdist * p.fraction as usize) >> 8;
                 p.distances = [near, self.refdist.saturating_sub(near + 1)]
             } else {
                 self.refdist = 0;

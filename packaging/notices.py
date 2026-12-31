@@ -119,6 +119,14 @@ for name, version in sorted(used):
             and a["license"] == p["license"]
         )
         files = [Path(sibling["manifest_path"]).parent / "LICENSE"]
+    # The five adapters share AccessKit's project-level license.
+    # Upstream revision f3026222559c7f5f46d8f25cb7404de68eb149f0.
+    if p["repository"] == "https://github.com/AccessKit/accesskit":
+        assert "MIT" in p["license"]
+        if name != "accesskit":
+            out += title(f"{name} {version}") + "See AccessKit above.\n"
+            continue
+        files = [root / "packaging/licenses/accesskit-MIT.txt"]
     # Of several licenses to choose from, the shortest is enough.
     short = [f for f in files if "MIT" in f.name.upper()] or files
     if "AND" in p["license"]:

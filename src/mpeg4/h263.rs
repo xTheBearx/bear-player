@@ -273,10 +273,10 @@ impl Stream {
 fn address(blocks: usize) -> usize {
     match blocks - 1 {
         ..=47 => 6,
-        ..=98 => 7,
-        ..=395 => 9,
-        ..=1583 => 11,
-        ..=6335 => 13,
+        48..=98 => 7,
+        99..=395 => 9,
+        396..=1583 => 11,
+        1584..=6335 => 13,
         _ => 14,
     }
 }
@@ -311,7 +311,7 @@ impl Decoder {
         } else {
             let rows = match self.size[1] {
                 ..=400 => 1,
-                ..=800 => 2,
+                401..=800 => 2,
                 _ => 4,
             };
             self.at = [0, b.get(5)? * rows];
@@ -713,5 +713,19 @@ impl Decoder {
             self.fill(v, false);
             Some(())
         }
+    }
+}
+
+#[test]
+fn slice_address_bit_width_changes_only_after_a_boundary() {
+    for (last, low, high) in [
+        (48, 6, 7),
+        (99, 7, 9),
+        (396, 9, 11),
+        (1584, 11, 13),
+        (6336, 13, 14),
+    ] {
+        assert_eq!(address(last), low);
+        assert_eq!(address(last + 1), high);
     }
 }

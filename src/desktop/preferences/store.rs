@@ -1,6 +1,8 @@
 //! Validate complete profiles and publish drafts only after the write reply.
 use super::*;
 use bindings::COMMANDS;
+use storage::Kind;
+type Saved = Result<Draft, String>;
 use std::{io, path::Path};
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -77,33 +79,34 @@ impl Player {
         }
         prefs.saving = true;
         prefs.notice = "◐ Saving preferences…".into();
-        let changed = self.ui.bindings.aliases != draft.aliases || prefs.hidden != draft.hidden;
+        let keys = self.ui.bindings.aliases != draft.aliases;
+        let changed = keys || prefs.hidden != draft.hidden;
         let history = self.ui.history.clone();
         let path = self.preference_path().filter(|_| changed);
         let work = move || draft.save(history, path.as_deref());
-        let result = self.schedule(storage::Kind::Preferences, work, move |p, saved| {
-            p.finish_preferences(saved, close);
-        });
+        let done = move |p: &mut Player, r| p.finish_preferences(r, close);
+        let result = self.schedule(Kind::Preferences, work, done);
         if let Err(e) = result {
             self.finish_preferences(Err(e), false);
         }
     }
 
-    fn finish_preferences(&mut self, saved: Result<Draft, String>, close: bool) {
+    fn finish_preferences(&mut self, saved: Saved, close: bool) {
         let prefs = &mut self.ui.preferences;
         prefs.saving = false;
         let draft = match saved {
             Err(error) => {
                 prefs.notice = format!("✕ {error}");
-                self.msg.clone_from(&prefs.notice);
+                self.note_result(false, error);
                 return;
             }
             Ok(draft) => draft,
         };
         prefs.notice = "✓ Preferences saved".into();
-        self.msg.clone_from(&prefs.notice);
+
         prefs.hidden = draft.hidden.clone();
         self.ui.bindings.aliases = draft.aliases.clone();
+        self.note_result(true, "Preferences saved".into());
         self.publish_preferences(&draft);
         if close {
             self.preference(Change::Close);
@@ -137,7 +140,7 @@ impl Draft {
         (h.accent, h.channels) = (self.accent, self.channels);
     }
 
-    fn save(self, mut history: History, path: Option<&Path>) -> Result<Self, String> {
+    fn save(self, mut history: History, path: Option<&Path>) -> Saved {
         let old = history.clone();
         self.copy_settings(&mut history);
         history
@@ -163,7 +166,8 @@ impl Draft {
             keys: keys.collect(),
             hidden: self.hidden.clone(),
         };
-        let text = serde_json::to_string_pretty(&data).map_err(io::Error::other)?;
+        let json = serde_json::to_string_pretty(&data);
+        let text = json.map_err(io::Error::other)?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }

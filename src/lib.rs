@@ -1,3 +1,9 @@
+//! Local media decoding, playback, repair and inspection for Bear Player.
+//!
+//! Use [`Media::decode`] for complete bytes, [`Media::open`] for a local file
+//! or [`Media::playback`] for a source that can benefit from on-demand reads.
+//! Decoding runs in the caller's process. The desktop application manages its
+//! own worker isolation. Playback times are in seconds unless stated otherwise.
 // Whoever reads files must not be able to overwrite memory. Only the modules
 // marked below may do without the checks of the compiler.
 #![deny(unsafe_code)]
@@ -9,9 +15,11 @@ mod alac;
 mod asf;
 pub mod av1;
 mod avc;
+/// External PGS and VobSub bitmap subtitles and their display geometry.
 pub mod bitmap;
 mod bits;
 mod camera;
+/// Chapter times and titles from containers and text sidecars.
 pub mod chapters;
 mod codec;
 #[cfg(test)]
@@ -35,6 +43,7 @@ pub use movie::quick::Facts;
 mod dts;
 #[doc(hidden)]
 pub use pool::decoding_threads;
+/// DVD title paths, menu pictures and navigation for local DVD folders.
 pub mod dvd;
 mod ffv1;
 mod flac;
@@ -70,6 +79,7 @@ mod mp2;
 mod mp3;
 mod mpeg;
 mod mpeg4;
+/// Network streams, temporary downloads and transfer settings.
 pub mod network;
 mod opus;
 mod packets;
@@ -98,6 +108,7 @@ pub mod surround;
 use surround::{Full, Pcm};
 #[allow(unsafe_code)]
 pub mod system;
+/// Caption text, file extensions and playlist parsing.
 pub mod text;
 mod theora;
 mod timing;
@@ -128,27 +139,44 @@ mod wmapro;
 mod wmavoice;
 mod wmv;
 pub use timing::Timeline;
+/// Decoder measurements for one 16 × 16 cell in a picture's inspection grid.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct BlockInfo {
+    /// Quantisation parameter at the sampled block, in codec units.
     pub qp: i16,
+    /// Horizontal and vertical motion in quarter pixels for each reference
+    /// list. An unused list has no vector.
     pub motion: [Option<[i32; 2]>; 2],
+    /// Large-block indicator from the AVC transform or HEVC coding depth.
     pub large: bool,
 }
+/// Per-picture decoder information collected when inspection is enabled.
 #[derive(Clone, Debug)]
 pub struct FrameInfo {
+    /// Picture type such as I, P, B or IDR.
     pub kind: &'static str,
+    /// Encoded picture size in bytes, or zero when unavailable.
     pub bytes: usize,
+    /// Luma precision in bits per sample.
     pub depth: usize,
+    /// Number of 16-pixel cells in a row of the coded grid.
     pub cols: usize,
+    /// Left and top offsets of the visible picture in coded pixels.
     pub crop: [usize; 2],
+    /// Row-major cell samples. Some interlaced pictures omit the grid.
     pub blocks: Vec<BlockInfo>,
 }
+/// Decoded media and its playback state. Streaming sources can retain open
+/// files and decoders. Use the playback methods to load data beyond the
+/// buffered frames and samples.
 pub struct Media {
+    /// Shared inspection data when the decoder provides it for the picture.
     pub info: Option<std::sync::Arc<FrameInfo>>,
     capture_info: bool,
     movie: Option<Box<movie::Movie>>,
     stream: Option<stream::Stream>,
     origin: usize,
+    /// Audio sample frames per second.
     pub rate: u32,
     signal: color::Signal,
     /// Depth, sample layout and colours of the last picture.
@@ -157,19 +185,29 @@ pub struct Media {
     card: color::Card,
     /// A graphics card may decode.
     hardware: codec::Hardware,
+    /// Buffered PCM frames, indexed relative to [`Self::origin`].
     pub samples: Pcm,
+    /// First displayed field for interlaced content. Zero is top, one is
+    /// bottom. Absent for progressive or unspecified order.
     pub first_field: Option<usize>,
+    /// Buffered picture bytes in presentation order. The active output mode
+    /// determines whether a picture uses RGB or native planes.
     pub frames: Vec<Vec<u8>>,
     /// Still or animated image data for the first RGB frame.
     pub photo: Option<Photo>,
     photos: photos::State,
+    /// Displayed picture width in pixels.
     pub w: usize,
+    /// Displayed picture height in pixels.
     pub h: usize,
     /// Width of a pixel over its height, or 0 if unknown.
     pub(crate) pixel: f64,
+    /// Nominal frames per second. Use [`Self::timeline`] for variable timing.
     pub fps: f64,
+    /// Presentation timing for converting picture indices to seconds.
     pub timeline: Timeline,
     recovery: bool,
+    /// Audio or video decoding failures concealed during recovery.
     pub recovered: u64,
     rtp: Option<Box<rtp::Stream>>,
     radio: Option<Box<network::Radio>>,
@@ -269,6 +307,8 @@ impl Media {
     pub fn enable_recovery(&mut self) {
         self.recovery = true;
     }
+    /// Return the duration in seconds inferred from the source or the longest
+    /// buffered track. A live source may only describe its current segment.
     pub fn duration(&self) -> f64 {
         if let Some(movie) = &self.movie {
             return movie.duration(self);
@@ -279,6 +319,9 @@ impl Media {
         (self.samples.len() as f64 / self.rate as f64)
             .max(self.timeline.duration(self.frames.len(), self.fps))
     }
+    /// Open a local file, reading files up to 512 MiB into memory and using
+    /// on-demand playback for larger inputs. Returns an error message on read
+    /// failure or unsupported or damaged media.
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
         if path.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64) {
             return Self::playback(path);
@@ -317,6 +360,8 @@ impl Media {
             }
         })
     }
+    /// Decode complete bytes into owned media using content detection. Returns
+    /// `None` when the format is unknown or the decoder rejects the input.
     pub fn decode(b: &[u8]) -> Option<Self> {
         Self::decode_file(b, false)
     }

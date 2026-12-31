@@ -1,6 +1,8 @@
 // Display time is independent of decode order. Keep one immutable timestamp
 // table shared by the demuxer, scheduler and decode worker.
 use std::sync::Arc;
+/// Shared picture presentation times in seconds. An empty table uses the
+/// supplied frame rate for constant-rate timing.
 #[derive(Clone, Default)]
 pub struct Timeline {
     starts: Arc<[f64]>,
@@ -29,6 +31,9 @@ impl Timeline {
             end,
         }
     }
+    /// Find the last picture starting at or before `time` in seconds, or zero
+    /// before the first. The constant-rate fallback uses `fps` and has no
+    /// frame-count limit.
     pub fn frame(&self, time: f64, fps: f64) -> usize {
         if self.starts.is_empty() {
             return (time * fps + 1e-8).floor() as usize;
@@ -37,6 +42,9 @@ impl Timeline {
             .partition_point(|&p| p <= time)
             .saturating_sub(1)
     }
+    /// Return a zero-based picture's start in seconds, using a positive `fps`
+    /// for constant-rate timing. An index beyond a populated table returns
+    /// positive infinity.
     pub fn start(&self, index: usize, fps: f64) -> f64 {
         if self.starts.is_empty() {
             index as f64 / fps
@@ -44,6 +52,8 @@ impl Timeline {
             self.starts.get(index).copied().unwrap_or(f64::INFINITY)
         }
     }
+    /// Return the known end in seconds or divide the frame count by the
+    /// supplied positive frame rate when no timestamps are present.
     pub fn duration(&self, count: usize, fps: f64) -> f64 {
         if self.starts.is_empty() {
             count as f64 / fps

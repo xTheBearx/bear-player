@@ -16,9 +16,13 @@ use std::{
     time::Duration,
 };
 static BUFFER: AtomicUsize = AtomicUsize::new(256);
+/// Set the process-wide network buffer target in KiB, clamped to 32 through
+/// 8,192.
 pub fn set_buffer(kib: usize) {
     BUFFER.store(kib.clamp(32, 8192), Ordering::Relaxed)
 }
+/// Recognise supported URL prefixes without opening a connection. This only
+/// identifies a transport and does not validate the address.
 pub fn remote(p: &Path) -> bool {
     p.to_str().is_some_and(|s| {
         s.starts_with("https://")
@@ -148,8 +152,10 @@ impl Transfer {
         Ok(size)
     }
 }
+/// Owner of a temporary download. Dropping it attempts to delete the file.
 pub struct Temp(PathBuf);
 impl Temp {
+    /// Borrow the local path while the temporary download is alive.
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -215,7 +221,9 @@ pub(crate) mod hls;
 /// Fetch finite resources in the network-capable parent, then pass a
 /// read-only descriptor to the same worker used for a local file.
 pub enum Source {
+    /// Complete local download. Keep the owner alive until the reader opens it.
     File(Temp),
+    /// Live media that retains its streaming state.
     Live(Media),
 }
 /// With scanning requested, a stream must resolve to a complete download.
@@ -400,9 +408,13 @@ impl Radio {
     }
 }
 impl Media {
+    /// Return whether the media has an internet radio or RTP stream.
     pub fn is_radio(&self) -> bool {
         self.radio.is_some() || self.rtp.is_some()
     }
+    /// Take buffered audio first, then read the next radio or RTP packet.
+    /// Returns decoded PCM, `None` at stream end or an error message when the
+    /// stream is closed or fails.
     pub fn radio_packet(&mut self) -> Result<Option<crate::Pcm>, String> {
         if !self.samples.is_empty() {
             return Ok(Some(std::mem::take(&mut self.samples)));

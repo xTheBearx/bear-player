@@ -228,6 +228,7 @@ impl Chroma {
 /// What a graphics card can do with colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Card {
+    /// Convert pictures in software without graphics card assistance.
     #[default]
     Nothing,
     /// Ordinary video, see `Basic`.
@@ -372,6 +373,8 @@ impl Planes {
             (_, true) => Some(Basic::Full),
         }
     }
+    /// Build colour conversion parameters for a shader reading the stored
+    /// planes as normalised samples.
     pub fn recipe(self) -> Recipe {
         let s = self.signal;
         let m = s.mixing(self.depth);

@@ -58,6 +58,7 @@ impl Bar<'_> {
         let width = r.width() as i32;
         match *a {
             Action::Keep => {
+                self.labels.note(r, name);
                 if r.height() != 24 {
                     let y = r.y() + 4;
                     let end = (r.right() - 1, y);
@@ -117,6 +118,7 @@ impl Bar<'_> {
             fg,
             width - inset - 4,
         );
+        self.labels.mark(self.buttons.len(), s, active);
         self.buttons.push((r, a))
     }
     /// A tab with a line under the chosen one. Returns its width.
@@ -152,6 +154,7 @@ impl Bar<'_> {
             color,
             r.width() as i32 - 31,
         );
+        self.labels.mark(self.buttons.len(), s, active);
         self.buttons.push((r, a));
         r.width() as i32
     }
@@ -251,7 +254,7 @@ impl Bar<'_> {
         let text = if p.volume == 0. {
             "Muted".into()
         } else {
-            format!("{:.0}%", p.volume * 100.)
+            format!("{:.0} %", p.volume * 100.)
         };
         let n = measure(self.f, &text, 14.);
         let x = r.right() - 16 - n;
@@ -412,6 +415,7 @@ impl Bar<'_> {
             theme.muted,
             n + 4,
         );
+        self.labels.mark(self.buttons.len(), s, active);
         self.buttons.push((r, a))
     }
     /// What the current file is, in the side panel.
@@ -490,11 +494,17 @@ impl Bar<'_> {
                 w - NAME - 20,
             )
         }
-        self.scrollbar(rect(x + w - 8, y + 2, 6, h - 4), scroll, rows, lines.len());
+        self.scrollbar(
+            rect(x + w - 14, y + 2, SCROLL_BAR, h - 4),
+            scroll,
+            rows,
+            lines.len(),
+        );
         scroll
     }
     pub(super) fn scrollbar(&mut self, r: Rect, first: usize, shown: usize, all: usize) {
         if let Some(thumb) = super::thumb_rect(r, first, shown, all) {
+            self.buttons.push((r, Action::Scroll(first, shown, all)));
             look::round(
                 self.c,
                 thumb,

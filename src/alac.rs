@@ -198,7 +198,7 @@ impl Info {
         {
             for (l, r) in left.iter_mut().zip(right) {
                 let (u, v) = (*l as i64, *r as i64);
-                let a = u + v - (part * v >> shift);
+                let a = u + v - ((part * v) >> shift);
                 (*l, *r) = (a as i32, (a - v) as i32)
             }
         }
@@ -240,7 +240,7 @@ impl Info {
             mean = if n > 0xffff {
                 0xffff
             } else {
-                (gain * v + mean).wrapping_sub(gain * mean >> 9)
+                (gain * v + mean).wrapping_sub((gain * mean) >> 9)
             };
             offset = 0;
             if mean < 128 && out.len() < count {

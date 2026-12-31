@@ -51,14 +51,23 @@ impl Quick {
 /// What is known only after all of a file has been read.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Facts {
+    /// Known playback duration in seconds.
     pub duration: f64,
+    /// Number of available audio tracks.
     pub tracks: usize,
+    /// Embedded text subtitle cues grouped by track.
     pub captions: Vec<Vec<text::Cue>>,
+    /// Language labels in the same order as the caption tracks.
     pub languages: Vec<String>,
+    /// Chapter start times in seconds and display titles.
     pub chapters: Vec<(f64, String)>,
+    /// Embedded font attachments as owned file bytes.
     pub fonts: Vec<Vec<u8>>,
+    /// Start and end times in seconds of unavailable picture ranges.
     pub missing: Vec<(f64, f64)>,
+    /// Explanation of unsupported or unavailable content, if any.
     pub notice: Option<String>,
+    /// Container and codec information for display.
     pub details: crate::Details,
 }
 /// Whether the reader has yet to come to a time.
@@ -585,51 +594,10 @@ impl Media {
 }
 
 #[cfg(test)]
-impl Media {
-    fn late(&mut self) -> &mut Option<Receiver<Box<Media>>> {
-        match (&mut self.movie, &mut self.stream) {
-            (Some(a), _) => &mut a.quick.as_mut().unwrap().whole,
-            (_, Some(s)) => asf::late(s.wmv_mut().unwrap()),
-            _ => unreachable!(),
-        }
-    }
-}
+mod comparison;
 #[cfg(test)]
-fn picture_sum(b: &[u8]) -> u64 {
-    b.iter()
-        .fold(7u64, |a, &v| a.wrapping_mul(31).wrapping_add(v as u64))
-}
-#[cfg(test)]
-fn sample_offset(m: &Media, whole: &Media, sample: i64) -> i64 {
-    if let (Some(a), Some(b)) = (&whole.stream, &m.stream) {
-        return -asf::offset(a.wmv().unwrap(), b.wmv().unwrap());
-    }
-    let find = |m: &Media, place: Option<(u64, u64)>| {
-        let a = m.movie.as_ref()?;
-        let e = a.audio.as_ref()?;
-        let t = &a.layout.tracks[e.track];
-        let i = match place {
-            Some(place) => t.packets.partition_point(|p| t.place(p) < place),
-            None => e.starts.partition_point(|&s| s <= sample).saturating_sub(1),
-        };
-        Some((t.place(t.packets.get(i)?), *e.starts.get(i)?))
-    };
-    let known = find(m, None);
-    known.map_or(0, |(place, start)| {
-        find(whole, Some(place)).unwrap().1 - start
-    })
-}
+use comparison::{count_frames, picture_sum, sample_offset};
 
-#[cfg(test)]
-fn count_frames(whole: &Media) -> (usize, bool) {
-    match (&whole.movie, &whole.stream) {
-        (Some(a), _) => (a.frame_count(), a.audio.is_some()),
-        (_, s) => {
-            let v = s.as_ref().unwrap().wmv().unwrap();
-            (v.count(), asf::audible(v))
-        }
-    }
-}
 /// A file named by the environment has the same pictures and sound at the same
 /// times, wherever playback begins and whenever the rest of it becomes known.
 #[test]

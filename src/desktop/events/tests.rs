@@ -40,6 +40,7 @@ fn decoder_double_click_cannot_confirm() {
 
 /// Share the SDL driver's single thread with the transport exercise.
 pub(in crate::desktop) fn dialog_actions(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+    access::exercise(p, c, font);
     let ctx = c.window().subsystem().sdl();
     field_clicks(p, c, font);
     focus_controls(p, c, font);

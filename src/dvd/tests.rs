@@ -1,0 +1,69 @@
+//! Check DVD navigation limits and conditional jumps.
+
+use super::*;
+
+#[test]
+fn interleaved_nav_bounds() {
+    use std::io::Cursor;
+    let mut bytes = vec![0; 6144];
+    for (i, nav) in bytes.chunks_exact_mut(2048).enumerate() {
+        nav[1024..1031].copy_from_slice(&[0, 0, 1, 0xbf, 3, 0xfa, 1]);
+        nav[1031 + 25] = 1;
+        nav[1031 + 27] = if i == 1 { 2 } else { 1 };
+    }
+    let scan = |data: &[u8], mut budget| {
+        let mut reader = [Cursor::new(data)];
+        units(&mut reader, &[0, 6144], 0, 6144, &mut budget)
+    };
+    assert_eq!(scan(&bytes, 3), Some(vec![(0, 2048), (4096, 6144)]));
+    assert!(scan(&bytes, 2).is_none());
+    assert!(scan(&bytes[..6143], 3).is_none());
+    for offset in [1027, 1031 + 25, 1031 + 27, 2048 + 1027] {
+        let mut broken = bytes.clone();
+        broken[offset] = 0;
+        assert!(scan(&broken, 3).is_none())
+    }
+    bytes[1031 + 8..1031 + 12].fill(255);
+    assert!(scan(&bytes, 3).is_none())
+}
+
+#[test]
+fn jump_conditions() {
+    let r = Registers {
+        title: 1,
+        chapter: 2,
+        angle: 1,
+        general: Default::default(),
+        volume_title: Some(3),
+    };
+    for (op, expected) in [true, false, false, true, false, false, true, true]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            r.allows(&[0x30, (op as u8) << 4 | 5, 0, 2, 0, 1, 0x85, 0x87], 1),
+            expected
+        );
+    }
+    assert!(r.allows(&[0x30, 0x12, 0, 0, 0, 1, 0x83, 0x84], 1));
+    assert!(r.allows(&[0x30, 0x52, 0, 0, 0, 1, 0x88, 0x87], 1));
+    assert!(!r.allows(&[0x30, 0x32, 0, 0, 0, 1, 0x83, 0x00], 1));
+    assert!(!r.allows(&[0x30, 0xa2, 0, 0, 0, 1, 0x83, 0x85], 1));
+}
+
+#[test]
+fn program_bounds() {
+    let mut r = Registers::default();
+    assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 1], 1).is_none());
+    assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 0], 1).is_none());
+    assert!(r.clone().run(&[0x30, 0x32, 0, 0, 0, 1, 0, 1], 1).is_none());
+    assert!(r.clone().run(&[0x71, 0, 0, 16, 0, 1, 0, 0], 1).is_none());
+    let code = [
+        [0x71, 0, 0, 0, 255, 255, 0, 0],
+        [0x73, 0, 0, 0, 0, 1, 0, 0],
+        [0, 0xa1, 0, 0, 255, 255, 0, 4],
+        [0x30, 2, 0, 0, 0, 1, 0, 0],
+    ]
+    .concat();
+    assert_eq!(r.run(&code, 1), Some(&code[24..]));
+}

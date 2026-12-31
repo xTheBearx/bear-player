@@ -85,7 +85,7 @@ fn walsh(t: &[i16; 16]) -> [i16; 16] {
         }
     }
     let mut out = [0; 16];
-    for (o, m) in out.chunks_exact_mut(4).zip(m.chunks_exact(4)) {
+    for (o, m) in out.as_chunks_mut::<4>().0.iter_mut().zip(m.chunks_exact(4)) {
         for (o, v) in o.iter_mut().zip(step(m[0], m[1], m[2], m[3])) {
             *o = ((v + 3) >> 3) as i16;
         }

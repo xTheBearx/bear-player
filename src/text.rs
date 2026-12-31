@@ -1,5 +1,6 @@
 // Parse subtitle cues, styles and local or remote playlist entries.
 use std::path::{Path, PathBuf};
+/// Subtitle start time, end time in seconds and cue text.
 pub type Cue = (f64, f64, String);
 fn time(s: &str) -> Option<f64> {
     let s = s.replace(',', ".");
@@ -12,6 +13,8 @@ fn time(s: &str) -> Option<f64> {
     }
     Some(hour as f64 * 3600. + min as f64 * 60. + sec)
 }
+/// Extract timed text and ASS dialogue cues, sorted by start time. Skip entries
+/// with unreadable timestamps.
 pub fn subtitles(s: &str) -> Vec<Cue> {
     let s = s.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let styles = styles(&s);
@@ -44,15 +47,22 @@ pub fn subtitles(s: &str) -> Vec<Cue> {
     cues.sort_by(|x, y| x.0.total_cmp(&y.0));
     cues
 }
+/// Return the final extension in ASCII lowercase without the dot, or an empty
+/// string when absent.
 pub fn extension(p: &Path) -> String {
     p.extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+/// Parse a playlist with network entries disabled and relative paths resolved
+/// from the playlist's parent directory.
 pub fn playlist(path: &Path, s: &str) -> Vec<PathBuf> {
     parse_playlist(path, s, false)
 }
+/// Read M3U-style lines or numbered PLS entries from text. Allow recognised
+/// stream URLs only when `network` is true. Relative local entries use the
+/// parent of `path`. No media files are opened.
 pub fn parse_playlist(path: &Path, s: &str, network: bool) -> Vec<PathBuf> {
     let mut paths = vec![];
     let pls = extension(path) == "pls";

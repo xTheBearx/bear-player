@@ -615,7 +615,7 @@ impl Stream {
             }
             let round = |v: i64| (v + v.signum() * (self.field_time / 2)) / self.field_time;
             let start = round(self.time - distance);
-            field_times = [round(self.time), round(time)].map(|t| (t - start) * 2 & 0xffff);
+            field_times = [round(self.time), round(time)].map(|t| ((t - start) * 2) & 0xffff);
             if field_times[0] <= field_times[1] || field_times[1] <= 1 {
                 field_times = [4, 2];
                 if self.interlaced {

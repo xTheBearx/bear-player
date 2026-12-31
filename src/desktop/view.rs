@@ -9,6 +9,7 @@ mod defaults;
 mod dialog;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
+pub(super) mod feedback;
 mod field;
 mod flyout;
 mod guide;
@@ -23,6 +24,7 @@ mod reference;
 #[cfg(test)]
 pub(super) mod seek;
 mod stage;
+mod start;
 mod still;
 mod style;
 mod tabs;
@@ -44,9 +46,9 @@ pub(super) const TITLES: [(super::Menu, &str); 8] = [
     (super::Menu::Help, "Help"),
 ];
 /// Shown at the right end of the status bar.
-pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+pub(super) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
-fn dialog_name(menu: Menu) -> Option<&'static str> {
+pub(super) fn dialog_name(menu: Menu) -> Option<&'static str> {
     use Menu::*;
     Some(match menu {
         Network => "Network address",
@@ -233,7 +235,7 @@ fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
     lines
 }
 /// What the player is doing, or what it has to say.
-fn status(p: &Player) -> String {
+pub(super) fn status(p: &Player) -> String {
     if p.loader.busy() {
         "Opening media…".into()
     } else if p.diagnostics
@@ -302,12 +304,14 @@ fn floating_bar(w: i32, h: i32) -> Rect {
 fn time(p: &Player) -> (String, String) {
     let end = match &p.media {
         Some(m) if m.live => "LIVE".into(),
-        Some(m) => clock(m.duration()),
-        None => clock(0.),
+        Some(m) if m.duration().is_finite() && m.duration() > 0. => clock(m.duration()),
+        Some(_) => "—".into(),
+        None => return ("—".into(), "—".into()),
     };
     (clock(p.pos), end)
 }
 struct Bar<'a> {
+    labels: access::Labels,
     c: &'a mut WindowCanvas,
     f: &'a Font,
     buttons: Vec<(Rect, Action)>,

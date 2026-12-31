@@ -467,8 +467,8 @@ impl Paint<'_> {
             let p = Plane {
                 data: &p.data[..],
                 stride: p.stride,
-                w: self.h.mi_cols * 4 >> sx,
-                h: self.h.mi_rows * 4 >> sy,
+                w: (self.h.mi_cols * 4) >> sx,
+                h: (self.h.mi_rows * 4) >> sy,
             };
             copy_window(p, at, need, &mut t.edge);
             (&t.edge[..], EDGE)
@@ -550,15 +550,15 @@ impl Paint<'_> {
                     left -= 1;
                     let part = if above {
                         Area {
-                            x: at * 4 >> sx,
-                            w: a.w.min(step * 4 >> sx),
+                            x: (at * 4) >> sx,
+                            w: a.w.min((step * 4) >> sx),
                             h: (a.h / 2).min(32 >> sy),
                             ..a
                         }
                     } else {
                         Area {
-                            y: at * 4 >> sy,
-                            h: a.h.min(step * 4 >> sy),
+                            y: (at * 4) >> sy,
+                            h: a.h.min((step * 4) >> sy),
                             w: (a.w / 2).min(32 >> sx),
                             ..a
                         }

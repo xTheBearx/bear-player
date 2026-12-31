@@ -489,7 +489,7 @@ impl Decoder {
 }
 fn add(row: &mut [u16], other: &[u16], mask: i32) {
     for (v, o) in row.iter_mut().zip(other) {
-        *v = (*v as i32 + *o as i32 & mask) as u16
+        *v = ((*v as i32 + *o as i32) & mask) as u16
     }
 }
 // Codes of the first version, which are not in the file. Lengths come as

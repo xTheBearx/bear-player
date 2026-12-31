@@ -3,18 +3,27 @@
 use std::{collections::HashMap, io::Read, path::Path, sync::Arc};
 type Palette = [[u8; 4]; 256];
 const MAX: usize = 128 << 20;
+/// Timed subtitle rectangle with its own indexed pixels and shared palette.
 pub struct Bitmap {
+    /// Cue start in seconds.
     pub start: f64,
+    /// Cue end in seconds.
     pub end: f64,
+    /// Reference canvas width and height in pixels.
     pub canvas: (usize, usize),
+    /// Left edge in canvas pixels.
     pub x: usize,
+    /// Top edge in canvas pixels.
     pub y: usize,
+    /// Subtitle width in pixels.
     pub w: usize,
+    /// Subtitle height in pixels.
     pub h: usize,
     pixels: Arc<Vec<u8>>,
     palette: Arc<Palette>,
 }
 impl Bitmap {
+    /// Expand the palette into a fresh buffer of RGBA bytes in row order.
     pub fn rgba(&self) -> Vec<u8> {
         self.pixels
             .iter()
@@ -62,6 +71,8 @@ fn pgs_pixels(mut b: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+/// Decode a PGS subtitle stream into timed rectangles. Returns `None` for
+/// malformed or unsupported data.
 pub fn pgs(mut b: &[u8]) -> Option<Vec<Bitmap>> {
     let mut palettes = HashMap::new();
     let mut objects = HashMap::new();
@@ -301,6 +312,8 @@ fn pes(mut bytes: &[u8], stream: u8) -> Option<Vec<u8>> {
     }
     None
 }
+/// Decode VobSub rectangles from index text and its matching binary stream.
+/// Returns `None` when the index or packets cannot be decoded.
 pub fn vobsub(idx: &str, sub: &[u8]) -> Option<Vec<Bitmap>> {
     let mut canvas = (720, 480);
     let mut colors = [[0; 3]; 16];
@@ -356,6 +369,8 @@ fn read(path: &Path) -> Option<Vec<u8>> {
     file.take(MAX as u64 + 1).read_to_end(&mut data).ok()?;
     (data.len() <= MAX).then_some(data)
 }
+/// Read a local `.sup` file or a matching `.idx` and `.sub` pair. Returns
+/// `None` on read or decode failure or if a file exceeds 128 MiB.
 pub fn load(path: &Path) -> Option<Vec<Bitmap>> {
     if crate::text::extension(path) == "sup" {
         pgs(&read(path)?)

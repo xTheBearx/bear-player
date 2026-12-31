@@ -180,7 +180,7 @@ impl Captions {
             Edit::Toggle(field) => {
                 e.focus = Some(field as usize);
                 let i = e.draft.value(field);
-                e.cursor = (cursor.is_none() || current != field).then_some(i);
+                e.cursor = (cursor.map(|_| current) != Some(field)).then_some(i);
             }
             Edit::Pick(field, i) => {
                 if i < field.count(self.fonts.len()) {
@@ -208,35 +208,31 @@ impl Captions {
         let i = focus.unwrap_or(0);
         let rows = Field::ALL.len() + 3;
         let next = focus.map_or(0, |v| (v + 1) % rows);
+        let list = self.focused_field().is_some_and(Field::dropdown);
         match key {
             K::Escape => Some(Edit::Cancel),
             K::Return | K::KpEnter if i >= Field::ALL.len() => activate(i),
             K::Return | K::KpEnter => Some(Edit::Apply),
-            K::Up | K::Down if self.focused_field().is_some_and(Field::dropdown) => {
-                let field = self.focused_field()?;
-                let current = self.selected(field);
-                let last = field.count(fonts) - 1;
-                let arrow = if key == K::Up { K::Left } else { K::Right };
-                Some(Edit::Pick(field, step(arrow, current, last)?))
-            }
+            K::Up | K::Down if list => self.step_choice(key),
             K::Up => Some(Edit::Focus((i + rows - 1) % rows)),
             K::Down | K::Tab => Some(Edit::Focus(next)),
             K::Space => activate(i),
-            _ => {
-                let field = *Field::ALL.get(i)?;
-                let last = field.count(fonts) - 1;
-                let current = self.selected(field);
-                let selected = step(key, current, last)?;
-                Some(Edit::Pick(field, selected))
-            }
+            _ => self.step_choice(key),
         }
+    }
+
+    fn step_choice(&self, key: K) -> Option<Edit> {
+        let field = self.focused_field()?;
+        let last = field.count(self.fonts.len()) - 1;
+        let i = step(key, self.selected(field), last)?;
+        Some(Edit::Pick(field, i))
     }
 }
 
 fn step(key: K, i: usize, last: usize) -> Option<usize> {
     Some(match key {
-        K::Left => i.saturating_sub(1),
-        K::Right => (i + 1).min(last),
+        K::Left | K::Up => i.saturating_sub(1),
+        K::Right | K::Down => (i + 1).min(last),
         K::Home => 0,
         K::End => last,
         _ => return None,

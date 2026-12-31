@@ -32,6 +32,8 @@ fn sibling(path: &Path, name: String) -> PathBuf {
         path.with_file_name(name.to_ascii_lowercase())
     }
 }
+/// Read a disc or title-set IFO file and return the virtual paths that select
+/// its titles. Returns `None` if no titles can be resolved.
 pub fn titles(path: &Path) -> Option<Vec<PathBuf>> {
     Some(
         numbered_titles(path)?
@@ -479,6 +481,8 @@ impl Navigation {
         }
         self.pending.clear();
     }
+    /// Resolve menu destinations and an optional picture at the given playback
+    /// time in seconds. Replaces pending button choices for this session.
     pub fn presentation(
         &mut self,
         path: &Path,
@@ -489,6 +493,8 @@ impl Navigation {
         let rows = collect_menu(path, seconds, Some(&mut image), self);
         (rows, image)
     }
+    /// Commit the pending action for a zero-based destination index. Clears
+    /// pending choices even if the index has no matching action.
     pub fn activate(&mut self, index: usize) {
         if let Some((_, bank, button)) = self.pending.iter().find(|entry| entry.0 == index) {
             self.general = *bank;
@@ -496,10 +502,14 @@ impl Navigation {
         }
         self.pending.clear();
     }
+    /// Select a title and run its entry commands. A resolved jump returns a
+    /// virtual title path and start time in seconds.
     pub fn enter(&mut self, path: &Path) -> Option<(PathBuf, f64)> {
         self.select_disc(path);
         self.branch(path, false)
     }
+    /// Run the title's exit commands in this session. Returns the next virtual
+    /// path and time in seconds if a jump can be resolved.
     pub fn finish(&mut self, path: &Path) -> Option<(PathBuf, f64)> {
         self.branch(path, true)
     }
@@ -579,6 +589,8 @@ impl Navigation {
     }
 }
 
+/// Return menu labels, title paths and positions in seconds at the beginning of
+/// playback. The list can be empty.
 pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
     menu_at(path, 0.)
 }
@@ -588,12 +600,18 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
     collect_menu(path, seconds, None, &mut Navigation::default())
 }
 
+/// Menu label, virtual title path and start position in seconds.
 pub type Destination = (String, PathBuf, f64);
+/// Current DVD menu image and the regions that activate destinations.
 pub struct MenuPicture {
+    /// Width of the image in pixels.
     pub width: usize,
+    /// Height of the image in pixels.
     pub height: usize,
+    /// Current picture in row-major RGB bytes.
     pub rgb: Vec<u8>,
-    // Destination index and source rectangle with exclusive upper limits.
+    /// Destination indices and rectangles in source pixels, ordered left, top,
+    /// right, bottom. The right and bottom edges are exclusive.
     pub buttons: Vec<(usize, [usize; 4])>,
     animation: Option<Box<MenuAnimation>>,
     overlay: Option<MenuOverlay>,
@@ -656,6 +674,8 @@ impl MenuAnimation {
     }
 }
 impl MenuPicture {
+    /// Take ownership of a still RGB picture and its button map. Provide three
+    /// bytes per pixel and rectangles within the supplied dimensions.
     pub fn still(
         width: usize,
         height: usize,
@@ -710,6 +730,8 @@ impl MenuPicture {
         }
         std::borrow::Cow::Owned(out)
     }
+    /// Advance animation using elapsed time since opening the menu. Returns
+    /// true when a new picture is ready to display.
     pub fn tick(&mut self) -> bool {
         let Some(a) = &self.animation else {
             return false;
@@ -740,6 +762,8 @@ impl MenuPicture {
     }
 }
 
+/// Resolve destinations and an optional menu picture at a time in seconds using
+/// a fresh navigation session.
 pub fn presentation(path: &Path, seconds: f64) -> (Vec<Destination>, Option<MenuPicture>) {
     Navigation::default().presentation(path, seconds)
 }
@@ -943,63 +967,5 @@ fn collect_menu(
     rows
 }
 
-#[test]
-fn interleaved_nav_bounds() {
-    use std::io::Cursor;
-    let mut bytes = vec![0; 6144];
-    for (i, nav) in bytes.chunks_exact_mut(2048).enumerate() {
-        nav[1024..1031].copy_from_slice(&[0, 0, 1, 0xbf, 3, 0xfa, 1]);
-        nav[1031 + 25] = 1;
-        nav[1031 + 27] = if i == 1 { 2 } else { 1 };
-    }
-    let scan =
-        |data: &[u8], mut budget| units(&mut [Cursor::new(data)], &[0, 6144], 0, 6144, &mut budget);
-    assert_eq!(scan(&bytes, 3), Some(vec![(0, 2048), (4096, 6144)]));
-    assert!(scan(&bytes, 2).is_none());
-    assert!(scan(&bytes[..6143], 3).is_none());
-    for offset in [1027, 1031 + 25, 1031 + 27, 2048 + 1027] {
-        let mut broken = bytes.clone();
-        broken[offset] = 0;
-        assert!(scan(&broken, 3).is_none())
-    }
-    bytes[1031 + 8..1031 + 12].fill(255);
-    assert!(scan(&bytes, 3).is_none())
-}
-
-#[test]
-fn jump_conditions() {
-    let r = Registers {
-        title: 1,
-        chapter: 2,
-        angle: 1,
-        general: Default::default(),
-        volume_title: Some(3),
-    };
-    for (op, expected) in [true, false, false, true, false, false, true, true]
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(
-            r.allows(&[0x30, (op as u8) << 4 | 5, 0, 2, 0, 1, 0x85, 0x87], 1),
-            expected
-        );
-    }
-    assert!(r.allows(&[0x30, 0x12, 0, 0, 0, 1, 0x83, 0x84], 1));
-    assert!(r.allows(&[0x30, 0x52, 0, 0, 0, 1, 0x88, 0x87], 1));
-    assert!(!r.allows(&[0x30, 0x32, 0, 0, 0, 1, 0x83, 0x00], 1));
-    assert!(!r.allows(&[0x30, 0xa2, 0, 0, 0, 1, 0x83, 0x85], 1));
-}
-
-#[test]
-fn program_bounds() {
-    let mut r = Registers::default();
-    assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 1], 1).is_none());
-    assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 0], 1).is_none());
-    assert!(r.clone().run(&[0x30, 0x32, 0, 0, 0, 1, 0, 1], 1).is_none());
-    assert!(r.clone().run(&[0x71, 0, 0, 16, 0, 1, 0, 0], 1).is_none());
-    let code = [
-        0x71, 0, 0, 0, 255, 255, 0, 0, 0x73, 0, 0, 0, 0, 1, 0, 0, 0, 0xa1, 0, 0, 255, 255, 0, 4,
-        0x30, 2, 0, 0, 0, 1, 0, 0,
-    ];
-    assert_eq!(r.run(&code, 1), Some(&code[24..]));
-}
+#[cfg(test)]
+mod tests;

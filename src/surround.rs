@@ -4,6 +4,7 @@ use std::ops::{Deref, DerefMut, Range};
 /// Speakers in the order of WAVE files: front left and right, centre, low
 /// frequencies, back left and right, side left and right.
 pub const SPEAKERS: usize = 8;
+/// One PCM frame in [`SPEAKERS`] order, with silence for unused positions.
 pub type Full = [f32; SPEAKERS];
 type Pair = [f32; 2];
 /// The stereo mix of a moment, then its channels.
@@ -20,6 +21,7 @@ pub fn front([l, r]: Pair) -> Full {
     [l, r, 0., 0., 0., 0., 0., 0.]
 }
 impl Pcm {
+    /// Create empty PCM with room for at least `n` stereo sample frames.
     pub fn with_capacity(n: usize) -> Self {
         Vec::with_capacity(n).into()
     }
@@ -31,9 +33,11 @@ impl Pcm {
     pub fn full(&self, i: usize) -> Option<Full> {
         self.full.get(i).copied()
     }
+    /// Count bytes of stored samples, excluding unused capacity.
     pub fn bytes(&self) -> usize {
         self.pairs.len() * 8 + self.full.len() * 32
     }
+    /// Consume the buffer and return only the stereo mix.
     pub fn into_pairs(self) -> Vec<Pair> {
         self.pairs
     }
@@ -42,14 +46,18 @@ impl Pcm {
         self.full
             .extend(self.pairs[known..].iter().copied().map(front))
     }
+    /// Append one stereo sample frame.
     pub fn push(&mut self, v: Pair) {
         self.pairs.push(v)
     }
+    /// Append one stereo mix and its corresponding full speaker frame. Earlier
+    /// stereo-only samples fill the front channels.
     pub fn push_full(&mut self, v: Pair, all: Full) {
         self.fill();
         self.pairs.push(v);
         self.full.push(all)
     }
+    /// Copy the supplied stereo sample frames onto the end.
     pub fn extend_from_slice(&mut self, v: &[Pair]) {
         self.pairs.extend_from_slice(v)
     }
@@ -67,6 +75,8 @@ impl Pcm {
             self.full.push(x[2..].try_into().unwrap())
         }
     }
+    /// Copy a half-open range of sample frames, preserving surround data.
+    /// Returns `None` if the range is invalid.
     pub fn part(&self, range: Range<usize>) -> Option<Self> {
         let known = self.full.len();
         Some(Self {
@@ -74,6 +84,8 @@ impl Pcm {
             full: self.full[range.start.min(known)..range.end.min(known)].to_vec(),
         })
     }
+    /// Move all sample frames from `other` to the end of this buffer, leaving
+    /// `other` empty.
     pub fn append(&mut self, other: &mut Self) {
         if other.wide() {
             self.fill();
@@ -81,10 +93,12 @@ impl Pcm {
         }
         self.pairs.append(&mut other.pairs)
     }
+    /// Discard all sample frames while retaining allocated capacity.
     pub fn clear(&mut self) {
         self.pairs.clear();
         self.full.clear()
     }
+    /// Keep at most the first `n` frames of both stereo and surround data.
     pub fn truncate(&mut self, n: usize) {
         self.pairs.truncate(n);
         self.full.truncate(n)
@@ -94,6 +108,11 @@ impl Pcm {
         self.pairs.resize(n, [0.; 2]);
         self.full.truncate(n)
     }
+    /// Remove the first `n` sample frames.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` exceeds the number of stereo frames.
     pub fn remove_front(&mut self, n: usize) {
         self.pairs.drain(..n);
         self.full.drain(..n.min(self.full.len()));

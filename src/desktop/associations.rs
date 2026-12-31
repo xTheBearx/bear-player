@@ -118,7 +118,7 @@ pub(super) fn image_extension(ext: &str) -> bool {
 pub(super) struct Picker {
     pub group: usize,
     pub selected: std::collections::BTreeSet<usize>,
-    job: Option<mpsc::Receiver<String>>,
+    job: Option<mpsc::Receiver<Result<String, String>>>,
 }
 impl Picker {
     pub fn busy(&self) -> bool {
@@ -139,18 +139,18 @@ impl Picker {
         let (tx, rx) = mpsc::channel();
         if let Err(e) = std::thread::Builder::new().spawn(move || {
             let result = std::env::current_exe().and_then(|exe| apply(&exe, &items));
-            let _ = tx.send(result.unwrap_or_else(|e| format!("Default apps · {e}")));
+            let _ = tx.send(result.map_err(|e| format!("Default apps · {e}")));
         }) {
             return e.to_string();
         }
         self.job = Some(rx);
         "Updating default apps…".into()
     }
-    pub fn poll(&mut self) -> Option<String> {
+    pub fn poll(&mut self) -> Option<Result<String, String>> {
         let result = match self.job.as_ref()?.try_recv() {
             Ok(s) => s,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(_) => "Default app registration stopped".into(),
+            Err(_) => Err("Default app registration stopped".into()),
         };
         self.job = None;
         Some(result)

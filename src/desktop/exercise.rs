@@ -3,6 +3,7 @@
 use super::*;
 
 mod slides;
+mod snapshot;
 
 pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     let dir = std::env::temp_dir().join(format!(

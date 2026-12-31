@@ -39,8 +39,8 @@ impl Paint<'_> {
             (0, 0)
         };
         let depth = self.s.depth;
-        let max_x = (self.h.mi_cols * 4 >> sx) - 1;
-        let max_y = (self.h.mi_rows * 4 >> sy) - 1;
+        let max_x = ((self.h.mi_cols * 4) >> sx) - 1;
+        let max_y = ((self.h.mi_rows * 4) >> sy) - 1;
         let mask = if self.s.sb128 { 31 } else { 15 };
         let (row, col) = ((y / 4) & (mask >> sy), (x / 4) & (mask >> sx));
         // Bit and row 0 of the map lie just outside the superblock.
@@ -231,7 +231,7 @@ impl Paint<'_> {
         {
             for (v, d) in line[..p.w].iter_mut().zip(detail) {
                 let a = alpha * (d - average);
-                let a = (a.abs() + 32 >> 6) * a.signum();
+                let a = ((a.abs() + 32) >> 6) * a.signum();
                 *v = (*v as i32 + a).clamp(0, max) as u16;
             }
         }

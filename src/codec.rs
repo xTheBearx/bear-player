@@ -351,7 +351,7 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
         let (y, c) = out.split_at_mut(w * h);
         let (u, v) = c.split_at_mut(cw * h);
         for (r, row) in d.chunks(stride).take(h).enumerate() {
-            for (i, p) in row[..cw * 4].chunks_exact(4).enumerate() {
+            for (i, p) in row[..cw * 4].as_chunks::<4>().0.iter().enumerate() {
                 y[r * w + 2 * i] = p[order[0]];
                 if 2 * i + 1 < w {
                     y[r * w + 2 * i + 1] = p[order[2]]
@@ -433,7 +433,7 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
             for (r, out) in rgb.chunks_exact_mut(w * 3).enumerate() {
                 let r = if flip { h - 1 - r } else { r };
                 let row = d.get(r * stride..r * stride + line)?;
-                for (x, p) in out.chunks_exact_mut(3).enumerate() {
+                for (x, p) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let value = match (bits, quick) {
                         (24, false) => [row[3 * x + 2], row[3 * x + 1], row[3 * x]],
                         (24, true) => [row[3 * x], row[3 * x + 1], row[3 * x + 2]],

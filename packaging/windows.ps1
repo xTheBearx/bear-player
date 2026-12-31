@@ -5,10 +5,17 @@ $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 $newCompiler = Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"
 if (Test-Path $newCompiler) { $compiler = $newCompiler }
 if (!(Test-Path $compiler)) { $compiler = (Get-Command iscc.exe).Source }
-$versionLine = Get-Content Cargo.toml | Select-String '^version = "([^"]+)"'
-$version = $versionLine.Matches[0].Groups[1].Value
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
+$json = & cargo metadata --locked --no-deps --format-version 1
+if ($LASTEXITCODE -ne 0) { throw "Cannot read Cargo metadata" }
+$packages = ($json | ConvertFrom-Json).packages
+$player = @($packages | Where-Object { $_.name -eq 'bear-player' })
+$version = $player[0].version
+if ($player.Count -ne 1 -or $version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Cargo.toml must provide a release version"
+}
+if ($env:GITHUB_EVENT_NAME -eq 'release' -and
+    $env:GITHUB_REF_NAME -cne "v$version") {
+    throw "The release tag must match Cargo.toml"
 }
 $options = @("/DVersion=$version")
 $binary = 'target\release\bear-player.exe'
@@ -101,7 +108,16 @@ try {
 
     & $compiler @options packaging\windows.iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
+    $file = (Resolve-Path -LiteralPath $installer).Path
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+    $built = $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
+    if (($built -join '.') -ne $version -or $info.FilePrivatePart -ne 0) {
+        throw "Installer version differs from Cargo.toml"
+    }
     if ($signing) { Assert-Signer $installer $id }
+    $sum = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+    $stamp = "$version  $sum`n"
+    [IO.File]::WriteAllText("$file.version", $stamp, [Text.Encoding]::ASCII)
     if ($ReleaseSign) {
         # The Linux packages lie beside the installer already.
         & "$PSScriptRoot\update.ps1" -Certificate $cert -Version $version -Folder target\release
@@ -121,12 +137,15 @@ try {
     $setupArgs = "/VERYSILENT /NOICONS /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDir`""
     $setup = Start-Process $installer -ArgumentList $setupArgs -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Installation failed" }
+    $installed = Get-ItemProperty -LiteralPath $registration
+    $location = $installed.InstallLocation.TrimEnd('\')
     $expected = (Get-FileHash $binary).Hash
     $actual = (Get-FileHash "$testDir\bear-player.exe").Hash
     if ($signing) { Assert-Signer "$testDir\unins000.exe" $id }
     $uninstall = Start-Process "$testDir\unins000.exe" `
         -ArgumentList "/VERYSILENT /NORESTART" -Wait -PassThru
-    if ($expected -ne $actual -or $uninstall.ExitCode -ne 0 -or
+    if ($installed.DisplayVersion -ne $version -or $location -ne $testDir -or
+        $expected -ne $actual -or $uninstall.ExitCode -ne 0 -or
         (Test-Path "$testDir\bear-player.exe")) {
         throw "Installer verification failed"
     }

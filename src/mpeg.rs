@@ -311,7 +311,7 @@ impl Current {
         self.open = rows * s.columns;
         let (_, sy) = s.shifts();
         for (i, p) in self.planes.iter_mut().enumerate() {
-            let lines = if i == 0 { 16 * rows } else { 16 * rows >> sy };
+            let lines = if i == 0 { 16 * rows } else { (16 * rows) >> sy };
             p.open(lines * self.strides[i])
         }
         self.lines.0.set(16 * rows)
@@ -561,7 +561,7 @@ impl Coded<'_> {
             } else {
                 (0, stride)
             };
-            let at = first + (place.1 * 16 >> sy) * step + (place.0 * 16 >> sx);
+            let at = first + ((place.1 * 16) >> sy) * step + ((place.0 * 16) >> sx);
             let plane = plane.from(at);
             for (j, row) in block[i].chunks_exact(16).take(16 >> sy).enumerate() {
                 plane[j * step..][..16 >> sx].copy_from_slice(&row[..16 >> sx])
@@ -699,7 +699,7 @@ impl Coded<'_> {
                 } else {
                     (0, stride)
                 };
-                first += (place.1 * 16 >> sy) * step + (place.0 * 16 >> sx) + 8 * bx;
+                first += ((place.1 * 16) >> sy) * step + ((place.0 * 16) >> sx) + 8 * bx;
                 if interlaced && sy == 0 {
                     first += by * step;
                     step *= 2
