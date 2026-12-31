@@ -27,32 +27,20 @@ pub struct Place {
     pub second: bool,
     pub max: i32,
 }
+type Displacement<'a> = (Place, [i32; 2], [Option<&'a [i16; 8]>; 2]);
 /// Predict a block displaced by whole samples and interpolated by `filters`
 /// (across the width and height). The reference has a size of `limits`, and
 /// `out` starts at the block.
 pub fn put<D: AsRef<[u16]>>(
-    source: &Plane<D>,
-    limits: [usize; 2],
-    (out, stride_out): (&mut [u16], usize),
-    p: Place,
-    mv: [i32; 2],
-    filters: [Option<&[i16; 8]>; 2],
+    source: (&Plane<D>, [usize; 2]),
+    out: (&mut [u16], usize),
+    (p, mv, filters): Displacement,
     b: &mut Buffers,
 ) {
     let [w, h] = p.size;
     let x = p.at[0] as isize + mv[0] as isize - 3;
     let y = p.at[1] as isize + mv[1] as isize - 3;
-    let inside =
-        x >= 0 && y >= 0 && x as usize + w + 7 <= limits[0] && y as usize + h + 7 <= limits[1];
-    let (src, stride) = if inside {
-        (
-            &source.data.as_ref()[y as usize * source.stride + x as usize..],
-            source.stride,
-        )
-    } else {
-        copy_window(source, limits, [x, y], [w + 7, h + 7], &mut b.edge);
-        (&b.edge[..], EDGE)
-    };
+    let input = window(source, [x, y], [w, h], &mut b.edge);
     let middle = &mut b.middle;
     let go = match (p.max == 255, p.second) {
         (false, false) => filter_block::<0>,
@@ -60,19 +48,29 @@ pub fn put<D: AsRef<[u16]>>(
         (true, false) => filter_block::<2>,
         (true, true) => filter_block::<3>,
     };
-    go(
-        (src, stride),
-        (out, stride_out),
-        (w, h),
-        filters,
-        middle,
-        p.max,
-    );
+    go(input, out, (w, h), filters, middle, p.max)
+}
+fn window<'a, D: AsRef<[u16]>>(
+    (source, limits): (&'a Plane<D>, [usize; 2]),
+    [x, y]: [isize; 2],
+    [w, h]: [usize; 2],
+    edge: &'a mut [u16],
+) -> (&'a [u16], usize) {
+    let inside =
+        x >= 0 && y >= 0 && x as usize + w + 7 <= limits[0] && y as usize + h + 7 <= limits[1];
+    if inside {
+        (
+            &source.data.as_ref()[y as usize * source.stride + x as usize..],
+            source.stride,
+        )
+    } else {
+        copy_window((source, limits), [x, y], [w + 7, h + 7], edge);
+        (edge, EDGE)
+    }
 }
 /// Copy samples, repeating the outermost ones around the picture.
 fn copy_window<D: AsRef<[u16]>>(
-    p: &Plane<D>,
-    limits: [usize; 2],
+    (p, limits): (&Plane<D>, [usize; 2]),
     [x, y]: [isize; 2],
     [w, h]: [usize; 2],
     out: &mut [u16],
@@ -110,7 +108,7 @@ pub fn finish<const MODE: usize>(o: &mut u16, sum: i32, max: i32) {
 /// Filter along a line of `out.len()` samples.
 #[inline(always)]
 fn along<const MODE: usize>(src: &[u16], f: &[i16; 8], out: &mut [u16], max: i32) {
-    across::<MODE>(src, 1, f, out, max)
+    across::<MODE>((src, 1), f, out, max)
 }
 /// The first of two passes, which never averages.
 #[inline(always)]
@@ -124,8 +122,7 @@ fn along_first<const MODE: usize>(src: &[u16], f: &[i16; 8], out: &mut [u16], ma
 /// Filter across 8 lines.
 #[inline(always)]
 pub fn across<const MODE: usize>(
-    src: &[u16],
-    stride: usize,
+    (src, stride): (&[u16], usize),
     f: &[i16; 8],
     out: &mut [u16],
     max: i32,
@@ -143,18 +140,24 @@ pub fn across<const MODE: usize>(
                 finish8::<MODE>(&mut o[i], sum[i])
             }
         } else {
-            let mut sum = [0; N];
-            for k in 0..8 {
-                let line: &[u16; N] = s[k][x..][..N].try_into().unwrap();
-                for i in 0..N {
-                    sum[i] += line[i] as i16 as i32 * f[k] as i32
-                }
-            }
+            let sum = sums16::<N>(&s, f, x);
             for i in 0..N {
                 finish::<MODE>(&mut o[i], sum[i], max)
             }
         }
     })
+}
+
+#[inline(always)]
+fn sums16<const N: usize>(s: &[&[u16]; 8], f: &[i16; 8], x: usize) -> [i32; N] {
+    let mut sum = [0; N];
+    for k in 0..8 {
+        let line: &[u16; N] = s[k][x..][..N].try_into().unwrap();
+        for i in 0..N {
+            sum[i] += line[i] as i16 as i32 * f[k] as i32
+        }
+    }
+    sum
 }
 vectorized! {
     /// Interpolate a block. Bit 0 of the mode averages with the samples
@@ -191,7 +194,7 @@ vectorized! {
             }
             [None, Some(f)] => {
                 for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
-                    across::<MODE>(&src[y * stride + 3..], stride, f, &mut o[..w], max);
+                    across::<MODE>((&src[y * stride + 3..],stride), f, &mut o[..w], max);
                 }
             }
             [Some(fx), Some(fy)] => {
@@ -199,9 +202,34 @@ vectorized! {
                     along_first::<MODE>(s, fx, &mut o[..w], max);
                 }
                 for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
-                    across::<MODE>(&middle[y * ROW..], ROW, fy, &mut o[..w], max);
+                    across::<MODE>((&middle[y * ROW..],ROW), fy, &mut o[..w], max);
                 }
             }
         }
     }
+}
+
+#[test]
+fn displaced_prediction_repeats_the_edge_and_rounds_the_average() {
+    let source = Plane {
+        w: 2,
+        h: 2,
+        stride: 2,
+        data: vec![3, 7, 15, 20],
+    };
+    let input = (&source, [2, 2]);
+    let mut b = Buffers::default();
+    let f = [None; 2];
+    let mut out = [0; 4];
+    let mut place = Place {
+        at: [0, 0],
+        size: [2, 2],
+        max: 255,
+        second: false,
+    };
+    put(input, (&mut out, 2), (place, [-1, 0], f), &mut b);
+    assert_eq!(out, [3, 3, 15, 15]);
+    place.second = true;
+    put(input, (&mut out, 2), (place, [1, 1], f), &mut b);
+    assert_eq!(out, [12, 12, 18, 18]);
 }

@@ -420,7 +420,6 @@ fn open_index_discards_only_the_incomplete_tail() {
         &header(),
         packets.len() as u64,
         &mut Cursor::new(&packets),
-        0,
         true,
     )
     .unwrap();

@@ -94,7 +94,7 @@ fn learn(input: &mut Input) -> Result<Source, String> {
     let (moov, tracks) = mp4::model(input).ok_or(NO)?;
     source(moov, tracks)
 }
-fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String> {
+fn reference_bias(tracks: &[(Track, Vec<u8>)]) -> Option<f64> {
     let placed = |t: &Track| -> Vec<(u64, Packet)> {
         let list = t.packets.iter().take(4000);
         let mut list: Vec<_> = list.map(|p| (p.pos, *p)).collect();
@@ -103,11 +103,14 @@ fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String
     };
     let video = tracks.iter().find(|t| t.0.codec.video());
     let audio = tracks.iter().find(|t| t.0.codec.audio());
-    let bias = video.zip(audio).and_then(|(v, a)| {
+    video.zip(audio).and_then(|(v, a)| {
         let (v, a) = (placed(&v.0), placed(&a.0));
         let first = v.iter().map(|p| p.1.time).fold(f64::MAX, f64::min);
         Some(clips::lag(&v, &a)?.0 - (a.first()?.1.time - first))
-    });
+    })
+}
+fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String> {
+    let bias = reference_bias(&tracks);
     let mut parts = vec![];
     for (t, model) in tracks {
         parts.extend(parts::part(t, &model))
@@ -159,21 +162,34 @@ struct Job<'a> {
     /// Takes a line about what is being done.
     report: &'a (dyn Fn(String) + Sync),
 }
-/// Write a playable copy of a damaged recording using automatic detection.
-pub fn repair(
-    damaged: &Path,
-    healthy: Option<&Path>,
-    out: &Path,
-    cancel: Arc<AtomicBool>,
-    report: &(dyn Fn(String) + Sync),
-) -> Done {
-    let options = RepairOptions {
-        depth: RepairDepth::Auto,
-        cancel,
-        report,
-    };
+impl<'a> RepairOptions<'a> {
+    /// Use automatic depth detection with cancellation and progress reporting.
+    pub fn automatic(cancel: Arc<AtomicBool>, report: &'a (dyn Fn(String) + Sync)) -> Self {
+        Self {
+            depth: RepairDepth::Auto,
+            cancel,
+            report,
+        }
+    }
+}
+
+/// Write a playable copy and return the new path and summary.
+/// Use [RepairOptions::automatic] for automatic depth detection.
+pub fn repair(damaged: &Path, healthy: Option<&Path>, out: &Path, options: RepairOptions) -> Done {
     let result = repair_with_depth(damaged, healthy, out, options)?;
     Ok((result.path, result.text))
+}
+
+fn movie_total(parts: &[Part], list: &[clips::Clip]) -> Total {
+    let video = parts.iter().map(|p| &p.track).find(|t| !t.codec.audio());
+    let sound = parts.iter().map(|p| &p.track).find(|t| t.codec.audio());
+    Total {
+        seconds: list.iter().map(|c| c.length).sum(),
+        parts: list.len(),
+        video: video.map(|t| (t.codec.name().to_string(), t.size)),
+        sound: sound.map(|t| t.codec.name().to_string()),
+        used: list.iter().map(|c| c.place.end - c.place.start).sum(),
+    }
 }
 
 impl Job<'_> {
@@ -276,14 +292,7 @@ impl Job<'_> {
             _ => self.wrapped(shape, healthy),
         }
     }
-    /// Rebuild an MP4 or MOV file from the units and samples found.
-    fn movie(&mut self, shape: Option<Shape>, model: Option<Source>) -> Done {
-        let codec = match shape {
-            Some(Shape::Avc) => Some(Codec::Avc),
-            Some(Shape::Hevc) => Some(Codec::Hevc),
-            _ => None,
-        };
-        let (start, end) = mp4::media(&mut self.input);
+    fn movie_ranges(&self, shape: Option<Shape>, start: u64, end: u64) -> Vec<Range<u64>> {
         let mut ranges = self.ranges(shape);
         if ranges.is_empty() {
             ranges.push(start..end)
@@ -307,8 +316,11 @@ impl Job<'_> {
         {
             r.end = end
         }
+        ranges
+    }
+    fn movie_samples(&mut self, shape: Option<Shape>, codec: Option<&Codec>) -> Vec<Sample> {
         let mut samples = vec![];
-        if let Some(c) = &codec {
+        if let Some(c) = codec {
             let list = self.map.islands.iter().filter(|i| Some(i.shape) == shape);
             let mut list: Vec<_> = list.collect();
             list.sort_by_key(|i| std::cmp::Reverse(i.covered));
@@ -316,6 +328,18 @@ impl Job<'_> {
                 samples.extend(Sample::read(&mut self.input, c, &i.pieces))
             }
         }
+        samples
+    }
+    /// Rebuild an MP4 or MOV file from the units and samples found.
+    fn movie(&mut self, shape: Option<Shape>, model: Option<Source>) -> Done {
+        let codec = match shape {
+            Some(Shape::Avc) => Some(Codec::Avc),
+            Some(Shape::Hevc) => Some(Codec::Hevc),
+            _ => None,
+        };
+        let (start, end) = mp4::media(&mut self.input);
+        let ranges = self.movie_ranges(shape, start, end);
+        let samples = self.movie_samples(shape, codec.as_ref());
         index::active().ok_or(STOP)?;
         let source = match model {
             Some(s) => {
@@ -336,12 +360,7 @@ impl Job<'_> {
     }
     /// Collect the packets and write the new file.
     fn finish(&mut self, source: Source, ranges: &[Range<u64>], start: u64) -> Done {
-        let Source {
-            moov,
-            mut parts,
-            bias,
-            origin,
-        } = source;
+        let mut parts = source.parts;
         (self.report)("Collecting pictures and sound…".into());
         let units = self.map.islands.iter().filter(|i| i.shape.boxed());
         let mut known: Vec<u64> = units.flat_map(|i| &i.pieces).map(|p| p.start).collect();
@@ -351,24 +370,16 @@ impl Job<'_> {
         parts.retain(|p| p.track.size[0] > 0 || p.track.codec.audio());
         let mut runs = clips::select(&mut self.input, &parts, &found, start).ok_or(STOP)?;
         let guessed = guess::settle(&mut parts, &mut runs);
-        let list = clips::arrange(&mut parts, &runs, start, bias);
+        let list = clips::arrange(&mut parts, &runs, start, source.bias);
         let list = list.ok_or(STOP)?;
         parts.retain(|p| !p.track.packets.is_empty());
         if list.is_empty() || parts.is_empty() {
             return Err(NOTHING.into());
         }
         let out = self.target(near::MOVIES, "mp4")?;
-        self.save_movie(&moov, &mut parts, &out)?;
-        let video = parts.iter().map(|p| &p.track).find(|t| !t.codec.audio());
-        let sound = parts.iter().map(|p| &p.track).find(|t| t.codec.audio());
-        let total = Total {
-            seconds: list.iter().map(|c| c.length).sum(),
-            parts: list.len(),
-            video: video.map(|t| (t.codec.name().to_string(), t.size)),
-            sound: sound.map(|t| t.codec.name().to_string()),
-            used: list.iter().map(|c| c.place.end - c.place.start).sum(),
-        };
-        let mut text = self.describe(&total, &origin);
+        self.save_movie(&source.moov, &mut parts, &out)?;
+        let total = movie_total(&parts, &list);
+        let mut text = self.describe(&total, &source.origin);
         if let Some(fps) = guessed {
             text += &format!(". Its speed is assumed to be {fps} pictures per second")
         }

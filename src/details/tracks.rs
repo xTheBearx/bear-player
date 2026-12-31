@@ -5,8 +5,7 @@ use super::*;
 /// Describe a parsed file. The media adds what decoding has shown.
 pub(crate) fn layout(
     out: &mut Details,
-    input: &mut Input,
-    l: &Layout,
+    (input, l): (&mut Input, &Layout),
     m: Option<(&Media, f64)>,
     missing: &[(f64, f64)],
 ) {
@@ -16,7 +15,7 @@ pub(crate) fn layout(
     };
     let m = m.map(|m| m.0);
 
-    describe_file(&mut out.sections[0], l, input.len, duration, missing);
+    describe_file(&mut out.sections[0], (l, input.len), duration, missing);
     let mut counts = [0; 2];
     let mut parts = Vec::new();
     for t in &l.tracks {
@@ -38,7 +37,7 @@ fn start(t: &Track) -> f64 {
     p.map(|p| p.time).fold(f64::MAX, f64::min)
 }
 
-fn describe_file(s: &mut Section, l: &Layout, len: u64, duration: f64, missing: &[(f64, f64)]) {
+fn describe_file(s: &mut Section, (l, len): (&Layout, u64), duration: f64, missing: &[(f64, f64)]) {
     s.row("Container", l.format);
     if duration > 0. {
         s.row("Duration", clock(duration));
@@ -69,6 +68,23 @@ fn describe_file(s: &mut Section, l: &Layout, len: u64, duration: f64, missing: 
     }
 }
 
+fn origin_tag(key: &str) -> bool {
+    let low = key.to_lowercase();
+    let made = [
+        "encod",
+        "writing",
+        "multiplex",
+        "software",
+        "tool",
+        "creat",
+        "brand",
+        "handler",
+        "maker",
+        "make",
+        "model",
+    ];
+    made.iter().any(|w| low.contains(w))
+}
 fn metadata(out: &mut Details, l: &Layout) {
     let mut origin = Section {
         title: "Origin".into(),
@@ -79,21 +95,7 @@ fn metadata(out: &mut Details, l: &Layout) {
         rows: vec![],
     };
     for (key, value) in &l.tags {
-        let low = key.to_lowercase();
-        let made = [
-            "encod",
-            "writing",
-            "multiplex",
-            "software",
-            "tool",
-            "creat",
-            "brand",
-            "handler",
-            "maker",
-            "make",
-            "model",
-        ];
-        let to = if made.iter().any(|w| low.contains(w)) {
+        let to = if origin_tag(key) {
             &mut origin
         } else {
             &mut tags
@@ -122,15 +124,18 @@ struct Stream<'a> {
 }
 
 impl<'a> Stream<'a> {
-    fn read(t: &'a Track, input: &mut Input, counts: &mut [usize; 2]) -> Self {
-        let (kind, unknown) = match &t.codec {
+    fn category(t: &Track) -> (&'static str, bool) {
+        match &t.codec {
             c if c.video() => ("Video", false),
             c if c.audio() => ("Audio", false),
             c if c.text() => ("Subtitles", false),
             _ if t.size[0] > 0 => ("Video", true),
             _ if t.rate > 0 || t.channels > 0 => ("Audio", true),
             _ => ("Other", true),
-        };
+        }
+    }
+    fn read(t: &'a Track, input: &mut Input, counts: &mut [usize; 2]) -> Self {
+        let (kind, unknown) = Self::category(t);
         let i = match kind {
             "Video" => 0,
             "Audio" => 1,
@@ -200,6 +205,20 @@ impl<'a> Stream<'a> {
             let name = String::from_utf8_lossy(&f.vendor);
             s.row("Encoder", name.trim_matches(['\0', ' ']));
         }
+
+        let ([w, h], fps) = self.dimensions(s, m);
+        self.sample_format(s, m);
+        if self.main {
+            parts.push(name);
+            parts.push(format!("{w} × {h}"));
+            if fps > 0. {
+                parts.push(format!("{} fps", trim(fps)))
+            }
+        }
+    }
+
+    fn dimensions(&self, s: &mut Section, m: Option<&Media>) -> ([usize; 2], f64) {
+        let t = self.track;
         let [w, h] = m.map_or(t.size, |m| [m.w, m.h]);
         if w > 0 {
             s.row("Picture size", format!("{w} × {h}"));
@@ -213,6 +232,10 @@ impl<'a> Stream<'a> {
         if fps > 0. {
             s.row("Frame rate", format!("{} fps", trim(fps)));
         }
+        ([w, h], fps)
+    }
+    fn sample_format(&self, s: &mut Section, m: Option<&Media>) {
+        let t = self.track;
         if let Some((depth, chroma, signal)) = m.and_then(|m| m.native) {
             s.row("Samples", format!("{depth} bit {}", samples(chroma)));
             if chroma != Chroma::Rgb {
@@ -224,13 +247,6 @@ impl<'a> Stream<'a> {
         }
         if t.rotation != 0 {
             s.row("Rotation", format!("{}°", t.rotation));
-        }
-        if self.main {
-            parts.push(name);
-            parts.push(format!("{w} × {h}"));
-            if fps > 0. {
-                parts.push(format!("{} fps", trim(fps)))
-            }
         }
     }
 
@@ -267,15 +283,19 @@ impl<'a> Stream<'a> {
             s.row("Bit rate", pace(t.bytes() as f64 * 8. / time));
         }
         if self.kind == "Video" && !t.packets.is_empty() && !open {
-            let shown = t.packets.iter().filter(|p| !p.hidden).count();
-            s.row("Pictures", shown.to_string());
-            let keys = t.packets.iter().filter(|p| p.key).count();
-            if keys > 0 && keys < shown {
-                s.row(
-                    "Key pictures",
-                    format!("{keys}, one in {}", (shown as f64 / keys as f64).round()),
-                );
-            }
+            self.count_pictures(s)
+        }
+    }
+    fn count_pictures(&self, s: &mut Section) {
+        let t = self.track;
+        let shown = t.packets.iter().filter(|p| !p.hidden).count();
+        s.row("Pictures", shown.to_string());
+        let keys = t.packets.iter().filter(|p| p.key).count();
+        if keys > 0 && keys < shown {
+            s.row(
+                "Key pictures",
+                format!("{keys}, one in {}", (shown as f64 / keys as f64).round()),
+            );
         }
     }
 
@@ -308,7 +328,7 @@ fn unplayable_tracks_do_not_displace_the_main_audio_summary() {
     let mut out = Details::default();
     out.section("File");
     let mut input = Input::new(Box::new(std::io::Cursor::new(vec![0u8]))).unwrap();
-    layout(&mut out, &mut input, &l, None, &[]);
+    layout(&mut out, (&mut input, &l), None, &[]);
     assert_eq!(
         out.get("Audio", "Codec"),
         Some("Mystery (cannot be played)")

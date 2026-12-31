@@ -299,17 +299,16 @@ pub(super) fn inter(
         let stride = out[plane].stride;
         let before = first * if plane == 0 { 16 } else { 8 };
         let to = out[plane].from(at[0], at[1] - before);
+        let limits = if plane == 0 {
+            size
+        } else {
+            size.map(|v| v / 2)
+        };
+        let mv = [dx as i32 >> 3, dy as i32 >> 3];
         mc::put(
-            &sources[plane],
-            if plane == 0 {
-                size
-            } else {
-                size.map(|v| v / 2)
-            },
+            (&sources[plane], limits),
             (to, stride),
-            place,
-            [dx as i32 >> 3, dy as i32 >> 3],
-            [filter(dx), filter(dy)],
+            (place, mv, [filter(dx), filter(dy)]),
             b,
         );
     };

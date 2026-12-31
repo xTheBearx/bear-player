@@ -45,3 +45,26 @@ fn table_run_and_symbol_boundaries_reject_short_buffers() {
     assert_eq!(codes.next(&mut bits), Some(42));
     assert_eq!(codes.next(&mut bits), None);
 }
+
+#[test]
+fn interlaced_median_changes_chroma_cadence_after_both_fields() {
+    let state = Mixed {
+        step: 2,
+        guess: Guess::Median,
+        left: [0; 3],
+        corner: [0; 3],
+    };
+    assert_eq!(
+        (0..9).filter(|&y| state.chroma_row(y)).collect::<Vec<_>>(),
+        [0, 1, 2, 6, 8]
+    );
+}
+#[test]
+fn first_pixel_consumes_transparency_on_the_declared_side() {
+    let bytes = [1, 2, 3, 4, 5];
+    for (alpha, expected) in [(false, [2, 3, 1]), (true, [3, 4, 2])] {
+        let mut bits = Bits::new(&bytes);
+        assert_eq!(seed_pixel(&mut bits, alpha), Some(expected));
+        assert_eq!(bits.read(8), Some(5));
+    }
+}

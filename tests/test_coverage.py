@@ -255,6 +255,8 @@ end_of_record
             ):
                 exec(coverage.WRAPPER, {})
             command = run.call_args.args[1]
+            self.assertEqual("opt-level=1" in command, name in local)
+            self.assertNotIn("debug-assertions=no", command)
             self.assertEqual(
                 "instrument-coverage" in command,
                 name in local,

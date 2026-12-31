@@ -116,6 +116,34 @@ fn spectral_band(progressive: bool, d: &[u8], n: usize) -> Option<Band> {
     Some(band)
 }
 
+struct Scan {
+    which: Vec<usize>,
+    cols: usize,
+    band: Band,
+}
+impl Scan {
+    fn next(
+        &self,
+        r: &mut Reader,
+        frame: &mut Frame,
+        start: usize,
+        interval: usize,
+    ) -> Option<usize> {
+        let Some(n) = r.restart() else {
+            frame.damaged = true;
+            return None;
+        };
+        // Later markers show how many intervals are missing.
+        let lost = (n + 8 - (start / interval - 1) % 8) % 8;
+        if lost > 0 {
+            frame.damaged = true;
+            if lost < 4 {
+                return Some(start + lost * interval);
+            }
+        }
+        Some(start)
+    }
+}
 impl Decoder {
     fn components(&self, frame: &mut Frame, d: &[u8]) -> Option<Vec<usize>> {
         let n = *d.first()? as usize;
@@ -164,6 +192,11 @@ impl Decoder {
             (frame.w.div_ceil(8 * frame.x), frame.h.div_ceil(8 * frame.y))
         };
         let total = cols * rows;
+        let scan = Scan { which, cols, band };
+        self.intervals(&mut r, frame, &scan, total);
+        Some(r.pos)
+    }
+    fn intervals(&self, r: &mut Reader, frame: &mut Frame, scan: &Scan, total: usize) {
         let interval = if self.interval == 0 {
             total
         } else {
@@ -174,45 +207,46 @@ impl Decoder {
             let end = (start + interval).min(total);
             let mut run = 0;
             for unit in start..end {
-                let at = (unit % cols, unit / cols);
-                let good = which.iter().try_for_each(|&i| {
-                    let (c, progressive) = (&mut frame.parts[i], frame.progressive);
-                    let (x, y) = if n == 1 { (1, 1) } else { (c.x, c.y) };
-                    for k in 0..x * y {
-                        let block = (at.1 * y + k / x) * c.row + at.0 * x + k % x;
-                        if progressive {
-                            self.refine(&mut r, c, block, band, &mut run)?
-                        } else {
-                            self.block(&mut r, c, block, frame.depth)?
-                        }
-                    }
-                    r.whole().then_some(())
-                });
+                let at = (unit % scan.cols, unit / scan.cols);
+                let good = self.read_unit((r, &mut run), frame, scan, at);
                 if good.is_none() {
                     frame.damaged = true;
                     break;
                 }
             }
-            for &i in &which {
+            for &i in &scan.which {
                 frame.parts[i].previous = 0
             }
             start = end;
             if start < total {
-                let Some(n) = r.restart() else {
-                    frame.damaged = true;
+                let Some(next) = scan.next(r, frame, start, interval) else {
                     break;
                 };
-                // Later markers show how many intervals are missing.
-                let lost = (n + 8 - (start / interval - 1) % 8) % 8;
-                if lost > 0 {
-                    frame.damaged = true;
-                    if lost < 4 {
-                        start += lost * interval
-                    }
-                }
+                start = next;
             }
         }
-        Some(r.pos)
+    }
+    fn read_unit(
+        &self,
+        (r, run): (&mut Reader, &mut usize),
+        frame: &mut Frame,
+        scan: &Scan,
+        at: (usize, usize),
+    ) -> Option<()> {
+        let n = scan.which.len();
+        scan.which.iter().try_for_each(|&i| {
+            let (c, progressive) = (&mut frame.parts[i], frame.progressive);
+            let (x, y) = if n == 1 { (1, 1) } else { (c.x, c.y) };
+            for k in 0..x * y {
+                let block = (at.1 * y + k / x) * c.row + at.0 * x + k % x;
+                if progressive {
+                    self.refine(r, c, block, (scan.band, run))?
+                } else {
+                    self.block(r, c, block, frame.depth)?
+                }
+            }
+            r.whole().then_some(())
+        })
     }
     #[inline]
     fn block(&self, r: &mut Reader, c: &mut Component, at: usize, depth: usize) -> Option<()> {
@@ -225,26 +259,7 @@ impl Decoder {
         c.previous = c.previous.wrapping_add(r.value(n));
         let mut a = [0i32; 64];
         a[0] = c.previous.wrapping_mul(steps[0]);
-        let mut i = 1;
-        let mut any = false;
-        while i < 64 {
-            let token = r.symbol(ac)?;
-            let n = token & 15;
-            if n == 0 {
-                if token != 0xf0 {
-                    break;
-                }
-                i += 16;
-                continue;
-            }
-            i += token >> 4;
-            if i > 63 {
-                return None;
-            }
-            a[Z[i]] = r.value(n).wrapping_mul(steps[i]);
-            any = true;
-            i += 1
-        }
+        let any = read_ac(r, ac, steps, &mut a)?;
         c.store(&mut a, at, depth, any);
         Some(())
     }
@@ -254,8 +269,7 @@ impl Decoder {
         r: &mut Reader,
         c: &mut Component,
         at: usize,
-        again: bool,
-        low: u32,
+        (again, low): (bool, u32),
     ) -> Option<()> {
         let a = c.coefficients.get_mut(64 * at..64 * at + 64)?;
         let one = 1i16 << low;
@@ -280,65 +294,111 @@ impl Decoder {
         r: &mut Reader,
         c: &mut Component,
         at: usize,
-        (first, last, again, low): Band,
-        run: &mut usize,
+        ((first, last, again, low), run): (Band, &mut usize),
     ) -> Option<()> {
         if first == 0 {
-            return self.dc(r, c, at, again, low);
+            return self.dc(r, c, at, (again, low));
         }
         let a = c.coefficients.get_mut(64 * at..64 * at + 64)?;
-        let one = 1i16 << low;
         let ac = self.tables[c.ac].as_ref()?;
-        let correct = |r: &mut Reader, v: &mut i16| {
-            if r.bit() && *v & one == 0 {
-                *v = v.wrapping_add(if *v > 0 { one } else { -one })
-            }
-        };
-        let mut i = first;
-        while *run == 0 && i <= last {
-            let token = r.symbol(ac)?;
-            let (mut zeros, n) = (token >> 4, token & 15);
-            if n == 0 && zeros < 15 {
-                *run = (1 << zeros) + r.get(zeros as u32) as usize;
+        progressive_ac(r, a, (ac, (first, last, again, low)), run)
+    }
+}
+fn progressive_ac(
+    r: &mut Reader,
+    a: &mut [i16],
+    (ac, (first, last, again, low)): (&Table, Band),
+    run: &mut usize,
+) -> Option<()> {
+    let one = 1i16 << low;
+    let mut i = first;
+    while *run == 0 && i <= last {
+        let token = r.symbol(ac)?;
+        let (zeros, n) = (token >> 4, token & 15);
+        if n == 0 && zeros < 15 {
+            *run = (1 << zeros) + r.get(zeros as u32) as usize;
+            break;
+        }
+        if !again {
+            i = first_ac(r, a, i + zeros, (n, low))?;
+            continue;
+        }
+        i = refine_ac(r, a, (i, last), (zeros, n, one))?;
+    }
+    if *run > 0 {
+        *run -= 1;
+        if again {
+            correct_tail(r, a, (i, last), one);
+        }
+    }
+    Some(())
+}
+
+fn first_ac(r: &mut Reader, a: &mut [i16], i: usize, (n, low): (usize, u32)) -> Option<usize> {
+    if n > 0 {
+        *a.get_mut(*Z.get(i)?)? = (r.value(n) << low) as i16;
+    }
+    Some(i + 1)
+}
+fn read_ac(r: &mut Reader, ac: &Table, steps: &[i32; 64], a: &mut [i32; 64]) -> Option<bool> {
+    let mut i = 1;
+    let mut any = false;
+    while i < 64 {
+        let token = r.symbol(ac)?;
+        let n = token & 15;
+        if n == 0 {
+            if token != 0xf0 {
                 break;
             }
-            if !again {
-                i += zeros;
-                if n > 0 {
-                    *a.get_mut(*Z.get(i)?)? = (r.value(n) << low) as i16;
-                }
-                i += 1;
-                continue;
-            }
-            let new = match n {
-                0 => 0,
-                1 if r.bit() => one,
-                1 => -one,
-                _ => return None,
-            };
-            while i <= last {
-                let v = &mut a[Z[i]];
-                i += 1;
-                if *v != 0 {
-                    correct(r, v)
-                } else if zeros == 0 {
-                    *v = new;
-                    break;
-                } else {
-                    zeros -= 1
-                }
-            }
+            i += 16;
+            continue;
         }
-        if *run > 0 {
-            *run -= 1;
-            if again {
-                for &k in &Z[i..=last] {
-                    if a[k] != 0 {
-                        correct(r, &mut a[k])
-                    }
-                }
-            }
+        i += token >> 4;
+        if i > 63 {
+            return None;
         }
-        Some(())
+        a[Z[i]] = r.value(n).wrapping_mul(steps[i]);
+        any = true;
+        i += 1
+    }
+    Some(any)
+}
+fn correct(r: &mut Reader, v: &mut i16, one: i16) {
+    if r.bit() && *v & one == 0 {
+        *v = v.wrapping_add(if *v > 0 { one } else { -one })
+    }
+}
+fn refine_ac(
+    r: &mut Reader,
+    a: &mut [i16],
+    (mut i, last): (usize, usize),
+    (mut zeros, n, one): (usize, usize, i16),
+) -> Option<usize> {
+    let new = match n {
+        0 => 0,
+        1 if r.bit() => one,
+        1 => -one,
+        _ => return None,
+    };
+    while i <= last {
+        let v = &mut a[Z[i]];
+        i += 1;
+        if *v != 0 {
+            correct(r, v, one)
+        } else if zeros == 0 {
+            *v = new;
+            break;
+        } else {
+            zeros -= 1
+        }
+    }
+
+    Some(i)
+}
+fn correct_tail(r: &mut Reader, a: &mut [i16], (i, last): (usize, usize), one: i16) {
+    for &k in &Z[i..=last] {
+        if a[k] != 0 {
+            correct(r, &mut a[k], one)
+        }
     }
 }

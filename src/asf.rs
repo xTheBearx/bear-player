@@ -144,7 +144,7 @@ impl Reader {
                 (Audio::Voice(Box::new(t)), n as u64)
             }
             0x162 | 0x163 => {
-                let t = wmapro::Track::known(&p.fmt, end, &mut input, 0, open)?;
+                let t = wmapro::Track::known(&p.fmt, end, &mut input, open)?;
                 let n = t.count();
                 (Audio::Pro(t), n as u64)
             }

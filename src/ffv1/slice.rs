@@ -53,6 +53,26 @@ struct Line<'a> {
     steps: &'a Steps,
     bits: usize,
 }
+fn prediction([l, top, lt]: [i32; 3], signed: bool) -> i32 {
+    // Samples of 16 bits were compared as signed numbers.
+    let [l, top, lt] = if signed {
+        [l, top, lt].map(|v| v as i16 as i32)
+    } else {
+        [l, top, lt]
+    };
+    let slope = l + top - lt;
+    l.min(top).max(l.max(top).min(slope))
+}
+fn context(t: &Tables, (row, above): (&[i32], &[i32]), x: usize, more: bool) -> i32 {
+    let (l, lt, top, rt) = (row[x - 1], above[x - 1], above[x], above[x + 1]);
+    let step = |i: usize, v: i32| t[i][(v & 255) as usize] as i32;
+    let mut context = step(0, l - lt) + step(1, lt - top) + step(2, top - rt);
+    if more {
+        // The row still holds the one before the last.
+        context += step(3, row[x - 2] - l) + step(4, row[x] - top)
+    }
+    context
+}
 impl Line<'_> {
     fn difference(
         &mut self,
@@ -99,23 +119,11 @@ impl Line<'_> {
             mode: 0,
         };
         for x in 2..end {
-            let (l, lt, top, rt) = (row[x - 1], above[x - 1], above[x], above[x + 1]);
-            let step = |i: usize, v: i32| t[i][(v & 255) as usize] as i32;
-            let mut context = step(0, l - lt) + step(1, lt - top) + step(2, top - rt);
-            if more {
-                // The row still holds the one before the last.
-                context += step(3, row[x - 2] - l) + step(4, row[x] - top)
-            }
+            let context = context(t, (row, above), x, more);
             let diff = self.difference(source, &mut run, context, end - x)?;
             let diff = if context < 0 { -diff } else { diff };
-            // Samples of 16 bits were compared as signed numbers.
-            let [l, top, lt] = if signed {
-                [l, top, lt].map(|v| v as i16 as i32)
-            } else {
-                [l, top, lt]
-            };
-            let slope = l + top - lt;
-            let guess = l.min(top).max(l.max(top).min(slope));
+
+            let guess = prediction([row[x - 1], above[x], above[x - 1]], signed);
             row[x] = (guess + diff) & mask
         }
         Some(())
@@ -145,14 +153,7 @@ impl Slice {
             for _ in 0..3 {
                 next()?;
             }
-            let at = |v: usize, all: usize, n: usize| v * all / n;
-            let (x0, y0) = (at(x, w, s.grid[0]), at(y, h, s.grid[1]));
-            self.area = [
-                x0,
-                y0,
-                at(right, w, s.grid[0]) - x0,
-                at(bottom, h, s.grid[1]) - y0,
-            ]
+            self.area = slice_area([w, h], s.grid, [x, y, right, bottom]);
         }
         let [_, _, w, h] = self.area;
         if w == 0 || h == 0 {
@@ -183,11 +184,10 @@ impl Slice {
         &mut self,
         s: &Setup,
         key: bool,
-        w: usize,
-        h: usize,
+        size: [usize; 2],
         mut r: Range,
     ) -> Option<()> {
-        let sets = self.header(s, &mut r, [w, h])?;
+        let sets = self.header(s, &mut r, size)?;
         self.prepare(s, key, sets)?;
         let [_, _, w, h] = self.area;
         let mut source = if s.golomb {
@@ -198,8 +198,7 @@ impl Slice {
         } else {
             Source::Range(&mut r)
         };
-        let planes = s.planes();
-        self.out.resize(planes, vec![]);
+        self.out.resize(s.planes(), vec![]);
         if s.rgb {
             self.rgb(s, &mut source, w, h)?;
         } else {
@@ -278,7 +277,31 @@ impl Slice {
                 out.extend(rows.row[2..2 + w].iter().map(|&v| v as u16))
             }
         }
-
         Some(())
     }
+}
+
+fn slice_area(
+    [w, h]: [usize; 2],
+    grid: [usize; 2],
+    [x, y, right, bottom]: [usize; 4],
+) -> [usize; 4] {
+    let at = |v: usize, all: usize, n: usize| v * all / n;
+    let (x0, y0) = (at(x, w, grid[0]), at(y, h, grid[1]));
+    [
+        x0,
+        y0,
+        at(right, w, grid[0]) - x0,
+        at(bottom, h, grid[1]) - y0,
+    ]
+}
+#[test]
+fn odd_grids_cover_every_pixel_without_overlap() {
+    assert_eq!(slice_area([5, 7], [2, 2], [0, 0, 1, 1]), [0, 0, 2, 3]);
+    assert_eq!(slice_area([5, 7], [2, 2], [1, 1, 2, 2]), [2, 3, 3, 4]);
+}
+#[test]
+fn signed_prediction_crosses_the_sixteen_bit_boundary() {
+    assert_eq!(prediction([65535, 1, 1], true), -1);
+    assert_eq!(prediction([65535, 1, 1], false), 65535);
 }

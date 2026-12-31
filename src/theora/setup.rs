@@ -34,73 +34,110 @@ fn quantizer_ranges(r: &mut Reader, count: usize) -> Option<Vec<Range>> {
 
     Some(ranges)
 }
+
+fn geometry(first: &[u8]) -> Option<(usize, usize, [usize; 4])> {
+    let info = info(first)?;
+    let get = |at: usize, n: usize| {
+        first[at..at + n]
+            .iter()
+            .fold(0, |v, &b| v << 8 | b as usize)
+    };
+    let (cols, rows) = (get(10, 2), get(12, 2));
+    let [w, h] = info.size;
+    let (x, y) = (get(20, 1), get(21, 1));
+    if cols * rows == 0
+        || cols * rows > 1 << 18
+        || w == 0
+        || h == 0
+        || x + w > cols * 16
+        || y + h > rows * 16
+    {
+        return None;
+    }
+    Some((cols, rows, [x, rows * 16 - y - h, w, h]))
+}
+fn colour(first: &[u8]) -> Option<(Chroma, Signal)> {
+    let chroma = match first[41] >> 3 & 3 {
+        0 => Chroma::C420,
+        2 => Chroma::C422,
+        3 => Chroma::C444,
+        _ => return None,
+    };
+    let (primaries, matrix) = match first[36] {
+        1 => (4, 6),
+        2 => (5, 6),
+        _ => (0, 0),
+    };
+    Some((
+        chroma,
+        Signal {
+            primaries,
+            matrix,
+            ..Default::default()
+        },
+    ))
+}
+fn quantizers(r: &mut Reader, bytes: usize) -> Option<Vec<[u16; 64]>> {
+    let mut scales = [[0; 64]; 2];
+    for s in &mut scales {
+        let n = r.get(4) + 1;
+        s.fill_with(|| r.get(n))
+    }
+    let count = r.get(9) + 1;
+    if count > 384 || (r.0.pos >> 3) + count * 64 > bytes {
+        return None;
+    }
+    let bases: Vec<[u8; 64]> = (0..count)
+        .map(|_| std::array::from_fn(|_| r.get(8) as u8))
+        .collect();
+
+    let ranges = quantizer_ranges(r, count)?;
+
+    Some(matrices(&scales, &bases, &ranges))
+}
+fn fixed_tree(&(lengths, tokens): &(&[u8; 32], &[u8; 32])) -> Option<Tree> {
+    // Codes in ascending order are given by their lengths.
+    let (mut i, mut depth, mut path) = (0, 0u8, 0u32);
+    Tree::new(|| {
+        if (lengths[i] - b'a') > depth {
+            depth += 1;
+            path <<= 1;
+            return None;
+        }
+        let v = tokens[i];
+        i += 1;
+        while path & 1 == 1 {
+            path >>= 1;
+            depth -= 1
+        }
+        path |= 1;
+        Some(if v >= b'a' { v - b'a' + 10 } else { v - b'0' } as i16)
+    })
+}
 impl Setup {
     pub(super) fn new(private: &[u8]) -> Option<Self> {
         let [first, _, last] = headers(private)?;
-        let info = info(first)?;
-        let get = |at: usize, n: usize| {
-            first[at..at + n]
-                .iter()
-                .fold(0, |v, &b| v << 8 | b as usize)
-        };
-        let (cols, rows) = (get(10, 2), get(12, 2));
-        let [w, h] = info.size;
-        let (x, y) = (get(20, 1), get(21, 1));
-        if cols * rows == 0
-            || cols * rows > 1 << 18
-            || w == 0
-            || h == 0
-            || x + w > cols * 16
-            || y + h > rows * 16
-        {
-            return None;
-        }
-        let chroma = match first[41] >> 3 & 3 {
-            0 => Chroma::C420,
-            2 => Chroma::C422,
-            3 => Chroma::C444,
-            _ => return None,
-        };
-        let (primaries, matrix) = match first[36] {
-            1 => (4, 6),
-            2 => (5, 6),
-            _ => (0, 0),
-        };
+
+        let (cols, rows, window) = geometry(first)?;
+        let (chroma, signal) = colour(first)?;
         if !last.starts_with(b"\x82theora") {
             return None;
         }
         let mut r = Reader(Bits::new(&last[7..]));
         let n = r.get(3);
         let limits = std::array::from_fn(|_| r.get(n) as u8);
-        let mut scales = [[0; 64]; 2];
-        for s in &mut scales {
-            let n = r.get(4) + 1;
-            s.fill_with(|| r.get(n))
-        }
-        let count = r.get(9) + 1;
-        if count > 384 || (r.0.pos >> 3) + count * 64 > last.len() {
-            return None;
-        }
-        let bases: Vec<[u8; 64]> = (0..count)
-            .map(|_| std::array::from_fn(|_| r.get(8) as u8))
-            .collect();
-
-        let ranges = quantizer_ranges(&mut r, count)?;
+        let matrices = quantizers(&mut r, last.len())?;
         let trees = (0..80).map(|_| Tree::new(|| r.flag().then(|| r.get(5) as i16)));
         Some(Self {
             old: false,
             cols,
             rows,
-            window: [x, rows * 16 - y - h, w, h],
+            window,
             chroma,
-            signal: Signal {
-                primaries,
-                matrix,
-                ..Default::default()
-            },
+            signal,
             limits,
             trees: trees.collect::<Option<_>>()?,
-            matrices: matrices(&scales, &bases, &ranges),
+            matrices,
         })
     }
     /// VP3.1 has fixed tables and no header.
@@ -110,25 +147,7 @@ impl Setup {
             return None;
         }
         let ranges: Vec<_> = [0, 1, 1, 2, 2, 2].map(|i| (vec![63], vec![i, i])).into();
-        let trees = TOKENS.iter().map(|&(lengths, tokens)| {
-            // Codes in ascending order are given by their lengths.
-            let (mut i, mut depth, mut path) = (0, 0u8, 0u32);
-            Tree::new(|| {
-                if (lengths[i] - b'a') > depth {
-                    depth += 1;
-                    path <<= 1;
-                    return None;
-                }
-                let v = tokens[i];
-                i += 1;
-                while path & 1 == 1 {
-                    path >>= 1;
-                    depth -= 1
-                }
-                path |= 1;
-                Some(if v >= b'a' { v - b'a' + 10 } else { v - b'0' } as i16)
-            })
-        });
+        let trees = TOKENS.iter().map(fixed_tree);
         Some(Self {
             old: true,
             cols,

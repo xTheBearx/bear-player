@@ -5,6 +5,16 @@ struct Collection {
     out: Vec<Lost>,
     clock: f64,
 }
+fn flash_skip(h: &[u8]) -> Option<u64> {
+    Some(match (h[0], h[11] & 15, h[11] >> 4) {
+        (9, 7 | 12, _) => 5,
+        (9, ..) => 1,
+        (8, _, 10) => 2,
+        (8, ..) => 1,
+        (18, ..) => 0,
+        _ => return None,
+    })
+}
 impl Collection {
     fn add(&mut self, id: usize, r: Range<u64>, time: f64) {
         let out = &mut self.out;
@@ -24,22 +34,26 @@ impl Collection {
             None => (),
         }
     }
+    fn matroska_block(&mut self, input: &mut Input, body: u64, end: u64) -> Option<()> {
+        let b = input.peek(body, 16);
+        let mut s = b;
+        let whole = s.len();
+        let id = containers::vint(&mut s, false)?;
+        let head = (whole - s.len() + 3) as u64;
+        let late = i16::from_be_bytes([*s.first()?, *s.get(1)?]) as f64;
+        // Laced ones do not tell the codec as easily.
+        if s.get(2)? & 6 == 0 && body + head < end {
+            self.add(id, body + head..end, (self.clock + late) / 1000.)
+        }
+        Some(())
+    }
     fn matroska(&mut self, input: &mut Input, mut pos: u64) -> Option<u64> {
         let (id, body, end) = mkv::header(input, pos).unwrap_or((0, 0, None));
         match (id, end) {
             // What is inside follows.
             (0x1f43b675 | 0xa0, _) => pos = body,
             (0xa3 | 0xa1, Some(end)) if end <= input.len => {
-                let b = input.peek(body, 16);
-                let mut s = b;
-                let whole = s.len();
-                let id = containers::vint(&mut s, false)?;
-                let head = (whole - s.len() + 3) as u64;
-                let late = i16::from_be_bytes([*s.first()?, *s.get(1)?]) as f64;
-                // Laced ones do not tell the codec as easily.
-                if s.get(2)? & 6 == 0 && body + head < end {
-                    self.add(id, body + head..end, (self.clock + late) / 1000.)
-                }
+                self.matroska_block(input, body, end)?;
                 pos = end
             }
             (0xe7, Some(end)) if end - body <= 8 => {
@@ -80,13 +94,8 @@ impl Collection {
             return input.len;
         };
         let n = number(&h[1..4]);
-        let skip = match (h[0], h[11] & 15, h[11] >> 4) {
-            (9, 7 | 12, _) => 5,
-            (9, ..) => 1,
-            (8, _, 10) => 2,
-            (8, ..) => 1,
-            (18, ..) => 0,
-            _ => return input.len,
+        let Some(skip) = flash_skip(&h) else {
+            return input.len;
         };
         let settings = skip > 1 && h[12] == 0;
         if h[0] != 18 && !settings && n > skip && pos + 11 + n <= input.len {

@@ -39,11 +39,8 @@ pub(crate) fn arrange(kinds: &[usize], closed: &[bool]) -> (Vec<usize>, Vec<usiz
         if kind == 3 {
             // Pictures shown before an entry point need the one before it.
             // Only closed groups can start with such pictures.
-            keys.push(if recent >= 2 || closed[i] {
-                key
-            } else {
-                previous
-            });
+            let lead = recent >= 2 || closed[i];
+            keys.push(if lead { key } else { previous });
             if references >= 2 || closed[i] {
                 order.push(i)
             }
@@ -245,20 +242,19 @@ impl Indexed {
             return self.decoder.present(m, &p);
         }
         let key = self.entries[goal].key;
-        let mut read = |pos: u64, len: usize| {
-            if len > 64 << 20 {
-                return None;
-            }
-            let mut data = vec![0; len];
-            reader.seek(SeekFrom::Start(pos)).ok()?;
-            reader.read_exact(&mut data).ok()?;
-            Some(data)
-        };
         if goal < self.next || self.next < key {
             self.decoder.reset();
             self.held = [None, None];
             self.next = key;
         }
+        self.decode_until(reader, m, goal)
+    }
+    fn decode_until<R: Read + Seek>(
+        &mut self,
+        reader: &mut R,
+        m: &mut Media,
+        goal: usize,
+    ) -> Option<()> {
         loop {
             crate::index::active()?;
             let i = self.next;
@@ -267,32 +263,7 @@ impl Indexed {
             if e.kind == 3 && i != goal {
                 continue;
             }
-            let start = self.held.iter().all(Option::is_none);
-            if start {
-                let (pos, len) = self.headers[e.header];
-                let data = read(pos, len)?;
-                // Only headers: there is nothing to show yet.
-                let _ = self.decoder.unit(m, &data);
-            }
-            let data = read(e.pos, e.len)?;
-            let before = self.decoder.concealed;
-            let ok = self.decoder.unit(m, &data).is_some();
-            let damaged = !ok || self.decoder.concealed > before;
-            if damaged {
-                m.recovered += 1
-            }
-            let picture = if ok {
-                self.decoder.last.clone()?
-            } else if m.recovery {
-                // Repeat the latest picture.
-                self.held.iter().flatten().last()?.1.clone()
-            } else {
-                return None;
-            };
-            if e.kind != 3 {
-                self.held.swap(0, 1);
-                self.held[1] = Some((i, picture.clone()));
-            }
+            let picture = self.decode_entry(reader, m, i)?;
             if i == goal {
                 self.decoder.present(m, &picture)?;
                 if self.varied && m.timeline.start(usize::MAX, m.fps).is_finite() {
@@ -302,6 +273,53 @@ impl Indexed {
             }
         }
     }
+    fn decode_entry<R: Read + Seek>(
+        &mut self,
+        reader: &mut R,
+        m: &mut Media,
+        i: usize,
+    ) -> Option<Arc<Picture>> {
+        let e = &self.entries[i];
+        let start = self.held.iter().all(Option::is_none);
+        if start {
+            let (pos, len) = self.headers[e.header];
+            let data = read(reader, pos, len)?;
+            // Only headers: there is nothing to show yet.
+            let _ = self.decoder.unit(m, &data);
+        }
+        let data = read(reader, e.pos, e.len)?;
+        let reference = e.kind != 3;
+        let picture = self.decode_picture(m, &data)?;
+        if reference {
+            self.held.swap(0, 1);
+            self.held[1] = Some((i, picture.clone()));
+        }
+        Some(picture)
+    }
+    fn decode_picture(&mut self, m: &mut Media, data: &[u8]) -> Option<Arc<Picture>> {
+        let before = self.decoder.concealed;
+        let ok = self.decoder.unit(m, data).is_some();
+        let damaged = !ok || self.decoder.concealed > before;
+        if damaged {
+            m.recovered += 1
+        }
+        if ok {
+            self.decoder.last.clone()
+        } else if m.recovery {
+            self.held.iter().flatten().next_back().map(|h| h.1.clone())
+        } else {
+            None
+        }
+    }
+}
+fn read<R: Read + Seek>(reader: &mut R, pos: u64, len: usize) -> Option<Vec<u8>> {
+    if len > 64 << 20 {
+        return None;
+    }
+    let mut data = vec![0; len];
+    reader.seek(SeekFrom::Start(pos)).ok()?;
+    reader.read_exact(&mut data).ok()?;
+    Some(data)
 }
 
 #[cfg(test)]

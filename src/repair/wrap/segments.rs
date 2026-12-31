@@ -64,9 +64,19 @@ fn appearance(input: &mut Input, t: &Track, codes: bool, p: &Packet) -> Option<L
     list.find_map(|u| Some((sample::area(&t.codec, u)?, u.to_vec())))
 }
 type Pieces = (Vec<Vec<Packet>>, Vec<Option<Look>>);
+fn drop_partial(parts: &mut [Vec<Packet>], t: &Track, shape: Shape) -> Option<()> {
+    // The one before may lack its end.
+    if t.joined.is_some() || shape == Shape::MpegStream {
+        parts.last_mut()?.pop();
+    }
+    Some(())
+}
+fn uses_start_codes(t: &Track) -> bool {
+    matches!(t.codec, Codec::Avc | Codec::Hevc) && frames::nal_size(t) == 0
+}
 fn divide(input: &mut Input, t: &Track, shape: Shape, last: bool) -> Option<Pieces> {
     // Settings among the pictures change where another file begins.
-    let codes = matches!(t.codec, Codec::Avc | Codec::Hevc) && frames::nal_size(t) == 0;
+    let codes = uses_start_codes(t);
     let mut parts: Vec<Vec<Packet>> = vec![vec![]];
     let mut looks: Vec<Option<Look>> = vec![None];
     let mut before = f64::NAN;
@@ -77,10 +87,7 @@ fn divide(input: &mut Input, t: &Track, shape: Shape, last: bool) -> Option<Piec
         let old = looks.last()?;
         let other = matches!((&new, old), (Some(a), Some(b)) if a.0 != b.0);
         if (p.broken || jump || other) && !parts.last()?.is_empty() {
-            // The one before may lack its end.
-            if t.joined.is_some() || shape == Shape::MpegStream {
-                parts.last_mut()?.pop();
-            }
+            drop_partial(&mut parts, t, shape)?;
             parts.push(vec![]);
             looks.push(None)
         }
@@ -108,41 +115,90 @@ fn verify(input: &mut Input, t: &mut Track, (parts, looks): Pieces) -> Option<Pi
 
     Some((all, seen))
 }
+fn within(l: &Layout, main: Option<usize>, a: f64, b: f64) -> Vec<Vec<Packet>> {
+    let list = |(i, t): (usize, &Track)| {
+        let near = |p: &&Packet| {
+            let half = p.length as f64 / 2.;
+            Some(i) != main && t.codec.audio() && p.time + half >= a && p.time + half < b
+        };
+        let shift = |p: &Packet| Packet {
+            time: (p.time - a).max(0.),
+            ..*p
+        };
+        single(t.packets.iter().filter(near).map(shift).collect())
+    };
+    l.tracks.iter().enumerate().map(list).collect()
+}
+fn audio_only(l: &Layout) -> Clip {
+    let all = || l.tracks.iter().flat_map(|t| &t.packets);
+    let first = all().map(|p| p.time).fold(f64::MAX, f64::min);
+    let end = all().map(|p| p.time + p.length as f64).fold(0., f64::max);
+    Clip {
+        lists: within(l, None, first, end + 1.),
+        length: end - first,
+        size: [0; 2],
+    }
+}
+struct Window<'a> {
+    main: usize,
+    layout: &'a Layout,
+    shape: Shape,
+    step: f64,
+}
+impl<'a> Window<'a> {
+    fn new(l: &'a Layout, main: usize, shape: Shape) -> Self {
+        let t = &l.tracks[main];
+        Self {
+            main,
+            layout: l,
+            shape,
+            step: if t.fps > 0. { 1. / t.fps } else { 0.04 },
+        }
+    }
+
+    fn clip(
+        &self,
+        input: &mut Input,
+        t: &Track,
+        part: &[Packet],
+        look: Option<Look>,
+    ) -> Option<Clip> {
+        let step = self.step;
+        let mut list = clips::trim(input, t, part)?;
+        let seen = clips::Viewer::new(t).and_then(|mut v| {
+            v.intact(&t.data(input, &list[0])?);
+            Some(v.size())
+        });
+        if matches!(self.shape, Shape::Transport(_) | Shape::Program) {
+            close(&mut list, step)
+        }
+        let first = list[0].time;
+        let long = |p: &Packet| if p.length > 0. { p.length as f64 } else { step };
+        let end = list.iter().map(|p| p.time + long(p)).fold(first, f64::max);
+        let mut lists = within(self.layout, Some(self.main), first, end);
+        for p in &mut list {
+            p.time -= first
+        }
+        lists[self.main] = list;
+        Some(Clip {
+            lists,
+            length: end - first,
+            size: look.map(|l| l.0).or(seen).unwrap_or(t.size),
+        })
+    }
+}
 /// Cut a stretch where something is missing and leave out what cannot be
 /// shown.
 pub(super) fn cut(input: &mut Input, l: &Layout, shape: Shape, last: bool) -> Option<Vec<Clip>> {
-    let main = l
-        .tracks
-        .iter()
-        .position(|t| shows(t) && !t.packets.is_empty());
-    let within = |a: f64, b: f64| -> Vec<Vec<Packet>> {
-        let list = |(i, t): (usize, &Track)| {
-            let near = |p: &&Packet| {
-                let half = p.length as f64 / 2.;
-                Some(i) != main && t.codec.audio() && p.time + half >= a && p.time + half < b
-            };
-            let shift = |p: &Packet| Packet {
-                time: (p.time - a).max(0.),
-                ..*p
-            };
-            single(t.packets.iter().filter(near).map(shift).collect())
-        };
-        l.tracks.iter().enumerate().map(list).collect()
-    };
+    let visible = |t: &Track| shows(t) && !t.packets.is_empty();
+    let main = l.tracks.iter().position(visible);
     let Some(main) = main else {
-        let all = || l.tracks.iter().flat_map(|t| &t.packets);
-        let first = all().map(|p| p.time).fold(f64::MAX, f64::min);
-        let end = all().map(|p| p.time + p.length as f64).fold(0., f64::max);
-        return Some(vec![Clip {
-            lists: within(first, end + 1.),
-            length: end - first,
-            size: [0; 2],
-        }]);
+        return Some(vec![audio_only(l)]);
     };
     let t = &l.tracks[main];
-    let step = if t.fps > 0. { 1. / t.fps } else { 0.04 };
+    let window = Window::new(l, main, shape);
     // Settings among the pictures change where another file begins.
-    let codes = matches!(t.codec, Codec::Avc | Codec::Hevc) && frames::nal_size(t) == 0;
+    let codes = uses_start_codes(t);
 
     let (mut parts, mut looks) = divide(input, t, shape, last)?;
     let mut out = vec![];
@@ -158,29 +214,7 @@ pub(super) fn cut(input: &mut Input, l: &Layout, shape: Shape, last: bool) -> Op
         if codes {
             describe_sets(t, &look)
         }
-        let Some(mut list) = clips::trim(input, t, &part) else {
-            continue;
-        };
-        let seen = clips::Viewer::new(t).and_then(|mut v| {
-            v.intact(&t.data(input, &list[0])?);
-            Some(v.size())
-        });
-        if matches!(shape, Shape::Transport(_) | Shape::Program) {
-            close(&mut list, step)
-        }
-        let first = list[0].time;
-        let long = |p: &Packet| if p.length > 0. { p.length as f64 } else { step };
-        let end = list.iter().map(|p| p.time + long(p)).fold(first, f64::max);
-        let mut lists = within(first, end);
-        for p in &mut list {
-            p.time -= first
-        }
-        lists[main] = list;
-        out.push(Clip {
-            lists,
-            length: end - first,
-            size: look.map(|l| l.0).or(seen).unwrap_or(t.size),
-        })
+        out.extend(window.clip(input, t, &part, look));
     }
     Some(out)
 }

@@ -43,6 +43,21 @@ pub(super) fn sound(t: &Track, first: &[u8], output: usize) -> (String, String, 
 
 impl Format {
     fn aac(&mut self, t: &Track, first: &[u8], output: usize) {
+        let kind = self.audio_object(t, first);
+        self.profile = match kind {
+            1 => "Main",
+            5 => "High Efficiency (SBR)",
+            29 => "High Efficiency v2 (SBR and parametric stereo)",
+            2 if output == self.rate * 2 => "High Efficiency (SBR)",
+            2 => "Low Complexity",
+            4 => "Long Term Prediction",
+            23 => "Low Delay",
+            39 => "Enhanced Low Delay",
+            _ => "",
+        }
+        .into()
+    }
+    fn audio_object(&mut self, t: &Track, first: &[u8]) -> usize {
         let mut kind = 2;
         if let Some((i, n, ..)) = aac::header(first) {
             kind = (first[2] >> 6) as usize + 1;
@@ -62,18 +77,7 @@ impl Format {
                 }
             }
         }
-        self.profile = match kind {
-            1 => "Main",
-            5 => "High Efficiency (SBR)",
-            29 => "High Efficiency v2 (SBR and parametric stereo)",
-            2 if output == self.rate * 2 => "High Efficiency (SBR)",
-            2 => "Low Complexity",
-            4 => "Long Term Prediction",
-            23 => "Low Delay",
-            39 => "Enhanced Low Delay",
-            _ => "",
-        }
-        .into()
+        kind
     }
 
     fn mpeg(&mut self, first: &[u8]) {

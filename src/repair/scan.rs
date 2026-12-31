@@ -308,9 +308,7 @@ impl Scanner {
                 continue;
             }
             match self.test(&rest[..rest.len().min(AHEAD)], pos + i as u64) {
-                Some(to) if to >= pos + n as u64 => {
-                    return to;
-                }
+                Some(to) if to >= pos + n as u64 => return to,
                 Some(to) if to > pos + i as u64 => i = (to - pos) as usize,
                 _ => i += 1,
             }
@@ -346,6 +344,9 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
     };
     let threads = index::threads().min(4);
     let lists = index::share(count, threads, || (open(), open()), work)?;
+    Some(combine(len, lists))
+}
+fn combine(len: u64, lists: Vec<(Vec<Hit>, Map)>) -> Map {
     let mut map = Map {
         len,
         ..Map::default()
@@ -356,7 +357,7 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
         map.merge(m);
     }
     map.islands = join(hits);
-    Some(map)
+    map
 }
 /// Join pieces that belong together and forget those that stand alone.
 fn join(hits: Vec<Hit>) -> Vec<Island> {
@@ -398,6 +399,16 @@ fn predecessors(shape: Shape, list: &[&Hit], gap: u64) -> Vec<Link> {
     }
     best
 }
+impl Island {
+    fn empty(shape: Shape, range: Range<u64>) -> Self {
+        Self {
+            range,
+            shape,
+            covered: 0,
+            pieces: vec![],
+        }
+    }
+}
 fn strong_chains(shape: Shape, list: &[&Hit], best: &[Link], need: u32) -> Vec<(Island, u32)> {
     let mut order: Vec<usize> = (0..list.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(best[i].0));
@@ -405,12 +416,7 @@ fn strong_chains(shape: Shape, list: &[&Hit], best: &[Link], need: u32) -> Vec<(
     let mut found: Vec<(Island, u32)> = vec![];
     for i in order {
         let mut next = (!used[i]).then_some(i);
-        let mut island = Island {
-            range: list[i].range.clone(),
-            shape,
-            covered: 0,
-            pieces: vec![],
-        };
+        let mut island = Island::empty(shape, list[i].range.clone());
         let mut weight = 0;
         while let Some(i) = next.filter(|&i| !used[i]) {
             used[i] = true;

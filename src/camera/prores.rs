@@ -32,15 +32,8 @@ pub(crate) struct Frame<'a> {
     weights: [[u8; 64]; 2],
     pictures: &'a [u8],
 }
-/// Read the header. Matroska leaves out the size and name in front of it.
-pub(crate) fn header(b: &[u8]) -> Option<Frame<'_>> {
-    let b = if b.get(4..8) == Some(b"icpf") {
-        &b[8..]
-    } else {
-        b
-    };
-    let size = number(b.get(..2)?) as usize;
-    let h = b.get(..size).filter(|h| h.len() >= 20 && h[3] < 2)?;
+
+fn matrices(h: &[u8]) -> Option<[[u8; 64]; 2]> {
     let mut tables = h[20..].as_chunks::<64>().0.iter();
     let mut table = |bit: u8| {
         if h[19] & bit != 0 {
@@ -51,6 +44,17 @@ pub(crate) fn header(b: &[u8]) -> Option<Frame<'_>> {
     };
     let luma = table(2)?.unwrap_or([4; 64]);
     let colour = table(1)?.unwrap_or(luma);
+    Some([luma, colour])
+}
+/// Read the header. Matroska leaves out the size and name in front of it.
+pub(crate) fn header(b: &[u8]) -> Option<Frame<'_>> {
+    let b = if b.get(4..8) == Some(b"icpf") {
+        &b[8..]
+    } else {
+        b
+    };
+    let size = number(b.get(..2)?) as usize;
+    let h = b.get(..size).filter(|h| h.len() >= 20 && h[3] < 2)?;
     let format = h[12] >> 6;
     if format < 2 {
         return None;
@@ -66,7 +70,7 @@ pub(crate) fn header(b: &[u8]) -> Option<Frame<'_>> {
         colours: [h[14], h[15], h[16]],
         alpha: h[17] & 15,
         vendor: h[4..8].try_into().ok()?,
-        weights: [luma, colour],
+        weights: matrices(h)?,
         pictures: &b[size..],
     })
 }
@@ -134,6 +138,39 @@ struct Work {
     band: Band,
     blocks: Vec<dct::Block>,
 }
+
+fn direct(b: &mut Reader, blocks: &mut [dct::Block], weight: i32) -> Option<()> {
+    let half = |v: u32| (v >> 1) as i32 ^ -(v as i32 & 1);
+    let (v, n) = code(b.window(), FIRST);
+    b.pos += n as usize;
+    let mut dc = half(v);
+    blocks[0][0] = dc.wrapping_mul(weight) as i16;
+    let (mut last, mut sign) = (5, 0);
+    for block in &mut blocks[1..] {
+        let (v, n) = code(b.window(), DC[last.min(6) as usize]);
+        b.pos += n as usize;
+        // The sign is relative to that of the difference before.
+        sign = if v == 0 { 0 } else { sign ^ -(v as i32 & 1) };
+        let change = (v.div_ceil(2) as i32 ^ sign).wrapping_sub(sign);
+        dc = dc.wrapping_add(change);
+        block[0] = dc.wrapping_mul(weight) as i16;
+        last = v
+    }
+    if b.left() == 0 && b.pos > b.data.len() * 8 {
+        return None;
+    }
+    Some(())
+}
+fn amplitude(b: &mut Reader, level: u32) -> Option<(u32, i32)> {
+    let word = b.window();
+    let (l, n) = code(word, LEVEL[level.min(9) as usize]);
+    let sign = (word << n) as i64 >> 63;
+    b.pos += n as usize + 1;
+    if b.pos > b.data.len() * 8 {
+        return None;
+    }
+    Some((l.wrapping_add(1), sign as i32))
+}
 /// Coefficients of all blocks of a component in a slice. Values of the same
 /// frequency stand together.
 fn coefficients(
@@ -143,28 +180,9 @@ fn coefficients(
     scan: &[u8; 64],
 ) -> Option<()> {
     let mut b = Reader::new(data);
-    let half = |v: u32| (v >> 1) as i32 ^ -(v as i32 & 1);
-    let (v, n) = code(b.window(), FIRST);
-    b.pos += n as usize;
-    let mut dc = half(v);
-    blocks[0][0] = dc.wrapping_mul(weights[0]) as i16;
-    let (mut last, mut sign) = (5, 0);
-    for block in &mut blocks[1..] {
-        let (v, n) = code(b.window(), DC[last.min(6) as usize]);
-        b.pos += n as usize;
-        // The sign is relative to that of the difference before.
-        sign = if v == 0 { 0 } else { sign ^ -(v as i32 & 1) };
-        let change = (v.div_ceil(2) as i32 ^ sign).wrapping_sub(sign);
-        dc = dc.wrapping_add(change);
-        block[0] = dc.wrapping_mul(weights[0]) as i16;
-        last = v
-    }
-    if b.left() == 0 && b.pos > data.len() * 8 {
-        return None;
-    }
+    direct(&mut b, blocks, weights[0])?;
     // Blocks are a power of two: position in the scan above, block below.
     let count = blocks.len();
-    let shift = count.trailing_zeros();
     let mut at = count - 1;
     let (mut run, mut level) = (4, 2);
     loop {
@@ -178,16 +196,9 @@ fn coefficients(
         if at >= count * 64 {
             return None;
         }
-        let word = b.window();
-        let (l, n) = code(word, LEVEL[level.min(9) as usize]);
-        let sign = (word << n) as i64 >> 63;
-        b.pos += n as usize + 1;
-        if b.pos > data.len() * 8 {
-            return None;
-        }
-        (run, level) = (r, l.wrapping_add(1));
-        let sign = sign as i32;
-        let k = at >> shift;
+        let (value, sign) = amplitude(&mut b, level)?;
+        (run, level) = (r, value);
+        let k = at >> count.trailing_zeros();
         let v = (level as i32 ^ sign).wrapping_sub(sign);
         blocks[at & (count - 1)][scan[k] as usize] = v.wrapping_mul(weights[k]) as i16
     }
@@ -198,33 +209,40 @@ struct Picture<'a> {
     /// Scan with rows and columns exchanged.
     scan: [u8; 64],
 }
+
+fn planes(data: &[u8]) -> Option<(i32, [&[u8]; 3])> {
+    let head = (data.first()? >> 3) as usize;
+    let word = |i: usize| data.get(i..i + 2).map(|b| number(b) as usize);
+    let scale = match *data.get(1)? as i32 {
+        v @ 129.. => (v.min(224) - 96) * 4,
+        v => v.max(1),
+    };
+    let (y, u) = (word(2)?, word(4)?);
+    let body = data.get(head..).filter(|_| head >= 6)?;
+    let v = if head > 7 {
+        word(6)?
+    } else {
+        body.len().checked_sub(y + u)?
+    };
+    let parts = [
+        body.get(..y)?,
+        body.get(y..y + u)?,
+        body.get(y + u..y + u + v)?,
+    ];
+
+    Some((scale, parts))
+}
 impl Picture<'_> {
     /// Decode one slice into a band.
     fn slice(&self, work: &mut Work, data: &[u8], first: usize, width: usize) -> Option<()> {
-        let head = (data.first()? >> 3) as usize;
-        let word = |i: usize| data.get(i..i + 2).map(|b| number(b) as usize);
-        let scale = match *data.get(1)? as i32 {
-            v @ 129.. => (v.min(224) - 96) * 4,
-            v => v.max(1),
-        };
-        let (y, u) = (word(2)?, word(4)?);
-        let body = data.get(head..).filter(|_| head >= 6)?;
-        let v = if head > 7 {
-            word(6)?
-        } else {
-            body.len().checked_sub(y + u)?
-        };
-        let parts = [
-            body.get(..y)?,
-            body.get(y..y + u)?,
-            body.get(y + u..y + u + v)?,
-        ];
+        let (scale, parts) = planes(data)?;
+        let grey = parts[1].is_empty() && parts[2].is_empty();
         for (c, part) in parts.into_iter().enumerate() {
             let across = if c == 0 || self.frame.full { 2 } else { 1 };
             let stride = work.band.stride(c);
             let plane = &mut work.band.planes[c];
             let start = first * 8 * across;
-            if c > 0 && u + v == 0 {
+            if c > 0 && grey {
                 // Without any colour. Encoders of grey pictures do this.
                 let grey = if self.twelve { 511 * 4 } else { 511 };
                 for line in plane.chunks_mut(stride) {
@@ -232,39 +250,130 @@ impl Picture<'_> {
                 }
                 continue;
             }
-            let table = &self.frame.weights[c.min(1)];
-            let weights = std::array::from_fn(|k| {
-                let at = self.scan[k] as usize;
-                table[at % 8 * 8 + at / 8] as i32 * scale
-            });
+
             let blocks = &mut work.blocks[..width * 2 * across];
-            for b in blocks.iter_mut() {
-                *b = [0; 64]
+            blocks.fill([0; 64]);
+            coefficients(part, blocks, &self.weights(c, scale), &self.scan)?;
+            self.paint(blocks, (across, c), (plane, stride, start));
+        }
+        Some(())
+    }
+    fn weights(&self, c: usize, scale: i32) -> [i32; 64] {
+        let table = &self.frame.weights[c.min(1)];
+        std::array::from_fn(|k| {
+            let at = self.scan[k] as usize;
+            table[at % 8 * 8 + at / 8] as i32 * scale
+        })
+    }
+    fn paint(
+        &self,
+        blocks: &[dct::Block],
+        (across, c): (usize, usize),
+        (plane, stride, start): (&mut [u16], usize, usize),
+    ) {
+        for (i, block) in blocks.iter().enumerate() {
+            // Luma goes along the lines of a macroblock, colour down.
+            let (x, y) = match (across, c) {
+                (1, _) => (i / 2, i % 2),
+                (_, 0) => (i / 4 * 2 + i % 2, i / 2 % 2),
+                _ => (i / 4 * 2 + i / 2 % 2, i % 2),
+            };
+            let out = &mut plane[y * 8 * stride + start + x * 8..];
+            let plain = block[1..].iter().all(|&v| v == 0);
+            match (self.twelve, plain) {
+                (false, true) => {
+                    dct::flat::<{ dct::SHIFTED }>(block[0], 8192, (out, stride), (4, 1019))
+                }
+                (false, _) => dct::store::<{ dct::SHIFTED }>(block, 8192, out, stride, 4, 1019),
+                (_, true) => dct::flat::<{ dct::TWELVE }>(block[0], 8192, (out, stride), (4, 4091)),
+                _ => dct::store::<{ dct::TWELVE }>(block, 8192, out, stride, 4, 4091),
             }
-            coefficients(part, blocks, &weights, &self.scan)?;
-            for (i, block) in blocks.iter().enumerate() {
-                // Luma goes along the lines of a macroblock, colour down.
-                let (x, y) = match (across, c) {
-                    (1, _) => (i, 0),
-                    (_, 0) => (i / 4 * 2 + i % 2, i / 2 % 2),
-                    _ => (i / 4 * 2 + i / 2 % 2, i % 2),
-                };
-                let (x, y) = if across == 1 { (x / 2, x % 2) } else { (x, y) };
-                let out = &mut plane[y * 8 * stride + start + x * 8..];
-                let plain = block[1..].iter().all(|&v| v == 0);
-                match (self.twelve, plain) {
-                    (false, true) => {
-                        dct::flat::<{ dct::SHIFTED }>(block[0], 8192, (out, stride), (4, 1019))
-                    }
-                    (false, _) => dct::store::<{ dct::SHIFTED }>(block, 8192, out, stride, 4, 1019),
-                    (_, true) => {
-                        dct::flat::<{ dct::TWELVE }>(block[0], 8192, (out, stride), (4, 4091))
-                    }
-                    _ => dct::store::<{ dct::TWELVE }>(block, 8192, out, stride, 4, 4091),
+        }
+    }
+
+    fn strip(&self, work: &mut Work, mut strip: Strip, pictures: &[Slices], lines: usize) -> usize {
+        let f = self.frame;
+        let field = f.interlaced > 0;
+        let mut bad = 0;
+        for (i, p) in pictures.iter().enumerate() {
+            let line = if field {
+                i ^ usize::from(f.interlaced == 2)
+            } else {
+                0
+            };
+            let count = p.row.len();
+            let list = p.list[strip.row * count..][..count].iter();
+            for (data, &(first, width)) in list.zip(&p.row) {
+                // A damaged slice keeps what the last picture shows.
+                if self.slice(work, data, first, width).is_some() {
+                    let x = first * 16..(first + width) * 16;
+                    strip.put(&work.band, x, line, lines / 16)
+                } else {
+                    bad += 1;
                 }
             }
         }
-        Some(())
+        bad
+    }
+
+    fn slices(&self, columns: usize, lines: usize) -> Option<Vec<Slices<'_>>> {
+        let f = self.frame;
+        let rows = f.h.div_ceil(lines);
+        let (first, rest) = slices(f.pictures, columns, rows)?;
+        let mut pictures = vec![first];
+        if f.interlaced > 0 {
+            pictures.extend(slices(rest, columns, rows).map(|s| s.0))
+        }
+
+        Some(pictures)
+    }
+    fn decode(&self, shape: Shape, out: &mut [u8], recovery: bool) -> Option<bool> {
+        let f = self.frame;
+        let field = f.interlaced > 0;
+        let columns = f.w.div_ceil(16);
+        let lines = if field { 32 } else { 16 };
+        let pictures = self.slices(columns, lines)?;
+        let whole = pictures.len() == 1 + usize::from(field);
+        let state = || Work {
+            band: Band::new(columns, f.full),
+            blocks: vec![[0; 64]; 32],
+        };
+        let bad = std::sync::atomic::AtomicUsize::new(0);
+
+        let work = |work: &mut Work, strip: Strip| {
+            let lost = self.strip(work, strip, &pictures, lines);
+            if lost > 0 {
+                bad.fetch_add(lost, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let strips = shape.strips(out, lines);
+        each(strips, crew(f.w * f.h), state, work);
+        let bad = bad.into_inner();
+        let all: usize = pictures.iter().map(|p| p.list.len()).sum();
+        if (bad > 0 || !whole) && !recovery || bad == all {
+            return None;
+        }
+        Some(bad > 0)
+    }
+}
+impl Frame<'_> {
+    fn signal(&self, mut signal: super::Signal) -> super::Signal {
+        // Values 0 and 2 leave it to the container.
+        for (to, v) in [
+            &mut signal.primaries,
+            &mut signal.transfer,
+            &mut signal.matrix,
+        ]
+        .into_iter()
+        .zip(self.colours)
+        {
+            if !matches!(v, 0 | 2) {
+                *to = v as usize
+            }
+        }
+        signal.full = false;
+
+        signal
     }
 }
 #[derive(Default)]
@@ -298,73 +407,24 @@ impl Decoder {
         }
         let twelve = self.twelve.unwrap_or(f.full);
         let field = f.interlaced > 0;
-        let columns = f.w.div_ceil(16);
-        let lines = if field { 32 } else { 16 };
-        let rows = f.h.div_ceil(lines);
-        let (first, rest) = slices(f.pictures, columns, rows)?;
-        let mut pictures = vec![first];
-        if field {
-            pictures.extend(slices(rest, columns, rows).map(|s| s.0))
-        }
-        let whole = pictures.len() == 1 + usize::from(field);
         let scan = SCANS[usize::from(field)].map(|v| v % 8 * 8 + v / 8);
         let picture = Picture {
             frame: &f,
             twelve,
             scan,
         };
-        let state = || Work {
-            band: Band::new(columns, f.full),
-            blocks: vec![[0; 64]; 32],
-        };
-        let bad = std::sync::atomic::AtomicUsize::new(0);
-        let work = |work: &mut Work, mut strip: Strip| {
-            for (i, p) in pictures.iter().enumerate() {
-                let line = if field {
-                    i ^ usize::from(f.interlaced == 2)
-                } else {
-                    0
-                };
-                let count = p.row.len();
-                let list = p.list[strip.row * count..][..count].iter();
-                for (data, &(first, width)) in list.zip(&p.row) {
-                    // A damaged slice keeps what the last picture shows.
-                    if picture.slice(work, data, first, width).is_some() {
-                        let x = first * 16..(first + width) * 16;
-                        strip.put(&work.band, x, line, lines / 16)
-                    } else {
-                        bad.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            }
-        };
-        let strips = shape.strips(&mut self.out, lines);
-        each(strips, crew(f.w * f.h), state, work);
-        let bad = bad.into_inner();
-        let all: usize = pictures.iter().map(|p| p.list.len()).sum();
-        if (bad > 0 || !whole) && !m.recovery || bad == all {
-            return None;
-        }
-        m.recovered += u64::from(bad > 0);
+
+        let bad = picture.decode(shape, &mut self.out, m.recovery)?;
+        m.recovered += u64::from(bad);
+        self.present(m, &f, twelve)
+    }
+    fn present(&self, m: &mut Media, f: &Frame, twelve: bool) -> Option<()> {
         m.first_field = match f.interlaced {
             0 => None,
             v => Some(v as usize - 1),
         };
-        let mut signal = m.signal;
-        // Values 0 and 2 leave it to the container.
-        for (to, v) in [
-            &mut signal.primaries,
-            &mut signal.transfer,
-            &mut signal.matrix,
-        ]
-        .into_iter()
-        .zip(f.colours)
-        {
-            if !matches!(v, 0 | 2) {
-                *to = v as usize
-            }
-        }
-        signal.full = false;
+
+        let signal = f.signal(m.signal);
         let chroma = if self.shape.full {
             Chroma::C444
         } else {
@@ -398,4 +458,27 @@ fn code_words() {
         }
         assert!(code(0, *book).1 <= 64);
     }
+}
+
+#[test]
+fn custom_matrices_must_match_header_length() {
+    let mut b = [0; 84];
+    b[1] = 84;
+    b[12] = 0x80;
+    b[19] = 2;
+    b[20..].fill(13);
+    assert_eq!(header(&b).unwrap().weights, [[13; 64]; 2]);
+    b[19] = 3;
+    assert!(header(&b).is_none());
+    b[19] = 1;
+    assert_eq!(header(&b).unwrap().weights, [[4; 64], [13; 64]]);
+}
+
+#[test]
+fn slice_lengths_and_quantiser_are_checked() {
+    let data = [48, 129, 0, 1, 0, 2, 1, 2, 3, 4];
+    let (scale, parts) = planes(&data).unwrap();
+    assert_eq!(scale, 132);
+    assert_eq!(parts, [&[1][..], &[2, 3][..], &[4][..]]);
+    assert!(planes(&data[..8]).is_none());
 }

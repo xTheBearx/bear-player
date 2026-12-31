@@ -91,8 +91,7 @@ fn wma2_extended_vlc_marker() {
     }
 }
 
-#[test]
-fn legacy_noise_layout_requires_consistent_packets() {
+fn legacy_format() -> [u8; 22] {
     let mut fmt = [0u8; 22];
     fmt[..4].copy_from_slice(&[0x60, 1, 1, 0]);
     fmt[4..8].copy_from_slice(&16000u32.to_le_bytes());
@@ -100,22 +99,29 @@ fn legacy_noise_layout_requires_consistent_packets() {
     fmt[12..14].copy_from_slice(&16u16.to_le_bytes());
     fmt[16] = 4;
     fmt[20] = 12;
-    let build = |packets: &[&str]| {
-        let mut data = Vec::new();
-        for (i, body) in packets.iter().enumerate() {
-            let header = if i == 0 { "0101" } else { "" };
-            let bits = format!("{header}{body}");
-            data.extend(
-                u128::from_str_radix(&format!("{bits:0<128}"), 2)
-                    .unwrap()
-                    .to_be_bytes(),
-            );
-        }
-        let mut input = Cursor::new(data);
-        let track = Track::new(&fmt, input.get_ref().len() as u64, &mut input, 0).unwrap();
-        (track, input)
-    };
-    let probe = |packets: &[&str]| build(packets).0.compact_noise;
+    fmt
+}
+
+fn legacy_packets(packets: &[&str]) -> (Track, Cursor<Vec<u8>>) {
+    let fmt = legacy_format();
+    let mut data = Vec::new();
+    for (i, body) in packets.iter().enumerate() {
+        let header = if i == 0 { "0101" } else { "" };
+        let bits = format!("{header}{body}");
+        data.extend(
+            u128::from_str_radix(&format!("{bits:0<128}"), 2)
+                .unwrap()
+                .to_be_bytes(),
+        );
+    }
+    let mut input = Cursor::new(data);
+    let track = Track::new(&fmt, input.get_ref().len() as u64, &mut input, 0).unwrap();
+    (track, input)
+}
+
+#[test]
+fn legacy_noise_layout_requires_consistent_packets() {
+    let probe = |packets: &[&str]| legacy_packets(packets).0.compact_noise;
     let silent = "010010";
     let block = |flags: &str| {
         format!(
@@ -135,26 +141,33 @@ fn legacy_noise_layout_requires_consistent_packets() {
     delayed.extend([compact.as_str(), compact.as_str()]);
     assert!(probe(&delayed));
     for lead in [255, 256, 513] {
-        let mut delayed = vec![silent; lead];
-        delayed.extend([compact.as_str(), compact.as_str(), silent]);
-        let (mut track, mut input) = build(&delayed);
-        assert!(!track.compact_noise);
-        assert_eq!(input.position(), 256 * 16);
-        let mut media = Media::default();
-        track
-            .load(&mut input, 0, &mut media, (lead - 1) * 512)
-            .unwrap();
-        assert!(track.compact_noise);
-        assert_eq!(track.probe_at, None);
-        let decoded = media.samples.clone();
-        track.load(&mut input, 0, &mut media, 0).unwrap();
-        assert!(media.samples.iter().flatten().all(|&x| x == 0.));
-        track
-            .load(&mut input, 0, &mut media, (lead - 1) * 512)
-            .unwrap();
-        assert_eq!(media.samples, decoded);
+        verify_delayed_probe(lead, silent, &compact);
     }
+}
+fn verify_delayed_probe(lead: usize, silent: &str, compact: &str) {
+    let mut delayed = vec![silent; lead];
+    delayed.extend([compact, compact, silent]);
+    let (mut track, mut input) = legacy_packets(&delayed);
+    assert!(!track.compact_noise);
+    assert_eq!(input.position(), 256 * 16);
+    let mut media = Media::default();
+    track
+        .load(&mut input, 0, &mut media, (lead - 1) * 512)
+        .unwrap();
+    assert!(track.compact_noise);
+    assert_eq!(track.probe_at, None);
+    let decoded = media.samples.clone();
+    track.load(&mut input, 0, &mut media, 0).unwrap();
+    assert!(media.samples.iter().flatten().all(|&x| x == 0.));
+    track
+        .load(&mut input, 0, &mut media, (lead - 1) * 512)
+        .unwrap();
+    assert_eq!(media.samples, decoded);
+}
 
+#[test]
+fn silent_probes_bound_input_at_nonzero_offsets() {
+    let mut fmt = legacy_format();
     // A long silent stream must not cause an unbounded read. Supply
     // only the prefix at a nonzero stream offset, with no trailing data.
     for (stride, count) in [(16u16, 256usize), (32768, 32)] {

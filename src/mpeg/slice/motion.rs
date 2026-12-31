@@ -27,6 +27,15 @@ const ALL: Lines = Lines {
     count: 16,
 };
 
+impl Lines {
+    fn half(first: usize, step: usize) -> Self {
+        Self {
+            first,
+            step,
+            count: 8,
+        }
+    }
+}
 impl Prediction {
     fn at(at: (usize, usize), motion: Vector, lines: Lines) -> Self {
         Self { at, motion, lines }
@@ -74,11 +83,7 @@ impl Coded<'_> {
             return;
         }
         for r in 0..2 {
-            let lines = Lines {
-                first: r,
-                step: 2,
-                count: 8,
-            };
+            let lines = Lines::half(r, 2);
             let field = |v| Prediction::at((x, y / 2), v, lines);
             if dir.kind == 1 {
                 let source = (old, Some(dir.fields[r]));
@@ -107,11 +112,7 @@ impl Coded<'_> {
             1 => self.predict(source(dir.fields[0])?, full(base), out, dir.average),
             2 => {
                 for r in 0..2 {
-                    let lines = Lines {
-                        first: 8 * r,
-                        step: 1,
-                        count: 8,
-                    };
+                    let lines = Lines::half(8 * r, 1);
                     let p = Prediction::at((at.0, at.1 + 8 * r), dir.vectors[r], lines);
                     self.predict(source(dir.fields[r])?, p, out, dir.average);
                 }

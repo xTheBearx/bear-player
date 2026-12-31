@@ -174,14 +174,43 @@ struct Target {
     form: Form,
     codec: Codec,
 }
+fn key_sets(input: &mut Input, source: &Track, keys: &[Packet]) -> Option<Vec<Vec<u8>>> {
+    let codec = source.codec.clone();
+    let mut sets = raw::sets(&codec, &source.private);
+    for p in keys {
+        let data = source.data(input, p)?;
+        for u in split(&data, 0) {
+            if sample::role(&codec, &u) == sample::Role::Set && !sets.contains(&u) {
+                sets.push(u)
+            }
+        }
+    }
+    Some(sets)
+}
+fn packet_form(
+    t: &mut Track,
+    first: &[u8],
+    keys: &[Packet],
+    source: (&Track, &mut Input),
+) -> Option<Form> {
+    let (source, input) = source;
+    let codec = t.codec.clone();
+    if matches!(codec, Codec::Avc | Codec::Hevc) && frames::nal_size(&t) == 0 {
+        let sets = key_sets(input, source, keys)?;
+        t.private = record(&codec, &sets)?;
+        return Some(Form::Lengths);
+    }
+    if codec == Codec::Aac && *first.first()? == 255 && first.get(1)? >> 1 & 0x7b == 0x78 {
+        let rate = (first.get(2)? >> 2 & 15) as usize;
+        let channels = (first[2] as usize & 1) << 2 | (*first.get(3)? >> 6) as usize;
+        t.private = boxes::aac(rate, channels);
+        return Some(Form::Bare);
+    }
+    Some(Form::Plain)
+}
 /// The track as it will be described in the new file.
-fn target(
-    s: &mut Stretch,
-    i: usize,
-    front: &Front,
-    shape: Shape,
-    size: [usize; 2],
-) -> Option<Target> {
+fn target(s: &mut Stretch, i: usize, header: (&Front, Shape), size: [usize; 2]) -> Option<Target> {
+    let (front, shape) = header;
     let (input, t) = (&mut s.input, &s.layout.tracks[i]);
     let raw = front.raw.get(i).map(|r| &r.1[..]).filter(|r| !r.is_empty());
     let codec = t.codec.clone();
@@ -203,33 +232,36 @@ fn target(
     if shows(&t) {
         t.size = size
     }
-    let mut form = Form::Plain;
-    if matches!(codec, Codec::Avc | Codec::Hevc) && frames::nal_size(&t) == 0 {
-        let mut sets = raw::sets(&codec, &t.private);
-        for p in &keys {
-            let data = s.layout.tracks[i].data(input, p)?;
-            for u in split(&data, 0) {
-                if sample::role(&codec, &u) == sample::Role::Set && !sets.contains(&u) {
-                    sets.push(u)
-                }
-            }
-        }
-        t.private = record(&codec, &sets)?;
-        form = Form::Lengths
-    }
-    if codec == Codec::Aac && first[0] == 255 && first.get(1)? >> 1 & 0x7b == 0x78 {
-        let rate = (first.get(2)? >> 2 & 15) as usize;
-        let channels = (first[2] as usize & 1) << 2 | (*first.get(3)? >> 6) as usize;
-        t.private = boxes::aac(rate, channels);
-        form = Form::Bare
-    }
+    let form = packet_form(&mut t, &first, &keys, (&s.layout.tracks[i], input))?;
     Some(Target {
         entry: matroska::entry(&t, &first, raw)?,
         form,
         codec,
     })
 }
+fn keep_primary(all: &mut Vec<(Range<u64>, Stretch)>) -> Result<[usize; 2], String> {
+    // Pieces of other files look different and are shorter.
+    let mut sums: Vec<((String, [usize; 2]), f64)> = vec![];
+    for (_, s) in all.iter() {
+        for c in &s.clips {
+            let own = (name(s).to_string(), c.size);
+            match sums.iter_mut().find(|v| v.0 == own) {
+                Some(v) => v.1 += c.length * c.length,
+                None => sums.push((own, c.length * c.length)),
+            }
+        }
+    }
+    let most = sums.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    let (own, _) = most.ok_or(NOTHING)?;
+    all.retain_mut(|(_, s)| {
+        let same = name(s) == own.0;
+        s.clips.retain(|c| same && c.size == own.1);
+        !s.clips.is_empty()
+    });
+    Ok(own.1)
+}
 mod matching;
+mod selection;
 use matching::{data, name, pairs, partners, second};
 impl Job<'_> {
     fn stretch(&self, range: &Range<u64>, front: &Front, shape: Shape) -> Option<Stretch> {
@@ -255,82 +287,14 @@ impl Job<'_> {
             Shape::Flash => &["flv"],
             _ => return Some(Default::default()),
         };
-        // How many of the largest stretches a header fits, and how much there
-        // is to see with it.
-        let list = &list[..list.len().min(3)];
-        let rate = |job: &Self, front: &Front, neighbor: bool| {
-            let mut sum = (0, 0.);
-            for r in list {
-                let Some(s) = job.stretch(r, front, shape) else {
-                    continue;
-                };
-                let allow_hevc = !neighbor;
-                let length = pictures::duration(&s, front, allow_hevc);
-                if length > 0. {
-                    sum = (sum.0 + 1, sum.1 + length)
-                }
-            }
-            sum
-        };
+        let mut search = selection::Search::new(shape, list);
         if let Some(path) = good {
             let front = healthy(path, shape)?;
-            let fits = rate(self, &front, false).0 > 0;
-            return fits.then_some((front, String::new()));
+            return search.valid(self, front);
         }
-        // Pieces of other files may have headers as well. One that fits most
-        // stretches is enough.
-        let enough = |n: usize| n > 0 && n + list.len() / 3 >= list.len();
-        let mut best = ((0, 0.), Front::default(), String::new());
-        let mut known = vec![];
-        for (_, pos) in self.map.heads.clone().into_iter().filter(|h| h.0 == shape) {
-            index::active()?;
-            if let Some(f) = front(&mut self.input, shape, pos) {
-                if f.partial {
-                    known.push(f);
-                    continue;
-                }
-                let own = rate(self, &f, false);
-                if own.1 > best.0.1 {
-                    best = (own, f, String::new())
-                }
-            }
-        }
-        if enough(best.0.0) {
-            return Some((best.1, best.2));
-        }
-        (self.report)("Looking for settings that fit…".into());
-        for path in near::list(self.path, kinds) {
-            index::active()?;
-            let Some(f) = healthy(&path, shape) else {
-                continue;
-            };
-            let own = rate(self, &f, true);
-            if own.1 > best.0.1 {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                best = (own, f, format!("using the settings of {name}"));
-                if enough(own.0) {
-                    return Some((best.1, best.2));
-                }
-            }
-        }
-        for r in list {
-            index::active()?;
-            let mut input = Joint::open(self.path, &[], r.clone())?;
-            let Some(f) = invent(&mut input, shape, &known, self) else {
-                continue;
-            };
-            let own = rate(self, &f, false);
-            if own.1 > best.0.1 {
-                best = (own, f, "with settings derived from its contents".into());
-                if enough(own.0) {
-                    break;
-                }
-            }
-        }
-        (best.0.0 > 0).then_some((best.1, best.2))
+        search.select(self, kinds)
     }
-    /// Collect the parts of files of this kind.
-    pub fn wrapped(&mut self, shape: Shape, good: Option<&Path>) -> Done {
+    fn ranked_ranges(&self, shape: Shape) -> Vec<Range<u64>> {
         let islands = self.map.islands.iter().filter(|i| i.shape == shape);
         // Stretches without foreign data tell most.
         let mut list: Vec<(bool, u64, Range<u64>)> = islands
@@ -344,13 +308,14 @@ impl Job<'_> {
             })
             .collect();
         list.sort_by_key(|v| std::cmp::Reverse((v.0, v.1)));
-        let mut list: Vec<Range<u64>> = list.into_iter().map(|v| v.2).collect();
-        let found = self.header(shape, &list, good);
-        index::active().ok_or(STOP)?;
-        let (front, origin) = found.ok_or(match good {
-            Some(_) => "The healthy file was made with other settings than the damaged one",
-            None => NOTHING,
-        })?;
+        list.into_iter().map(|v| v.2).collect()
+    }
+    fn collect_stretches(
+        &self,
+        mut list: Vec<Range<u64>>,
+        front: &Front,
+        shape: Shape,
+    ) -> Result<Vec<(Range<u64>, Stretch)>, String> {
         list.truncate(4096);
         list.sort_by_key(|r| r.start);
         let mut all: Vec<(Range<u64>, Stretch)> = vec![];
@@ -361,30 +326,43 @@ impl Job<'_> {
                 "Collecting pictures and sound… {}%",
                 i * 100 / count
             ));
-            if let Some(s) = self.stretch(&r, &front, shape)
+            if let Some(s) = self.stretch(&r, front, shape)
                 && !s.clips.is_empty()
             {
                 all.push((r, s))
             }
         }
-        // Pieces of other files look different and are shorter.
-        let mut sums: Vec<((String, [usize; 2]), f64)> = vec![];
-        for (_, s) in &all {
-            for c in &s.clips {
-                let own = (name(s).to_string(), c.size);
-                match sums.iter_mut().find(|v| v.0 == own) {
-                    Some(v) => v.1 += c.length * c.length,
-                    None => sums.push((own, c.length * c.length)),
-                }
-            }
-        }
-        let most = sums.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
-        let (own, _) = most.ok_or(NOTHING)?;
-        all.retain_mut(|(_, s)| {
-            let same = name(s) == own.0;
-            s.clips.retain(|c| same && c.size == own.1);
-            !s.clips.is_empty()
-        });
+        Ok(all)
+    }
+    fn wrapped_path(&mut self, targets: &[Target]) -> super::Destination {
+        let web = |t: &Target| {
+            let c = &t.codec;
+            matches!(
+                c,
+                Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Opus | Codec::Vorbis
+            )
+        };
+        let web = targets.iter().all(web);
+        self.target(
+            if web {
+                &["mkv", "webm"]
+            } else {
+                &["mkv", "mka"]
+            },
+            "mkv",
+        )
+    }
+    /// Collect the parts of files of this kind.
+    pub fn wrapped(&mut self, shape: Shape, good: Option<&Path>) -> Done {
+        let list = self.ranked_ranges(shape);
+        let found = self.header(shape, &list, good);
+        index::active().ok_or(STOP)?;
+        let (front, origin) = found.ok_or(match good {
+            Some(_) => "The healthy file was made with other settings than the damaged one",
+            None => NOTHING,
+        })?;
+        let mut all = self.collect_stretches(list, &front, shape)?;
+        let size = keep_primary(&mut all)?;
         let best = all
             .iter()
             .enumerate()
@@ -395,28 +373,13 @@ impl Job<'_> {
         if targets.is_empty() {
             return Err("Files with these codecs cannot be repaired yet".into());
         }
-        let web = |t: &Target| {
-            let c = &t.codec;
-            matches!(
-                c,
-                Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Opus | Codec::Vorbis
-            )
-        };
-        let web = targets.iter().all(web);
-        let out = self.target(
-            if web {
-                &["mkv", "webm"]
-            } else {
-                &["mkv", "mka"]
-            },
-            "mkv",
-        )?;
+        let out = self.wrapped_path(&targets)?;
         let mut total = assemble::save(self, &out, &targets, &mut all)?;
         let codec = |sound: bool| {
             let mut list = targets.iter().filter(|t| t.codec.audio() == sound);
             list.next().map(|t| t.codec.name().to_string())
         };
-        total.video = codec(false).map(|c| (c, own.1));
+        total.video = codec(false).map(|c| (c, size));
         total.sound = codec(true);
         Ok((out, self.describe(&total, &origin)))
     }

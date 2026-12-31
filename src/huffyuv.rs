@@ -3,7 +3,7 @@
 use crate::{
     Media,
     color::{Chroma, Signal},
-    ffv1::pack,
+    ffv1::{layout, pack},
     flac::Bits,
 };
 mod codes;
@@ -43,7 +43,7 @@ pub(crate) struct Decoder {
     planes: Vec<Vec<u16>>,
 }
 /// Median of the left, the upper and the plane prediction.
-fn median(row: &mut [u16], above: &[u16], left: &mut i32, corner: &mut i32, mask: i32) {
+fn median(row: &mut [u16], above: &[u16], (left, corner): (&mut i32, &mut i32), mask: i32) {
     for (v, &top) in row.iter_mut().zip(above) {
         let top = top as i32;
         let slope = (*left + top - *corner) & mask;
@@ -72,18 +72,7 @@ impl Decoder {
             start = self.tables(&words)?
         }
         let mut b = Bits::new(words.get(start..)?);
-        let small = [
-            w.div_ceil(1 << self.shift[0]),
-            h.div_ceil(1 << self.shift[1]),
-        ];
-        let count = 1 + 2 * self.chroma as usize + self.alpha as usize;
-        let sizes: Vec<[usize; 2]> = (0..count)
-            .map(|p| if p == 1 || p == 2 { small } else { [w, h] })
-            .collect();
-        self.planes.resize(count, vec![]);
-        for (p, s) in self.planes.iter_mut().zip(&sizes) {
-            p.resize(s[0] * s[1], 0)
-        }
+        let sizes = self.resize(w, h);
         // A picture that ends early keeps the rows it has.
         let done = match self.order {
             Order::Planes => self.planar(&mut b, &sizes),
@@ -93,17 +82,10 @@ impl Decoder {
         if done.is_none() && !m.recovery {
             return None;
         }
-        let chroma = match (self.rgb && self.chroma, self.chroma, self.shift) {
-            (true, ..) => Chroma::Rgb,
-            (_, false, _) => Chroma::Mono,
-            (.., [0, 0]) => Chroma::C444,
-            (.., [0, 1]) => Chroma::C440,
-            (.., [1, 0]) => Chroma::C422,
-            (.., [1, 1]) => Chroma::C420,
-            (.., [2, 0]) => Chroma::C411,
-            (.., [2, 2]) => Chroma::C410,
-            _ => return None,
-        };
+        self.display(m)
+    }
+    fn display(&self, m: &mut Media) -> Option<()> {
+        let chroma = layout(self.rgb && self.chroma, self.chroma, self.shift)?;
         let signal = if chroma == Chroma::Rgb {
             Signal {
                 full: true,
@@ -120,6 +102,21 @@ impl Decoder {
             signal,
         )
     }
+    fn resize(&mut self, w: usize, h: usize) -> Vec<[usize; 2]> {
+        let small = [
+            w.div_ceil(1 << self.shift[0]),
+            h.div_ceil(1 << self.shift[1]),
+        ];
+        let count = 1 + 2 * self.chroma as usize + self.alpha as usize;
+        let sizes: Vec<[usize; 2]> = (0..count)
+            .map(|p| if p == 1 || p == 2 { small } else { [w, h] })
+            .collect();
+        self.planes.resize(count, vec![]);
+        for (p, s) in self.planes.iter_mut().zip(&sizes) {
+            p.resize(s[0] * s[1], 0)
+        }
+        sizes
+    }
     fn planar(&mut self, b: &mut Bits, sizes: &[[usize; 2]]) -> Option<()> {
         let mask = (1 << self.depth) - 1;
         let step = 1 + self.fields as usize;
@@ -128,121 +125,56 @@ impl Decoder {
             for y in 0..h {
                 let (before, rest) = plane.split_at_mut(y * w);
                 let row = &mut rest[..w];
-                for v in row.iter_mut() {
-                    *v = codes.next(b)?;
-                    if self.depth > 14 {
-                        *v = *v << 2 | b.read(2)? as u16
-                    }
-                }
+                read_row(row, codes, b, self.depth)?;
                 if y < step || self.guess != Guess::Median {
                     sum(row, &mut left, mask);
-                    if y >= step && self.guess == Guess::Plane {
-                        add(row, &before[(y - step) * w..], mask)
-                    }
+                }
+                if y < step || self.guess == Guess::Left {
                     continue;
                 }
                 let above = &before[(y - step) * w..];
+                if self.guess == Guess::Plane {
+                    add(row, above, mask);
+                    continue;
+                }
                 if y == step {
                     // The upper bits were never used.
                     corner = above[0] as i32 & 255
                 }
-                median(row, above, &mut left, &mut corner, mask)
+                median(row, above, (&mut left, &mut corner), mask)
             }
         }
         Some(())
     }
     fn mixed(&mut self, b: &mut Bits, w: usize, h: usize, small: bool) -> Option<()> {
         // Odd widths do not occur here.
-        if w < 4 || w % 2 != 0 {
+        if w < 4 || !w.is_multiple_of(2) {
             return None;
         }
         let step = 1 + self.fields as usize;
-        let cw = w / 2;
         let ch = if small { h / 2 } else { h };
-        let mut left = [0; 3];
-        let mut corner = [0; 3];
-        let [luma, blue, red] = &mut self.planes[..] else {
-            return None;
+
+        let mut state = Mixed {
+            guess: self.guess,
+            step,
+            left: [0; 3],
+            corner: [0; 3],
         };
-        let codes = &self.codes;
-        for (plane, place) in [(2, 0), (0, 1), (1, 0), (0, 0)] {
-            let v = b.read(8)?;
-            let to = [&mut *luma, &mut *blue, &mut *red];
-            to[plane][place] = v as u16;
-            if (plane, place) != (0, 0) {
-                left[plane] = v as i32
-            }
-        }
+        let planes: &mut [Vec<u16>; 3] = self.planes.as_mut_slice().try_into().ok()?;
+        state.start(b, planes)?;
         // Chroma rows come with every luma row or every second one.
         let mut cy = 0;
         for y in 0..h {
-            let colour = !small
-                || if self.guess == Guess::Median {
-                    // The first rows are out of step with the later ones.
-                    y <= step || y % 2 == 0 && y > 2 * step
-                } else {
-                    y % 2 == 0
-                };
-            let colour = colour && cy < ch;
-            let from = if y == 0 { 2 } else { 0 };
-            let start = y * w;
-            if colour {
-                for x in (from..w).step_by(2) {
-                    luma[start + x] = codes[0].next(b)?;
-                    blue[cy * cw + x / 2] = codes[1].next(b)?;
-                    luma[start + x + 1] = codes[0].next(b)?;
-                    red[cy * cw + x / 2] = codes[2].next(b)?
-                }
-            } else {
-                for v in &mut luma[start..start + w] {
-                    *v = codes[0].next(b)?
-                }
-            }
-            let mut finish = |plane: &mut [u16], i: usize, w: usize, y: usize, from: usize| {
-                let (before, rest) = plane.split_at_mut(y * w);
-                let mut row = &mut rest[from..w];
-                if y < step || self.guess != Guess::Median {
-                    sum(row, &mut left[i], 255);
-                    if y >= step && self.guess == Guess::Plane {
-                        add(row, &before[(y - step) * w..], 255)
-                    }
-                    return;
-                }
-                let mut above = &before[(y - step) * w..];
-                if y == step {
-                    // The first samples have no corner yet.
-                    let n = if i == 0 { 4 } else { 2 };
-                    let (first, others) = row.split_at_mut(n);
-                    sum(first, &mut left[i], 255);
-                    corner[i] = above[n - 1] as i32;
-                    (row, above) = (others, &above[n..])
-                }
-                median(row, above, &mut left[i], &mut corner[i], 255)
-            };
-            finish(luma, 0, w, y, from);
-            if colour {
-                finish(blue, 1, cw, cy, from / 2);
-                finish(red, 2, cw, cy, from / 2);
-                cy += 1
-            }
+            let colour = (!small || state.chroma_row(y)) && cy < ch;
+            state.line(b, &self.codes, planes, (w, y, colour.then_some(cy)))?;
+            cy += usize::from(colour);
         }
         Some(())
     }
     fn pixels(&mut self, b: &mut Bits, w: usize, h: usize, alpha: bool) -> Option<()> {
-        let mut left = [0; 3];
-        let [green, blue, red] = &mut self.planes[..] else {
-            return None;
-        };
-        // Red comes first, or transparency and then red.
-        if alpha {
-            b.read(8)?;
-        }
-        for i in [2, 0, 1] {
-            left[i] = b.read(8)? as i32
-        }
-        if !alpha {
-            b.read(8)?;
-        }
+        let planes: &mut [Vec<u16>; 3] = self.planes.as_mut_slice().try_into().ok()?;
+        let [green, blue, red] = planes;
+        let mut left = seed_pixel(b, alpha)?;
         let codes = &self.codes;
         let fields = self.fields as usize;
         for y in (0..h).rev() {
@@ -254,22 +186,7 @@ impl Decoder {
                 from = 1
             }
             for x in start + from..start + w {
-                let (mut u, v, mut r);
-                if self.decorrelate {
-                    v = codes[1].next(b)?;
-                    u = codes[0].next(b)?;
-                    r = codes[2].next(b)?;
-                    u = u.wrapping_add(v);
-                    r = r.wrapping_add(v)
-                } else {
-                    u = codes[0].next(b)?;
-                    v = codes[1].next(b)?;
-                    r = codes[2].next(b)?
-                }
-                if alpha {
-                    codes[2].next(b)?;
-                }
-                (green[x], blue[x], red[x]) = (v & 255, u & 255, r & 255)
+                (green[x], blue[x], red[x]) = pixel(b, codes, self.decorrelate, alpha)?;
             }
             for (plane, left) in [&mut *green, &mut *blue, &mut *red]
                 .into_iter()
@@ -285,6 +202,111 @@ impl Decoder {
         Some(())
     }
 }
+
+fn seed_pixel(b: &mut Bits, alpha: bool) -> Option<[i32; 3]> {
+    let mut left = [0; 3];
+    // Red comes first, or transparency and then red.
+    if alpha {
+        b.read(8)?;
+    }
+    for i in [2, 0, 1] {
+        left[i] = b.read(8)? as i32
+    }
+    if !alpha {
+        b.read(8)?;
+    }
+    Some(left)
+}
+fn pixel(b: &mut Bits, codes: &[Codes], decorrelate: bool, alpha: bool) -> Option<(u16, u16, u16)> {
+    let (mut u, v, mut r);
+    if decorrelate {
+        v = codes[1].next(b)?;
+        u = codes[0].next(b)?;
+        r = codes[2].next(b)?;
+        u = u.wrapping_add(v);
+        r = r.wrapping_add(v)
+    } else {
+        u = codes[0].next(b)?;
+        v = codes[1].next(b)?;
+        r = codes[2].next(b)?
+    }
+    if alpha {
+        codes[2].next(b)?;
+    }
+    Some((v & 255, u & 255, r & 255))
+}
+fn read_row(row: &mut [u16], codes: &Codes, b: &mut Bits, depth: usize) -> Option<()> {
+    for v in row.iter_mut() {
+        *v = codes.next(b)?;
+        if depth > 14 {
+            *v = *v << 2 | b.read(2)? as u16
+        }
+    }
+    Some(())
+}
+fn read_mixed(
+    b: &mut Bits,
+    codes: &[Codes],
+    (luma, blue, red): (&mut [u16], &mut [u16], &mut [u16]),
+    from: usize,
+) -> Option<()> {
+    for x in (from..luma.len()).step_by(2) {
+        luma[x] = codes[0].next(b)?;
+        blue[x / 2] = codes[1].next(b)?;
+        luma[x + 1] = codes[0].next(b)?;
+        red[x / 2] = codes[2].next(b)?
+    }
+    Some(())
+}
+struct Mixed {
+    step: usize,
+    guess: Guess,
+    left: [i32; 3],
+    corner: [i32; 3],
+}
+impl Mixed {
+    fn start(&mut self, b: &mut Bits, planes: &mut [Vec<u16>; 3]) -> Option<()> {
+        for (plane, place) in [(2, 0), (0, 1), (1, 0), (0, 0)] {
+            let v = b.read(8)?;
+            planes[plane][place] = v as u16;
+            if (plane, place) != (0, 0) {
+                self.left[plane] = v as i32
+            }
+        }
+        Some(())
+    }
+    fn chroma_row(&self, y: usize) -> bool {
+        let step = self.step;
+        if self.guess == Guess::Median {
+            // The first rows are out of step with the later ones.
+            y <= step || y.is_multiple_of(2) && y > 2 * step
+        } else {
+            y.is_multiple_of(2)
+        }
+    }
+    fn finish(&mut self, plane: &mut [u16], i: usize, (w, y): (usize, usize), from: usize) {
+        let step = self.step;
+        let (before, rest) = plane.split_at_mut(y * w);
+        let mut row = &mut rest[from..w];
+        if y < step || self.guess != Guess::Median {
+            sum(row, &mut self.left[i], 255);
+            if y >= step && self.guess == Guess::Plane {
+                add(row, &before[(y - step) * w..], 255)
+            }
+            return;
+        }
+        let mut above = &before[(y - step) * w..];
+        if y == step {
+            // The first samples have no corner yet.
+            let n = if i == 0 { 4 } else { 2 };
+            let (first, others) = row.split_at_mut(n);
+            sum(first, &mut self.left[i], 255);
+            self.corner[i] = above[n - 1] as i32;
+            (row, above) = (others, &above[n..])
+        }
+        median(row, above, (&mut self.left[i], &mut self.corner[i]), 255)
+    }
+}
 fn add(row: &mut [u16], other: &[u16], mask: i32) {
     for (v, o) in row.iter_mut().zip(other) {
         *v = ((*v as i32 + *o as i32) & mask) as u16
@@ -293,3 +315,33 @@ fn add(row: &mut [u16], other: &[u16], mask: i32) {
 
 #[cfg(test)]
 mod tests;
+
+impl Mixed {
+    fn line(
+        &mut self,
+        b: &mut Bits,
+        codes: &[Codes],
+        planes: &mut [Vec<u16>; 3],
+        (w, y, chroma): (usize, usize, Option<usize>),
+    ) -> Option<()> {
+        let cw = w / 2;
+        let from = if y == 0 { 2 } else { 0 };
+        let [luma, blue, red] = planes;
+        let data = &mut luma[y * w..(y + 1) * w];
+        if let Some(cy) = chroma {
+            let u = &mut blue[cy * cw..(cy + 1) * cw];
+            let v = &mut red[cy * cw..(cy + 1) * cw];
+            read_mixed(b, codes, (data, u, v), from)?;
+        } else {
+            for v in data {
+                *v = codes[0].next(b)?
+            }
+        }
+        self.finish(luma, 0, (w, y), from);
+        if let Some(cy) = chroma {
+            self.finish(blue, 1, (cw, cy), from / 2);
+            self.finish(red, 2, (cw, cy), from / 2);
+        }
+        Some(())
+    }
+}

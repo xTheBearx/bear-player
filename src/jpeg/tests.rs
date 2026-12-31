@@ -142,3 +142,19 @@ fn adobe_ink_and_luma_transforms_apply_the_black_plane() {
     assert_eq!(luma.chroma, color::Chroma::C444);
     assert_eq!(luma.planes, [0, 255, 128]);
 }
+
+#[test]
+fn missing_second_field_doubles_rows_and_marks_damage() {
+    let mut first = single_pixel(&[42]).picture(&Decoder::new());
+    first.damaged = false;
+    let joined = join_fields(first, None, 1, 1);
+    assert!(joined.damaged);
+    assert_eq!((joined.w, joined.h), (1, 2));
+    assert_eq!(joined.planes, [42, 42]);
+}
+#[test]
+fn quicktime_escapes_each_marker_byte_independently() {
+    let mut out = Vec::new();
+    escape(&mut out, &[0, 255, 255, 1]);
+    assert_eq!(out, [0, 255, 0, 255, 0, 1]);
+}

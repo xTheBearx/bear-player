@@ -143,7 +143,7 @@ impl Scanner {
             }
             b'a' if b.starts_with(b"avcC\x01") => self.record(Codec::Avc, pos),
             b'h' if b.starts_with(b"hvcC\x01") => self.record(Codec::Hevc, pos),
-            b'x' if b.starts_with(b"x264 - core ") || b.starts_with(b"x265 (build ") => {
+            b'x' if encoder_signature(b) => {
                 let text = b.iter().take_while(|v| (32..127).contains(*v));
                 let text: String = text.map(|&v| v as char).collect();
                 if self.map.notes.len() < 64 && !self.map.notes.contains(&text) {
@@ -156,6 +156,9 @@ impl Scanner {
     }
 }
 
+fn encoder_signature(b: &[u8]) -> bool {
+    b.starts_with(b"x264 - core ") || b.starts_with(b"x265 (build ")
+}
 fn header_shape(b: &[u8]) -> Option<Shape> {
     match b {
         [0x1a, 0x45, 0xdf, 0xa3, ..] | [0x16, 0x54, 0xae, 0x6b, ..] => Some(Shape::Matroska),

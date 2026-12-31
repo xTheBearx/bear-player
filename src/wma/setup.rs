@@ -27,38 +27,114 @@ fn options(fmt: &[u8], v1: bool) -> Option<usize> {
     Some(flags)
 }
 
-fn noise_threshold(
+struct Format {
     rate: usize,
     bitrate: u64,
     channels: usize,
-    budget: u64,
     v1: bool,
-) -> Option<usize> {
-    let hz = rate as u64;
-    // Start of the first replaceable band, as a percentage of Nyquist.
-    // WMA2 groups nearby rates. Version 1 uses exact rate matches.
-    let noise_rate = if v1 {
-        rate
-    } else {
-        match rate {
+    n: usize,
+    flags: usize,
+    stride: usize,
+    packets: usize,
+}
+
+impl Format {
+    fn read(fmt: &[u8], bytes: u64) -> Option<Self> {
+        let v1 = short(fmt, 0)? == 0x160;
+        let channels = short(fmt, 2)?;
+        let rate = le(fmt, 4)?;
+        let stride = short(fmt, 12)?;
+        let flags = options(fmt, v1)?;
+        if !(1..=2).contains(&channels) || stride == 0 || !bytes.is_multiple_of(stride as u64) {
+            return None;
+        }
+        let n = frame_samples(rate, v1)?;
+        let bitrate = le(fmt, 8)? as u64 * 8;
+        let packets = usize::try_from(bytes / stride as u64).ok()?;
+        if bitrate < 8000 || packets < 2 || packets.checked_mul(n).is_none() {
+            return None;
+        }
+        Some(Self {
+            rate,
+            bitrate,
+            channels,
+            v1,
+            n,
+            flags,
+            stride,
+            packets,
+        })
+    }
+
+    fn budget(&self) -> u64 {
+        // Stereo gets an allowance for mid/side coding.
+        self.bitrate * if self.channels == 2 { 80 } else { 100 }
+    }
+
+    fn book(&self) -> usize {
+        let hz = self.rate as u64;
+        if self.rate < 32000 || self.budget() >= 116 * hz {
+            89
+        } else if self.budget() >= 72 * hz {
+            110
+        } else {
+            108
+        }
+    }
+
+    fn noise_rate(&self) -> usize {
+        if self.v1 {
+            return self.rate;
+        }
+        match self.rate {
             12000 => 11025,
             24000 | 32000 => 22050,
             48000 => 44100,
-            _ => rate,
+            rate => rate,
         }
-    };
-    match noise_rate {
-        8000 if bitrate * 8 <= 5 * hz * channels as u64 => Some(50),
-        8000 if bitrate * 4 <= 3 * hz * channels as u64 => Some(65),
-        11025 => Some(70),
-        16000 if bitrate * 2 <= hz * channels as u64 => Some(30),
-        16000 => Some(50),
-        22050 if budget < 116 * hz => Some(if budget >= 72 * hz { 70 } else { 60 }),
-        12000 | 24000 | 32000 | 48000 if bitrate * 5 < 3 * hz * channels as u64 => Some(50),
-        12000 | 24000 | 32000 | 48000 if bitrate * 5 < 4 * hz * channels as u64 => Some(60),
-        12000 | 24000 | 32000 | 48000 => Some(75),
-        44100 if budget < 61 * hz => Some(40),
-        _ => None,
+    }
+
+    fn other_noise(&self) -> usize {
+        let base = self.rate as u64 * self.channels as u64;
+        if self.bitrate * 5 < 3 * base {
+            50
+        } else if self.bitrate * 5 < 4 * base {
+            60
+        } else {
+            75
+        }
+    }
+
+    fn noise(&self) -> Option<usize> {
+        let hz = self.rate as u64;
+        let base = hz * self.channels as u64;
+        let budget = self.budget();
+        match self.noise_rate() {
+            8000 if self.bitrate * 8 <= 5 * base => Some(50),
+            8000 if self.bitrate * 4 <= 3 * base => Some(65),
+            11025 => Some(70),
+            16000 if self.bitrate * 2 <= base => Some(30),
+            16000 => Some(50),
+            22050 if budget < 116 * hz => Some(if budget >= 72 * hz { 70 } else { 60 }),
+            12000 | 24000 | 32000 | 48000 => Some(self.other_noise()),
+            44100 if budget < 61 * hz => Some(40),
+            _ => None,
+        }
+    }
+
+    fn index(&self, r: &mut (impl Read + Seek), base: u64) -> Option<PacketIndex> {
+        if self.flags & 2 == 0 {
+            return Some(PacketIndex {
+                starts: Vec::new(),
+                header_bits: 0,
+                frames: self.packets,
+            });
+        }
+        // Continuation width depends on the nominal frame bit count.
+        let units = 8 * (self.rate * self.channels) as u64;
+        let average = (self.bitrate * self.n as u64 + units / 2) / units;
+        let width = average.ilog2() as usize + 5;
+        PacketIndex::read(r, base, self, width)
     }
 }
 
@@ -69,13 +145,23 @@ struct PacketIndex {
 }
 
 impl PacketIndex {
-    fn read(
-        r: &mut (impl Read + Seek),
-        base: u64,
-        stride: usize,
-        packets: usize,
-        width: usize,
-    ) -> Option<Self> {
+    fn offset(buf: &[u8], width: usize, stride: usize) -> Option<(usize, usize)> {
+        let header_bits = 8 + width;
+        let mut b = Bits::new(buf);
+        b.skip(4)?;
+        let count = b.get(4)?;
+        let start = header_bits + b.get(width)?;
+        // A first packet with one start may contain only the head of
+        // the first frame. The continuation is read from packet two.
+        if count == 0 || start > stride * 8 {
+            return None;
+        }
+        Some((count, start))
+    }
+
+    fn read(r: &mut (impl Read + Seek), base: u64, format: &Format, width: usize) -> Option<Self> {
+        let stride = format.stride;
+        let packets = format.packets;
         let mut starts = Vec::new();
         let header_bits = 8 + width;
         if width > 32 || stride * 8 <= header_bits || packets > 4_000_000 {
@@ -88,15 +174,7 @@ impl PacketIndex {
             r.seek(SeekFrom::Start(base.checked_add((i * stride) as u64)?))
                 .ok()?;
             r.read_exact(&mut buf[..header_bits.div_ceil(8)]).ok()?;
-            let mut b = Bits::new(&buf);
-            b.skip(4)?;
-            let count = b.get(4)?;
-            let start = header_bits + b.get(width)?;
-            // A first packet with one start may contain only the head of
-            // the first frame. The continuation is read from packet two.
-            if count == 0 || start > stride * 8 {
-                return None;
-            }
+            let (count, start) = Self::offset(&buf, width, stride)?;
             starts.push((frames, start));
             // The last frame starting in each packet is completed in
             // the next packet. The final unfinished tail is discarded.
@@ -144,94 +222,44 @@ impl Track {
         r: &mut (impl Read + Seek),
         base: u64,
     ) -> Option<Self> {
-        let v1 = short(fmt, 0)? == 0x160;
-        let channels = short(fmt, 2)?;
-        let rate = le(fmt, 4)?;
-        let stride = short(fmt, 12)?;
-
-        let flags = options(fmt, v1)?;
-        if !(1..=2).contains(&channels) || stride == 0 || !bytes.is_multiple_of(stride as u64) {
+        let h = Format::read(fmt, bytes)?;
+        let index = h.index(r, base)?;
+        if index.frames < 2 || index.frames.checked_mul(h.n).is_none() {
             return None;
         }
-        let n = frame_samples(rate, v1)?;
-        let bitrate = le(fmt, 8)? as u64 * 8;
-        // WMA selects a pair of run/level tables using the bit budget
-        // per channel, with a stereo allowance for mid/side coding.
-        let budget = bitrate * if channels == 2 { 80 } else { 100 };
-        let hz = rate as u64;
-        if bitrate < 8000 {
-            return None;
-        }
-        let book = if rate < 32000 || budget >= 116 * hz {
-            89
-        } else if budget >= 72 * hz {
-            110
-        } else {
-            108
-        };
-
-        let noise = noise_threshold(rate, bitrate, channels, budget, v1);
-        let packets = usize::try_from(bytes / stride as u64).ok()?;
-        if packets < 2 || packets.checked_mul(n).is_none() {
-            return None;
-        }
-
-        let PacketIndex {
-            starts,
-            header_bits,
-            frames,
-        } = if flags & 2 != 0 {
-            // The continuation length is in bits. Its width depends on the
-            // nominal frame size, independently of the ASF packet layout.
-            let units = 8 * (rate * channels) as u64;
-            let average = (bitrate * n as u64 + units / 2) / units;
-            let width = average.ilog2() as usize + 5;
-
-            PacketIndex::read(r, base, stride, packets, width)?
-        } else {
-            PacketIndex {
-                starts: Vec::new(),
-                header_bits: 0,
-                frames: packets,
-            }
-        };
-        if frames < 2 || frames.checked_mul(n).is_none() {
-            return None;
-        }
-        let max_shift = maximum_shift(flags, bitrate, channels, n);
-        let mut track = Self {
-            compact_noise: false,
-            probe_at: None,
-            alternate: Vec::new(),
-            book,
-            noise,
-            lsp: flags & 1 == 0,
-            n,
-            channels,
-            rate,
-            stride,
-            frames,
-            starts,
-            header_bits,
-            v1,
-            bands: (0..=max_shift)
-                .map(|shift| band_edges(rate, n, shift, v1))
-                .collect(),
-            windows: (0..=max_shift)
-                .map(|s| aac::window(n >> s, false))
-                .collect(),
-            size_bits: if max_shift == 0 {
-                0
-            } else {
-                max_shift.ilog2() as usize + 1
-            },
-            checkpoints: Default::default(),
-        };
-        if v1 && (!track.lsp || noise.is_some()) && max_shift > 0 {
+        let shift = maximum_shift(h.flags, h.bitrate, h.channels, h.n);
+        let mut track = Self::from_header(&h, index, shift);
+        if h.v1 && (!track.lsp || track.noise.is_some()) && shift > 0 {
             r.seek(SeekFrom::Start(base)).ok()?;
             track.select_layout(r, 0, &History::default())?;
         }
         Some(track)
+    }
+    fn from_header(h: &Format, index: PacketIndex, shift: usize) -> Self {
+        let bands = (0..=shift)
+            .map(|i| band_edges(h.rate, h.n, i, h.v1))
+            .collect();
+        let windows = (0..=shift).map(|i| aac::window(h.n >> i, false)).collect();
+        Self {
+            compact_noise: false,
+            probe_at: None,
+            alternate: Vec::new(),
+            book: h.book(),
+            noise: h.noise(),
+            lsp: h.flags & 1 == 0,
+            n: h.n,
+            channels: h.channels,
+            rate: h.rate,
+            stride: h.stride,
+            frames: index.frames,
+            starts: index.starts,
+            header_bits: index.header_bits,
+            v1: h.v1,
+            bands,
+            windows,
+            size_bits: shift.checked_ilog2().map_or(0, |n| n as usize + 1),
+            checkpoints: Default::default(),
+        }
     }
 }
 

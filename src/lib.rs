@@ -450,24 +450,4 @@ impl Media {
             }
         }
     }
-    /// Append interleaved PCM in the usual channel order.
-    fn pcm(
-        &mut self,
-        data: &[u8],
-        r: usize,
-        c: usize,
-        bits: usize,
-        tag: usize,
-        big: bool,
-    ) -> Option<()> {
-        if !(1..=64).contains(&c) {
-            return None;
-        }
-        let format = pcm::Format::new(r, bits, tag, big, &mix::mask_order(0, c))?;
-        if !data.len().is_multiple_of(format.stride) {
-            return None;
-        }
-        self.rate = r as u32;
-        format.decode(data, &mut self.samples)
-    }
 }

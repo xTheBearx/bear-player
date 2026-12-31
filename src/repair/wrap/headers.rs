@@ -2,6 +2,21 @@
 
 use super::*;
 
+fn track_list(list: &[u8], web: bool, info: &[u8]) -> Option<Front> {
+    let raw: Vec<_> = mkv::entries(list)
+        .into_iter()
+        .map(|(i, e)| (i, e.to_vec()))
+        .collect();
+    if raw.is_empty() {
+        return None;
+    }
+    let tracks = matroska::element(0x1654ae6b, &[list]);
+    Some(Front {
+        bytes: [matroska::start(web, info), tracks].concat(),
+        raw,
+        ..Front::default()
+    })
+}
 /// Matroska: everything up to the first cluster, or the track list alone.
 pub(super) fn matroska_front(input: &mut Input, pos: u64) -> Option<Front> {
     let mut at = pos;
@@ -22,20 +37,7 @@ pub(super) fn matroska_front(input: &mut Input, pos: u64) -> Option<Front> {
             }
             0x1549a966 if n < 1 << 16 => info = input.get(body, n)?.to_vec(),
             0x1654ae6b if n < 16 << 20 => {
-                let list = input.get(body, n)?.to_vec();
-                let raw: Vec<_> = mkv::entries(&list)
-                    .into_iter()
-                    .map(|(i, e)| (i, e.to_vec()))
-                    .collect();
-                if raw.is_empty() {
-                    return None;
-                }
-                let tracks = matroska::element(0x1654ae6b, &[&list]);
-                return Some(Front {
-                    bytes: [matroska::start(web, &info), tracks].concat(),
-                    raw,
-                    ..Front::default()
-                });
+                return track_list(input.get(body, n)?, web, &info);
             }
             0x1f43b675 => return None,
             _ => (),
@@ -138,18 +140,21 @@ pub(super) fn parse(input: &mut Input, shape: Shape) -> Option<Layout> {
         }),
     }?;
     for t in &mut l.tracks {
-        // Packets without a time follow the one before.
-        let step = if t.fps > 0. { 1. / t.fps } else { 0. };
-        let mut next = 0.;
-        for p in &mut t.packets {
-            if p.time.is_nan() {
-                p.time = next
-            }
-            let long = if p.length > 0. { p.length as f64 } else { step };
-            next = p.time + long
-        }
+        fill_times(t);
     }
     Some(l)
+}
+fn fill_times(t: &mut Track) {
+    // Packets without a time follow the one before.
+    let step = if t.fps > 0. { 1. / t.fps } else { 0. };
+    let mut next = 0.;
+    for p in &mut t.packets {
+        if p.time.is_nan() {
+            p.time = next
+        }
+        let long = if p.length > 0. { p.length as f64 } else { step };
+        next = p.time + long
+    }
 }
 /// Find other data in a stream by the lack of start codes and note that
 /// something is missing there.

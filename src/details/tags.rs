@@ -6,19 +6,23 @@ type Tags = Vec<(String, String)>;
 type Codecs = Vec<(usize, String)>;
 
 fn id3_name(id: &[u8]) -> &'static str {
-    match id {
-        b"TIT2" => "Title",
-        b"TPE1" => "Artist",
-        b"TALB" => "Album",
-        b"TRCK" => "Track",
-        b"TYER" | b"TDRC" => "Date",
-        b"TCON" => "Genre",
-        b"TSSE" => "Encoder",
-        b"TENC" => "Encoded by",
-        b"TCOM" => "Composer",
-        b"TCOP" => "Copyright",
-        _ => "",
-    }
+    const ID3_NAMES: [(&[u8; 4], &str); 11] = [
+        (b"TIT2", "Title"),
+        (b"TPE1", "Artist"),
+        (b"TALB", "Album"),
+        (b"TRCK", "Track"),
+        (b"TYER", "Date"),
+        (b"TDRC", "Date"),
+        (b"TCON", "Genre"),
+        (b"TSSE", "Encoder"),
+        (b"TENC", "Encoded by"),
+        (b"TCOM", "Composer"),
+        (b"TCOP", "Copyright"),
+    ];
+    ID3_NAMES
+        .iter()
+        .find(|(key, _)| key.as_slice() == id)
+        .map_or("", |&(_, name)| name)
 }
 fn id3_text(kind: u8, text: &[u8]) -> String {
     match kind {
@@ -233,4 +237,11 @@ fn wide_tags_ignore_partial_code_units_and_stop_at_terminators() {
         None
     );
     assert_eq!(tags, [("Title".into(), "A".into())]);
+}
+
+#[test]
+fn id3_years_and_dates_are_synonyms() {
+    assert_eq!(id3_name(b"TYER"), "Date");
+    assert_eq!(id3_name(b"TDRC"), "Date");
+    assert_eq!(id3_name(b"TIT"), "");
 }

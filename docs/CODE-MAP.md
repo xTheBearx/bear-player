@@ -248,6 +248,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/camera/mod.rs`](../src/camera/mod.rs) | Formats of cameras and editing systems. |
 | [`src/camera/prores.rs`](../src/camera/prores.rs) | Apple ProRes after SMPTE RDD 36: the 4:2:2 profiles with ten bits and 4:4:4 with twelve. |
 | [`src/camera/vc3/books.rs`](../src/camera/vc3/books.rs) | VC-3 lookup tables and prefix decoding for runs and coefficients. |
+| [`src/camera/vc3/header.rs`](../src/camera/vc3/header.rs) | VC-3 compression identifiers and picture header fields. |
 | [`src/camera/vc3.rs`](../src/camera/vc3.rs) | VC-3 after SMPTE ST 2019-1, known as Avid DNxHD and DNxHR. |
 | [`src/chapters.rs`](../src/chapters.rs) | Read chapter markers and names from media containers. |
 | [`src/codec/audio.rs`](../src/codec/audio.rs) | Sound decoder selection, audio packets and state after seeking. |
@@ -784,10 +785,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/wrap/pictures.rs`](../src/repair/wrap/pictures.rs) | Reconstruct video descriptions for packets that lost their container header. |
 | [`src/repair/wrap/preview.rs`](../src/repair/wrap/preview.rs) | Read a bounded sample from a recording that lost its track headers. |
 | [`src/repair/wrap/segments.rs`](../src/repair/wrap/segments.rs) | Split damaged timelines, verify picture settings and rebase tracks in each clip. |
+| [`src/repair/wrap/selection.rs`](../src/repair/wrap/selection.rs) | Prefer a usable original header, then a matching nearby file, then inferred settings. |
 | [`src/repair/wrap/streams.rs`](../src/repair/wrap/streams.rs) | Collect packet locations and timestamps when original stream headers are absent. |
 | [`src/repair/wrap.rs`](../src/repair/wrap.rs) | Collect what is left of files that mark their packets: transport and program streams, Matroska, AVI and Flash files, and bare streams. |
 | [`src/repair.rs`](../src/repair.rs) | Give a movie file whose index was never written a new one, and collect what is left of a file that was damaged in other ways. |
 | [`src/rtcp.rs`](../src/rtcp.rs) | RFC 3550 sections 6.4 and 6.5. |
+| [`src/rtp/playback.rs`](../src/rtp/playback.rs) | Read audio and picture buffers from the active network session. |
 | [`src/rtp/session.rs`](../src/rtp/session.rs) | RTSP session negotiation and interleaved transport setup. |
 | [`src/rtp/tests.rs`](../src/rtp/tests.rs) | RTP packet reorder, wraparound and timeout regressions. |
 | [`src/rtp.rs`](../src/rtp.rs) | RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams. |
@@ -932,6 +935,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/wma/block.rs`](../src/wma/block.rs) | WMA Standard block gains, scale envelopes and spectral reconstruction. |
 | [`src/wma/envelope.rs`](../src/wma/envelope.rs) | Reconstruct spectral envelopes from the transmitted LSP coordinates. |
 | [`src/wma/packets.rs`](../src/wma/packets.rs) | Choose a packet layout and probe activity without advancing playback. |
+| [`src/wma/playback.rs`](../src/wma/playback.rs) | Decode a seek range from the closest WMA Standard history checkpoint. |
 | [`src/wma/setup.rs`](../src/wma/setup.rs) | WMA Standard header options and packet index construction. |
 | [`src/wma/tests.rs`](../src/wma/tests.rs) | Header, reservoir and exponent checks for WMA Standard. |
 | [`src/wma.rs`](../src/wma.rs) | WMA Standard blocks. |
@@ -942,6 +946,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/wmalossless.rs`](../src/wmalossless.rs) | Lossless frames use the WMA Professional packet index but contribute samples immediately, without a transform window or a priming frame. |
 | [`src/wmapro/block.rs`](../src/wmapro/block.rs) | WMA Professional spectrum decoding and gain reconstruction for one block. |
 | [`src/wmapro/coupling.rs`](../src/wmapro/coupling.rs) | Group channel coupling and read the corresponding transform matrices. |
+| [`src/wmapro/format.rs`](../src/wmapro/format.rs) | Validate WAVE format fields before allocating transform and packet data. |
 | [`src/wmapro/frames.rs`](../src/wmapro/frames.rs) | Parse window sequences, trims and transform frames. |
 | [`src/wmapro/index.rs`](../src/wmapro/index.rs) | WMA Professional and Lossless frame indexing across packet boundaries. |
 | [`src/wmapro/playback.rs`](../src/wmapro/playback.rs) | Collect split WMA Professional frames and decode a seek range. |

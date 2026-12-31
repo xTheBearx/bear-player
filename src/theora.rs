@@ -43,27 +43,27 @@ struct Tree {
     quick: Vec<(i16, u8)>,
 }
 const QUICK: usize = 9;
+fn grow(
+    nodes: &mut Vec<[i16; 2]>,
+    leaf: &mut dyn FnMut() -> Option<i16>,
+    depth: usize,
+) -> Option<i16> {
+    if depth > 32 || nodes.len() > 31 {
+        return None;
+    }
+    if let Some(token) = leaf() {
+        return Some(-1 - token);
+    }
+    let at = nodes.len();
+    nodes.push([0; 2]);
+    for i in 0..2 {
+        nodes[at][i] = grow(nodes, leaf, depth + 1)?
+    }
+    Some(at as i16)
+}
 impl Tree {
     /// `leaf` tells whether a code ends here and its token.
     fn new(mut leaf: impl FnMut() -> Option<i16>) -> Option<Self> {
-        fn grow(
-            nodes: &mut Vec<[i16; 2]>,
-            leaf: &mut dyn FnMut() -> Option<i16>,
-            depth: usize,
-        ) -> Option<i16> {
-            if depth > 32 || nodes.len() > 31 {
-                return None;
-            }
-            if let Some(token) = leaf() {
-                return Some(-1 - token);
-            }
-            let at = nodes.len();
-            nodes.push([0; 2]);
-            for i in 0..2 {
-                nodes[at][i] = grow(nodes, leaf, depth + 1)?
-            }
-            Some(at as i16)
-        }
         let mut nodes = vec![];
         let root = grow(&mut nodes, &mut leaf, 0)?;
         let quick = (0..1 << QUICK).map(|bits: usize| {
@@ -113,18 +113,22 @@ struct Setup {
     matrices: Vec<[u16; 64]>,
     trees: Vec<Tree>,
 }
+
+fn prefixed(private: &[u8]) -> Option<[&[u8]; 3]> {
+    let mut rest = private;
+    let mut next = || {
+        let n = u16::from_be_bytes([*rest.first()?, *rest.get(1)?]) as usize;
+        let packet = rest.get(2..2 + n)?;
+        rest = &rest[2 + n..];
+        Some(packet)
+    };
+    Some([next()?, next()?, next()?])
+}
 /// The three packets of a Theora header, joined as in Matroska.
 pub(crate) fn headers(private: &[u8]) -> Option<[&[u8]; 3]> {
     // Other containers put a length of two bytes before each packet.
     if private.starts_with(&[0, 42]) {
-        let mut rest = private;
-        let mut next = || {
-            let n = u16::from_be_bytes([*rest.first()?, *rest.get(1)?]) as usize;
-            let packet = rest.get(2..2 + n)?;
-            rest = &rest[2 + n..];
-            Some(packet)
-        };
-        return Some([next()?, next()?, next()?]);
+        return prefixed(private);
     }
     if *private.first()? != 2 {
         return None;
@@ -212,38 +216,51 @@ pub(crate) fn key(data: &[u8], old: bool) -> bool {
 /// Reference picture of a coding mode: none, the last or the golden one.
 const REFERENCE: [u8; 8] = [1, 0, 1, 1, 1, 2, 2, 1];
 const FOUR: u8 = 7;
-/// Decode a string of flags stored as run lengths.
-fn runs(
-    r: &mut Reader,
-    n: usize,
-    long: bool,
-    old: bool,
-    mut put: impl FnMut(usize, bool),
-) -> Option<()> {
-    let mut done = 0;
-    if n == 0 {
-        return Some(());
-    }
-    let mut bit = r.flag();
-    loop {
-        let run = if long {
-            let k = r.ones(6);
-            [1, 2, 4, 6, 10, 18, 34][k] + r.get([0, 1, 1, 2, 3, 4, 12][k])
+
+impl Reader<'_> {
+    fn run_length(&mut self, long: bool) -> usize {
+        if long {
+            let k = self.ones(6);
+            [1, 2, 4, 6, 10, 18, 34][k] + self.get([0, 1, 1, 2, 3, 4, 12][k])
         } else {
-            let k = r.ones(5);
-            [1, 3, 5, 7, 11, 15][k] + r.get([1, 1, 1, 2, 2, 4][k])
-        };
-        if run > n - done {
-            return None;
+            let k = self.ones(5);
+            [1, 3, 5, 7, 11, 15][k] + self.get([1, 1, 1, 2, 2, 4][k])
         }
-        for i in done..done + run {
-            put(i, bit)
+    }
+    fn next_bit(&mut self, run: usize, old: bool, bit: bool) -> bool {
+        if run == 4129 && !old {
+            self.flag()
+        } else {
+            !bit
         }
-        done += run;
-        if done == n {
+    }
+    /// Decode a string of flags stored as run lengths.
+    fn runs(
+        &mut self,
+        n: usize,
+        long: bool,
+        old: bool,
+        mut put: impl FnMut(usize, bool),
+    ) -> Option<()> {
+        let mut done = 0;
+        if n == 0 {
             return Some(());
         }
-        bit = if run == 4129 && !old { r.flag() } else { !bit }
+        let mut bit = self.flag();
+        loop {
+            let run = self.run_length(long);
+            if run > n - done {
+                return None;
+            }
+            for i in done..done + run {
+                put(i, bit)
+            }
+            done += run;
+            if done == n {
+                return Some(());
+            }
+            bit = self.next_bit(run, old, bit);
+        }
     }
 }
 impl Decoder {
@@ -309,11 +326,9 @@ impl Decoder {
         }
         m.picture_sized(out.into(), 8, s.chroma, signal, (w, h))
     }
-    fn decode(&mut self, data: &[u8]) -> Option<()> {
+
+    fn frame_type(&self, r: &mut Reader) -> Option<(bool, Vec<usize>)> {
         let s = self.setup.as_ref()?;
-        let map = &self.map;
-        let mut r = Reader(Bits::new(data));
-        let r = &mut r;
         // Headers have the first bit set.
         if !s.old && r.flag() {
             return None;
@@ -326,8 +341,14 @@ impl Decoder {
         while !s.old && q.len() < 3 && r.flag() {
             q.push(r.get(6))
         }
+
+        self.validate_frame(r, intra, s.old)?;
+        Some((intra, q))
+    }
+
+    fn validate_frame(&self, r: &mut Reader, intra: bool, old: bool) -> Option<()> {
         if intra {
-            if s.old {
+            if old {
                 // Sizes in macroblocks and the version.
                 r.get(13);
             }
@@ -337,29 +358,30 @@ impl Decoder {
         } else if self.last.is_none() || self.golden.is_none() {
             return None;
         }
-        self.coded.fill(intra);
-        self.modes.fill(intra as u8);
-        if !intra {
-            let n = map.supers.len() - 1;
-            let mut partly = vec![false; n];
-            runs(r, n, true, s.old, |i, v| partly[i] = v)?;
-            let whole: Vec<usize> = (0..n).filter(|&i| !partly[i]).collect();
-            let blocks = |i: usize| map.supers[i] as usize..map.supers[i + 1] as usize;
-            let coded = &mut self.coded;
-            runs(r, whole.len(), true, s.old, |i, v| {
-                for &b in &map.order[blocks(whole[i])] {
-                    coded[b as usize] = v
-                }
-            })?;
-            let some: Vec<u32> = (0..n)
-                .filter(|&i| partly[i])
-                .flat_map(|i| map.order[blocks(i)].iter().copied())
-                .collect();
-            runs(r, some.len(), false, s.old, |i, v| {
-                coded[some[i] as usize] = v
-            })?;
-            self.motion(r)?
-        }
+        Some(())
+    }
+    fn coded_blocks(&mut self, r: &mut Reader) -> Option<()> {
+        let s = self.setup.as_ref()?;
+        let map = &self.map;
+        let n = map.supers.len() - 1;
+        let mut partly = vec![false; n];
+        r.runs(n, true, s.old, |i, v| partly[i] = v)?;
+        let whole: Vec<usize> = (0..n).filter(|&i| !partly[i]).collect();
+        let blocks = |i: usize| map.supers[i] as usize..map.supers[i + 1] as usize;
+        let coded = &mut self.coded;
+        r.runs(whole.len(), true, s.old, |i, v| {
+            for &b in &map.order[blocks(whole[i])] {
+                coded[b as usize] = v
+            }
+        })?;
+        let some: Vec<u32> = (0..n)
+            .filter(|&i| partly[i])
+            .flat_map(|i| map.order[blocks(i)].iter().copied())
+            .collect();
+        r.runs(some.len(), false, s.old, |i, v| coded[some[i] as usize] = v)?;
+        self.motion(r)
+    }
+    fn quantizers(&mut self, r: &mut Reader, q: &[usize]) -> Option<Vec<u32>> {
         let s = self.setup.as_ref()?;
         let map = &self.map;
         let order = map.order.iter().copied();
@@ -372,10 +394,23 @@ impl Decoder {
                 .filter(|&b| self.levels[b as usize] == level)
                 .collect();
             let levels = &mut self.levels;
-            runs(r, part.len(), true, s.old, |i, v| {
+            r.runs(part.len(), true, s.old, |i, v| {
                 levels[part[i] as usize] += v as u8
             })?
         }
+        Some(list)
+    }
+    fn decode(&mut self, data: &[u8]) -> Option<()> {
+        let mut r = Reader(Bits::new(data));
+        let r = &mut r;
+
+        let (intra, q) = self.frame_type(r)?;
+        self.coded.fill(intra);
+        self.modes.fill(intra as u8);
+        if !intra {
+            self.coded_blocks(r)?;
+        }
+        let list = self.quantizers(r, &q)?;
         self.tokens(r, &list)?;
         // A little beyond the end is harmless, more means damage.
         if r.0.pos > data.len() * 8 + 64 {

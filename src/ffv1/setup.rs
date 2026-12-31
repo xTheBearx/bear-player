@@ -62,26 +62,35 @@ impl Header<'_, '_> {
         }
         Some((coder, Steps::new(&delta)))
     }
+    fn depth(&mut self, version: usize) -> Option<usize> {
+        let depth = match version {
+            0 => 0,
+            _ => self.number()?,
+        };
+        Some(if depth == 0 { 8 } else { depth })
+    }
+    fn supported(
+        coder: usize,
+        depth: usize,
+        (rgb, chroma): (bool, bool),
+        shift: [usize; 2],
+    ) -> bool {
+        coder <= 2
+            && (8..=16).contains(&depth)
+            && shift.iter().all(|&s| s <= 2)
+            && (!rgb || chroma && shift == [0; 2])
+    }
     fn format(&mut self, version: usize, coder: usize, steps: Steps) -> Option<Setup> {
         let rgb = match self.number()? {
             0 => false,
             1 => true,
             _ => return None,
         };
-        let depth = match version {
-            0 => 0,
-            _ => self.number()?,
-        };
-        let depth = if depth == 0 { 8 } else { depth };
+        let depth = self.depth(version)?;
         let chroma = self.r.bit(&mut self.s[0], &self.plain);
         let shift = [self.number()?, self.number()?];
         let alpha = self.r.bit(&mut self.s[0], &self.plain);
-
-        if coder > 2
-            || !(8..=16).contains(&depth)
-            || shift.iter().any(|&s| s > 2)
-            || rgb && (!chroma || shift != [0; 2])
-        {
+        if !Self::supported(coder, depth, (rgb, chroma), shift) {
             return None;
         }
         Some(Setup {

@@ -2,6 +2,17 @@
 
 use super::*;
 
+const FPS: [f64; 9] = [
+    25.,
+    24000. / 1001.,
+    24.,
+    25.,
+    30000. / 1001.,
+    30.,
+    50.,
+    60000. / 1001.,
+    60.,
+];
 impl Decoder {
     pub(super) fn header(&mut self, m: &mut Media, id: u8, b: &mut Bits) -> Option<()> {
         match id {
@@ -33,18 +44,7 @@ impl Decoder {
         let w = b.get(12)?;
         let h = b.get(12)?;
         b.skip(4)?;
-        let fps = *[
-            25.,
-            24000. / 1001.,
-            24.,
-            25.,
-            30000. / 1001.,
-            30.,
-            50.,
-            60000. / 1001.,
-            60.,
-        ]
-        .get(b.get(4)?)?;
+        let fps = *FPS.get(b.get(4)?)?;
         b.skip(30)?;
         let s = Sequence {
             w,

@@ -62,15 +62,22 @@ impl Frame {
             }
         }
     }
-    pub(super) fn picture(self, d: &Decoder) -> Picture {
+    fn rgb(&self, d: &Decoder) -> bool {
+        let p = &self.parts;
+        let named = p.len() == 3 && (p[0].id, p[1].id, p[2].id) == (b'R', b'G', b'B');
+        p.len() >= 3 && (d.adobe == Some(0) && !d.jfif || named)
+    }
+    fn picture_planes(
+        &self,
+        d: &Decoder,
+        direct: Option<color::Chroma>,
+    ) -> (Vec<u8>, color::Chroma) {
         use color::Chroma::*;
         let (w, h) = self.output_size();
         let bytes = if self.depth == 8 { 1 } else { 2 };
         let p = &self.parts;
 
-        let direct = self.direct_chroma();
-        let named = p.len() == 3 && (p[0].id, p[1].id, p[2].id) == (b'R', b'G', b'B');
-        let rgb = p.len() >= 3 && (d.adobe == Some(0) && !d.jfif || named);
+        let rgb = self.rgb(d);
         let mut chroma = direct.unwrap_or(if p.len() < 3 { Mono } else { C444 });
         let mut planes = Vec::with_capacity(w * h * 3 * bytes);
         let order: &[usize] = match (chroma, rgb) {
@@ -85,20 +92,35 @@ impl Frame {
         if rgb && chroma == C444 {
             chroma = Rgb
         }
+        if p.len() == 4 && self.depth == 8 {
+            self.black(d, &mut planes, (&mut chroma, rgb), direct)
+        }
+        (planes, chroma)
+    }
+    fn black(
+        &self,
+        d: &Decoder,
+        planes: &mut [u8],
+        (chroma, rgb): (&mut color::Chroma, bool),
+        direct: Option<color::Chroma>,
+    ) {
+        let (w, h) = self.output_size();
         // Four components are cyan, magenta, yellow and black, which Adobe
         // stores inverted, and the first three possibly as luma and chroma.
-        if p.len() == 4 && self.depth == 8 {
-            let mut black = vec![];
-            self.plane(&p[3], direct, true, &mut black);
-            if d.adobe != Some(2) {
-                chroma = Rgb;
-                if !rgb {
-                    planes.rotate_left(w * h)
-                }
+        let mut black = vec![];
+        self.plane(&self.parts[3], direct, true, &mut black);
+        if d.adobe != Some(2) {
+            *chroma = color::Chroma::Rgb;
+            if !rgb {
+                planes.rotate_left(w * h)
             }
-
-            apply_black(&mut planes, &black, w * h, d.adobe);
         }
+
+        apply_black(planes, &black, w * h, d.adobe);
+    }
+    pub(super) fn picture(self, d: &Decoder) -> Picture {
+        let (w, h) = self.output_size();
+        let (planes, chroma) = self.picture_planes(d, self.direct_chroma());
         Picture {
             w,
             h,
@@ -158,6 +180,17 @@ impl Picture {
             }
         })
     }
+    fn expand_411(&mut self) {
+        let (w, h) = (self.w, self.h);
+        let bytes = if self.depth == 8 { 1 } else { 2 };
+        let mut out = self.planes[..w * h * bytes].to_vec();
+        for row in self.planes[w * h * bytes..].chunks(w.div_ceil(4) * bytes) {
+            for x in 0..w {
+                out.extend_from_slice(&row[x / 4 * bytes..][..bytes])
+            }
+        }
+        (self.planes, self.chroma) = (out, color::Chroma::C444)
+    }
     /// Turn the picture as its camera was held.
     pub(in super::super) fn upright(&mut self) {
         use color::Chroma::*;
@@ -167,15 +200,7 @@ impl Picture {
         }
         let turned = kind > 4;
         if turned && self.chroma == C411 {
-            let (w, h) = (self.w, self.h);
-            let bytes = if self.depth == 8 { 1 } else { 2 };
-            let mut out = self.planes[..w * h * bytes].to_vec();
-            for row in self.planes[w * h * bytes..].chunks(w.div_ceil(4) * bytes) {
-                for x in 0..w {
-                    out.extend_from_slice(&row[x / 4 * bytes..][..bytes])
-                }
-            }
-            (self.planes, self.chroma) = (out, C444)
+            self.expand_411();
         }
         let (size, chroma) = if turned {
             let chroma = match self.chroma {
@@ -204,4 +229,33 @@ impl Picture {
         };
         m.picture(&self.planes, self.depth, self.chroma, signal)
     }
+}
+
+pub(super) fn join_fields(
+    mut first: Picture,
+    second: Option<Picture>,
+    polarity: u8,
+    lines: usize,
+) -> Picture {
+    // Odd lines, counted from zero, are the first polarity.
+    let bottom = usize::from(polarity == 1);
+    let bytes = if first.depth == 8 { 1 } else { 2 };
+    let mut planes = vec![];
+    let mut start = 0;
+    first.damaged |= second.as_ref().is_none_or(|b| b.damaged);
+    let sizes = first.sizes();
+    first.h = 2 * lines;
+    for ((w, h), (_, rows)) in sizes.into_iter().zip(first.sizes()) {
+        let line = w * bytes;
+        for y in 0..rows {
+            let from = match &second {
+                Some(b) if y % 2 != bottom => b,
+                _ => &first,
+            };
+            planes.extend_from_slice(&from.planes[start + y / 2 * line..][..line])
+        }
+        start += h * line
+    }
+    first.planes = planes;
+    first
 }

@@ -37,7 +37,7 @@ impl Job<'_> {
                 continue;
             }
             seen |= picture;
-            let Some(output) = target(s, i, front, shape, size) else {
+            let Some(output) = target(s, i, (front, shape), size) else {
                 continue;
             };
             if output.codec == Codec::Hevc {
@@ -186,6 +186,15 @@ mod tests {
         crate::repair::wrap::headers::matroska_front(&mut input, 0).unwrap()
     }
 
+    fn picture_block() -> matroska::Block {
+        matroska::Block {
+            track: 1,
+            time: 0.,
+            length: 0.04,
+            flags: 128,
+            picture: true,
+        }
+    }
     #[test]
     fn both_copies_keep_their_audio_and_video_dimensions() {
         let low = include_str!("../../../tests/fixtures/ultrafast-8.hevc.b64");
@@ -202,18 +211,7 @@ mod tests {
         let writers = files.writers(false, &targets).unwrap();
         assert_eq!(writers.len(), 2);
         for mut writer in writers {
-            writer
-                .add(
-                    matroska::Block {
-                        track: 1,
-                        time: 0.,
-                        length: 0.04,
-                        flags: 128,
-                        picture: true,
-                    },
-                    &[0; 8],
-                )
-                .unwrap();
+            writer.add(picture_block(), &[0; 8]).unwrap();
             writer.finish().unwrap();
         }
         let main = header(&files.main);

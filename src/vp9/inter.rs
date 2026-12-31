@@ -138,7 +138,12 @@ pub fn predict(
                     let filters =
                         mv.map(|v| Some(v as usize & 15).filter(|&v| v > 0).map(|v| &filter[v]));
                     let mv = mv.map(|v| v >> 4);
-                    mc::put(source, limits, out, place, mv, filters, &mut buffers.plain);
+                    mc::put(
+                        (source, limits),
+                        out,
+                        (place, mv, filters),
+                        &mut buffers.plain,
+                    );
                 } else {
                     let luma = [x << sx, y << sy];
 
@@ -223,9 +228,9 @@ impl Sampling<'_> {
             let f = &filter[at as usize & 15];
             let src = &b.tall[(at >> 4) as usize * ROW..];
             if p.second {
-                across::<1>(src, ROW, f, &mut o[..w], p.max);
+                across::<1>((src, ROW), f, &mut o[..w], p.max);
             } else {
-                across::<0>(src, ROW, f, &mut o[..w], p.max);
+                across::<0>((src, ROW), f, &mut o[..w], p.max);
             }
         }
     }

@@ -884,9 +884,11 @@ the latest single-file or batch reports. Queue repair runs one worker
 at a time on a snapshot of unique local paths. Stopping cancels the
 active job and skips pending items. Playback and the queue stay intact.
 
-The library entry point `repair` keeps automatic selection. Use
-`repair_with_depth` with `RepairOptions` for the depth policy, progress
-callback and cancellation flag. `RepairResult` exposes output paths,
+Both Rust library entry points take a `RepairOptions` value. When updating
+a call to `repair`, replace its last two arguments with
+`RepairOptions::automatic(cancel, report)` for the same automatic depth
+selection. The function still returns the output path and summary.
+Use `repair_with_depth` to obtain the full report. `RepairResult` exposes output paths,
 evidence, estimated unused input bytes, `confidence`, `uncertain`,
 `can_compare` and verification statistics. Only a matching picture hash
 earns **Verified** for the depth. **Inferred** includes preserved settings

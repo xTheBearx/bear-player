@@ -21,21 +21,24 @@ impl Decoder {
         let old = private.len() < 4 || bits & 7 != 0 && bits != 12;
 
         if old {
-            (d.guess, d.decorrelate) = match bits & 7 {
-                2 => (Guess::Left, true),
-                3 => (Guess::Plane, bits >= 24),
-                4 => (Guess::Median, false),
-                _ => (Guess::Left, false),
-            };
-            d.packed_order(bits, bits & !7)?;
-            d.codes = Codes::legacy(d.rgb);
+            d.legacy(bits)?;
         } else {
             d.header(private, bits)?;
             d.tables(&private[4..])?;
         }
         Some(d)
     }
-
+    fn legacy(&mut self, bits: usize) -> Option<()> {
+        (self.guess, self.decorrelate) = match bits & 7 {
+            2 => (Guess::Left, true),
+            3 => (Guess::Plane, bits >= 24),
+            4 => (Guess::Median, false),
+            _ => (Guess::Left, false),
+        };
+        self.packed_order(bits, bits & !7)?;
+        self.codes = Codes::legacy(self.rgb);
+        Some(())
+    }
     fn header(&mut self, private: &[u8], bits: usize) -> Option<()> {
         self.decorrelate = private[0] & 64 != 0;
         self.guess = match private[0] & 63 {
@@ -52,20 +55,24 @@ impl Decoder {
         self.fresh = private[2] & 64 != 0;
 
         if private[3] != 0 {
-            self.depth = (private[1] >> 4) as usize + 1;
-            self.shift = [private[1] as usize & 3, private[1] as usize >> 2 & 3];
-            self.rgb = private[2] & 1 == 0;
-            self.chroma = private[2] & 3 != 0;
-            self.alpha = private[2] & 4 != 0;
-            if self.depth < 8 || self.shift.iter().any(|&s| s > 2) {
-                return None;
-            }
+            self.planar_header(private)?;
         } else {
             let pixel = match private[1] {
                 0 => bits & !7,
                 value => value as usize,
             };
             self.packed_order(bits, pixel)?;
+        }
+        Some(())
+    }
+    fn planar_header(&mut self, private: &[u8]) -> Option<()> {
+        self.depth = (private[1] >> 4) as usize + 1;
+        self.shift = [private[1] as usize & 3, private[1] as usize >> 2 & 3];
+        self.rgb = private[2] & 1 == 0;
+        self.chroma = private[2] & 3 != 0;
+        self.alpha = private[2] & 4 != 0;
+        if self.depth < 8 || self.shift.iter().any(|&s| s > 2) {
+            return None;
         }
         Some(())
     }

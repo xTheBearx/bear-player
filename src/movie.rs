@@ -243,8 +243,7 @@ impl Movie {
         let length = self.duration(m);
         crate::details::layout(
             out,
-            &mut self.input,
-            &self.layout,
+            (&mut self.input, &self.layout),
             Some((m, length)),
             &self.missing,
         )

@@ -2,6 +2,7 @@
 // JPEG arrangements of AVI and QuickTime.
 use super::{Media, color, idct};
 mod picture;
+use picture::join_fields;
 mod preview;
 mod region;
 mod scan;
@@ -213,25 +214,35 @@ impl Decoder {
                 return None;
             };
             pos += d.len() + 2;
-            match code {
-                0xdb => self.quantizers(d)?,
-                0xc4 => self.huffman(d)?,
-                0xdd => self.interval = word(d, 0)?,
-                0xc0..=0xc2 if frame.parts.is_empty() => {
-                    frame.progressive = code == 0xc2;
-                    frame.header(d, data, (hint, self))?
-                }
-                // Lossless, differential and arithmetic modes.
-                0xc0..=0xcf => return None,
-                0xda => {
-                    pos = self.scan(&mut frame, d, data, pos)?;
-                    frame.seen = true
-                }
-                0xe0..=0xef | 0xfe => self.application(code, d),
-                _ => (),
-            }
+            pos = self.segment(&mut frame, (code, d), (data, hint), pos)?;
         }
         frame.seen.then_some((frame, pos))
+    }
+    fn segment(
+        &mut self,
+        frame: &mut Frame,
+        (code, d): (u8, &[u8]),
+        (data, hint): (&[u8], usize),
+        mut pos: usize,
+    ) -> Option<usize> {
+        match code {
+            0xdb => self.quantizers(d)?,
+            0xc4 => self.huffman(d)?,
+            0xdd => self.interval = word(d, 0)?,
+            0xc0..=0xc2 if frame.parts.is_empty() => {
+                frame.progressive = code == 0xc2;
+                frame.header(d, data, (hint, self))?
+            }
+            // Lossless, differential and arithmetic modes.
+            0xc0..=0xcf => return None,
+            0xda => {
+                pos = self.scan(frame, d, data, pos)?;
+                frame.seen = true
+            }
+            0xe0..=0xef | 0xfe => self.application(code, d),
+            _ => (),
+        }
+        Some(pos)
     }
     fn quantizers(&mut self, mut d: &[u8]) -> Option<()> {
         while let Some(&id) = d.first() {
@@ -384,6 +395,15 @@ fn orientation(b: &[u8]) -> Option<usize> {
     let entry = (0..short(at)?).find(|i| short(at + 2 + 12 * i) == Some(0x112))?;
     short(at + 2 + 12 * entry + 8).filter(|v| (1..=8).contains(v))
 }
+
+fn escape(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &v in bytes {
+        out.push(v);
+        if v == 255 {
+            out.push(0)
+        }
+    }
+}
 // QuickTime format B stores offsets of the segments in front, without their
 // markers, and does not escape the coded data. Restore the usual form.
 fn format_b(data: &[u8]) -> Option<Vec<u8>> {
@@ -405,12 +425,7 @@ fn format_b(data: &[u8]) -> Option<Vec<u8>> {
                 out.extend(part.get(at..at + word(part, at)?)?)
             }
         }
-        for &v in part.get(long(start + 36)?..)? {
-            out.push(v);
-            if v == 255 {
-                out.push(0)
-            }
-        }
+        escape(&mut out, part.get(long(start + 36)?..)?);
         out.extend([255, 217]);
         let next = long(start + 16)?;
         if next == 0 {
@@ -433,7 +448,7 @@ pub(super) fn decode(data: &[u8], height: usize) -> Option<Picture> {
     let (mut a, end) = d.image(data, height)?;
     a.finish();
     let (lines, polarity) = (a.h, d.polarity);
-    let mut first = a.picture(&d);
+    let first = a.picture(&d);
     if lines >= height * 3 / 4 {
         return Some(first);
     }
@@ -448,27 +463,7 @@ pub(super) fn decode(data: &[u8], height: usize) -> Option<Picture> {
     }
     let second = second
         .filter(|b| (b.w, b.h, b.chroma, b.depth) == (first.w, lines, first.chroma, first.depth));
-    // Odd lines, counted from zero, are the first polarity.
-    let bottom = usize::from(polarity == 1);
-    let bytes = if first.depth == 8 { 1 } else { 2 };
-    let mut planes = vec![];
-    let mut start = 0;
-    first.damaged |= second.as_ref().is_none_or(|b| b.damaged);
-    let sizes = first.sizes();
-    first.h = 2 * lines;
-    for ((w, h), (_, rows)) in sizes.into_iter().zip(first.sizes()) {
-        let line = w * bytes;
-        for y in 0..rows {
-            let from = match &second {
-                Some(b) if y % 2 != bottom => b,
-                _ => &first,
-            };
-            planes.extend_from_slice(&from.planes[start + y / 2 * line..][..line])
-        }
-        start += h * line
-    }
-    first.planes = planes;
-    Some(first)
+    Some(join_fields(first, second, polarity, lines))
 }
 /// Decode one frame of a video.
 pub(super) fn frame(m: &mut Media, data: &[u8]) -> Option<()> {

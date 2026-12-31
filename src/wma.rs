@@ -74,29 +74,13 @@ fn grid(rate: usize, n: usize, v1: bool) -> Vec<usize> {
 // and a uniform spectrum. Other sizes use the frequency grid above.
 fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
     Some(match (rate, n) {
-        (44100 | 48000, 128) => &[4, 8, 12, 16, 20, 28, 36, 44, 56, 72, 92, 128],
-        (32000, 128) => &[4, 8, 16, 20, 24, 36, 52, 76, 96, 124, 128],
-        (22050 | 24000, 128) => &[4, 12, 16, 24, 32, 44, 64, 88, 112, 128],
-        (8000, 128) => &[
-            4, 8, 12, 16, 20, 24, 28, 36, 40, 48, 56, 64, 76, 88, 100, 116, 128,
-        ],
-        (44100, 1024) => &[
-            4, 8, 12, 20, 24, 28, 36, 44, 52, 60, 68, 80, 92, 108, 124, 148, 172, 204, 248, 296,
-            356, 440, 556, 720, 1024,
-        ],
+        (_, 128) => return edges_128(rate),
+        (_, 1024) => return edges_1024(rate),
         (44100 | 48000, 512) => &[
             4, 12, 20, 24, 36, 48, 56, 64, 88, 104, 124, 148, 180, 220, 280, 360, 512,
         ],
         (44100 | 48000, 256) => &[
             4, 12, 16, 24, 32, 36, 44, 52, 64, 76, 88, 112, 140, 180, 256,
-        ],
-        (48000, 1024) => &[
-            4, 8, 12, 16, 20, 28, 32, 40, 48, 56, 64, 72, 84, 100, 116, 136, 156, 188, 228, 272,
-            328, 404, 512, 660, 1024,
-        ],
-        (32000, 1024) => &[
-            8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 280, 340, 408,
-            492, 608, 768, 992, 1024,
         ],
         (32000, 512) => &[
             8, 12, 20, 28, 40, 56, 76, 100, 140, 172, 204, 248, 304, 384, 496, 512,
@@ -116,6 +100,36 @@ fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
         _ => return None,
     })
 }
+fn edges_128(rate: usize) -> Option<&'static [usize]> {
+    Some(match rate {
+        44100 | 48000 => &[4, 8, 12, 16, 20, 28, 36, 44, 56, 72, 92, 128],
+        32000 => &[4, 8, 16, 20, 24, 36, 52, 76, 96, 124, 128],
+        22050 | 24000 => &[4, 12, 16, 24, 32, 44, 64, 88, 112, 128],
+        8000 => &[
+            4, 8, 12, 16, 20, 24, 28, 36, 40, 48, 56, 64, 76, 88, 100, 116, 128,
+        ],
+        _ => return None,
+    })
+}
+
+fn edges_1024(rate: usize) -> Option<&'static [usize]> {
+    Some(match rate {
+        44100 => &[
+            4, 8, 12, 20, 24, 28, 36, 44, 52, 60, 68, 80, 92, 108, 124, 148, 172, 204, 248, 296,
+            356, 440, 556, 720, 1024,
+        ],
+        48000 => &[
+            4, 8, 12, 16, 20, 28, 32, 40, 48, 56, 64, 72, 84, 100, 116, 136, 156, 188, 228, 272,
+            328, 404, 512, 660, 1024,
+        ],
+        32000 => &[
+            8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 280, 340, 408,
+            492, 608, 768, 992, 1024,
+        ],
+        _ => return None,
+    })
+}
+
 pub(crate) struct Track {
     book: usize,
     noise: Option<usize>,
@@ -147,6 +161,27 @@ pub(crate) fn frame_samples(rate: usize, v1: bool) -> Option<usize> {
     })
 }
 mod packets;
+mod playback;
+
+fn overlap(out: &mut [[f64; 2]], block: &[[f64; 2]], left: &[f64], right: &[f64]) {
+    let n = block.len() / 2;
+    for (i, pair) in block.iter().enumerate() {
+        let (taper, j) = if i < n {
+            (left, i)
+        } else {
+            (right, 2 * n - 1 - i)
+        };
+        let start = (n - taper.len()) / 2;
+        if j < start {
+            continue;
+        }
+        let weight = taper.get(j - start).copied().unwrap_or(1.);
+        for c in 0..2 {
+            out[i][c] += pair[c] * weight
+        }
+    }
+}
+
 impl Track {
     /// The first sample that begins in the block with this byte.
     pub(crate) fn at(&self, byte: u64) -> Option<usize> {
@@ -188,21 +223,7 @@ impl Track {
             if render {
                 // Centre each taper on the overlap with the shorter neighbour.
                 let offset = pos + (self.n - n) / 2;
-                for (i, pair) in block.iter().enumerate() {
-                    let (taper, j) = if i < n {
-                        (left, i)
-                    } else {
-                        (right, 2 * n - 1 - i)
-                    };
-                    let start = (n - taper.len()) / 2;
-                    if j < start {
-                        continue;
-                    }
-                    let weight = taper.get(j - start).copied().unwrap_or(1.);
-                    for c in 0..2 {
-                        out[offset + i][c] += pair[c] * weight
-                    }
-                }
+                overlap(&mut out[offset..], &block, left, right);
             }
             h.sizes = Some((shift, next));
             pos += n;
@@ -216,7 +237,8 @@ impl Track {
         m: &mut Media,
         sample: usize,
     ) -> Option<()> {
-        self.range(r, base, m, sample / self.n, 16)
+        let first = sample / self.n;
+        self.range(r, base, m, first..first + 16)
     }
 
     fn checkpoint(&self, first: usize) -> (usize, History) {
@@ -239,88 +261,11 @@ impl Track {
                 .unwrap_or_default()
         }
     }
-    fn range(
-        &mut self,
-        r: &mut (impl Read + Seek),
-        base: u64,
-        m: &mut Media,
-        first: usize,
-        blocks: usize,
-    ) -> Option<()> {
-        if first >= self.frames - 1 {
-            return None;
-        }
-        m.rate = self.rate as u32;
-        m.origin = first * self.n;
-        m.samples.clear();
-
-        let (mut packet, mut history) = self.checkpoint(first);
-        let mut frame = if self.starts.is_empty() {
-            packet
-        } else {
-            self.starts[packet].0
-        };
-        let end = (first + 1 + blocks).min(self.frames);
-        let mut previous: Vec<[f64; 2]> = Vec::new();
-        let mut bytes = vec![0; self.stride];
-        let mut continuation = vec![0; self.stride];
-        let offset = packet;
-        r.seek(SeekFrom::Start(
-            base.checked_add((offset * self.stride) as u64)?,
-        ))
-        .ok()?;
-        while frame <= end {
-            crate::index::active()?;
-            if (self.size_bits > 0 || self.noise.is_some())
-                && packet.is_multiple_of(128)
-                && self.checkpoints.len() < 4096
-                && blocks < self.frames
-            {
-                self.checkpoints
-                    .entry(packet)
-                    .or_insert_with(|| history.clone());
-            }
-            if self.probe_at == Some(packet) && frame < self.frames {
-                let position = base.checked_add((packet * self.stride) as u64)?;
-                self.select_layout(r, packet, &history)?;
-                r.seek(SeekFrom::Start(position)).ok()?;
-            }
-            if !self.starts.is_empty() {
-                history.sizes = None
-            }
-            let (mut bits, next) = if frame < self.frames {
-                self.read_packet(r, packet, &mut bytes, &mut continuation)?
-            } else {
-                (Bits::new(&[]), frame + 1)
-            };
-            packet += 1;
-            while frame < next && frame <= end {
-                let current = if frame == self.frames {
-                    vec![[0.; 2]; self.n]
-                } else {
-                    self.frame(&mut bits, &mut history, frame > first)?
-                };
-                frame += 1;
-                if frame <= first + 1 {
-                    continue;
-                }
-                if !previous.is_empty() {
-                    for j in 0..self.n {
-                        m.samples.push(std::array::from_fn(|c| {
-                            (previous[self.n + j][c] + current[j][c]) as f32
-                        }));
-                    }
-                }
-                previous = current;
-            }
-        }
-        Some(())
-    }
 }
 pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
     let mut track = Track::new(fmt, audio.len() as u64, &mut Cursor::new(audio), 0)?;
     if track.count() > LIMIT / 8 {
         return None;
     }
-    track.range(&mut Cursor::new(audio), 0, m, 0, track.frames)
+    track.range(&mut Cursor::new(audio), 0, m, 0..track.frames)
 }

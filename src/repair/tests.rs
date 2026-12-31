@@ -2,6 +2,10 @@
 
 use super::*;
 
+fn automatic() -> RepairOptions<'static> {
+    RepairOptions::automatic(Default::default(), &|_| ())
+}
+
 #[test]
 fn sound_gets_a_new_index() {
     use crate::Media;
@@ -17,11 +21,11 @@ fn sound_gets_a_new_index() {
     data[..4].fill(0);
     std::fs::write(&damaged, &data).unwrap();
     assert!(Media::playback(&damaged).is_err());
-    let text = repair(&damaged, Some(&healthy), &out, Default::default(), &|_| ())
+    let text = repair(&damaged, Some(&healthy), &out, automatic())
         .unwrap()
         .1;
     assert!(text.starts_with("Repaired 0:0"), "{text}");
-    assert!(repair(&damaged, Some(&healthy), &out, Default::default(), &|_| ()).is_err());
+    assert!(repair(&damaged, Some(&healthy), &out, automatic()).is_err());
     let load = |p: &Path| {
         let mut input = open(p).unwrap();
         let t = mp4::model(&mut input).unwrap().1.remove(0).0;
@@ -54,9 +58,8 @@ fn without_index(file: &[u8]) -> Vec<u8> {
     data
 }
 
-#[test]
-fn pictures_are_found_behind_damage() {
-    let files = [
+fn damaged_recordings() -> [(Codec, &'static str); 2] {
+    [
         (
             Codec::Avc,
             include_str!("../../tests/fixtures/lost-h264.mp4.b64"),
@@ -65,14 +68,17 @@ fn pictures_are_found_behind_damage() {
             Codec::Hevc,
             include_str!("../../tests/fixtures/lost-hevc.mp4.b64"),
         ),
-    ];
-    for (codec, text) in files {
+    ]
+}
+#[test]
+fn pictures_are_found_behind_damage() {
+    for (codec, text) in damaged_recordings() {
         let file = crate::codec_tests::fixture(text);
         let folder = tempfile::tempdir().unwrap();
         let [damaged, out] = ["damaged.bin", "out.mp4"].map(|n| folder.path().join(n));
         let data = without_index(&file);
         std::fs::write(&damaged, &data).unwrap();
-        let (_, text) = repair(&damaged, None, &out, Default::default(), &|_| ()).unwrap();
+        let (_, text) = repair(&damaged, None, &out, automatic()).unwrap();
         assert!(
             text.contains("320 × 180 without sound, with guessed"),
             "{text}"
@@ -83,7 +89,15 @@ fn pictures_are_found_behind_damage() {
         // Nothing is written if the repair is cancelled.
         let stop = Arc::new(AtomicBool::new(true));
         let other = folder.path().join("other.mp4");
-        assert!(repair(&damaged, None, &other, stop, &|_| ()).is_err());
+        assert!(
+            repair(
+                &damaged,
+                None,
+                &other,
+                RepairOptions::automatic(stop, &|_| ())
+            )
+            .is_err()
+        );
         assert!(!other.exists());
     }
 }
@@ -92,6 +106,6 @@ fn noise_is_not_repaired() {
     let folder = tempfile::tempdir().unwrap();
     let [damaged, out] = ["damaged.mp4", "out.mp4"].map(|n| folder.path().join(n));
     std::fs::write(&damaged, noise(2_000_000)).unwrap();
-    assert!(repair(&damaged, None, &out, Default::default(), &|_| ()).is_err());
+    assert!(repair(&damaged, None, &out, automatic()).is_err());
     assert!(!out.exists() && !out.with_extension("mkv").exists());
 }

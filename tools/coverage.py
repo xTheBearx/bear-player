@@ -30,7 +30,8 @@ rustc, *args = sys.argv[1:]
 if "--crate-name" in args:
     crate = args[args.index("--crate-name") + 1]
     if crate in ("bear_player", "survey", "repair", "rgb", "seek"):
-        args.extend(["-C", "instrument-coverage"])
+        # Keep debug assertions and the same deadlines as ordinary playback.
+        args.extend(["-C", "instrument-coverage", "-C", "opt-level=1"])
 os.execvp(rustc, [rustc, *args])
 """
 

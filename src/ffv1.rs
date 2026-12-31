@@ -126,6 +126,10 @@ impl Mean {
         }
         let shift = 32 - bits;
         let out = (v + self.bias) << shift >> shift;
+        self.update(v);
+        Some(out)
+    }
+    fn update(&mut self, v: i32) {
         self.error += v.abs();
         self.drift += v;
         if self.count == 128 {
@@ -141,7 +145,6 @@ impl Mean {
             self.bias = (self.bias + 1).min(127);
             self.drift = (self.drift - self.count).min(0)
         }
-        Some(out)
     }
 }
 /// The table of context steps, the number of contexts and their first
@@ -317,7 +320,7 @@ impl Setup {
         let work = |slice: &mut Slice, r: Range| {
             slice.ready = (key || slice.ready)
                 && !r.data.is_empty()
-                && slice.decode(self, key, w, h, r).is_some()
+                && slice.decode(self, key, [w, h], r).is_some()
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         if parts.len() > 1 && threads > 1 && w * h > 1 << 16 {
@@ -357,17 +360,7 @@ impl Setup {
         }
     }
     fn display(&self, m: &mut Media, planes: &[Vec<u16>]) -> Option<()> {
-        let chroma = match (self.rgb, self.chroma, self.shift) {
-            (true, ..) => Chroma::Rgb,
-            (_, false, _) => Chroma::Mono,
-            (.., [0, 0]) => Chroma::C444,
-            (.., [0, 1]) => Chroma::C440,
-            (.., [1, 0]) => Chroma::C422,
-            (.., [1, 1]) => Chroma::C420,
-            (.., [2, 0]) => Chroma::C411,
-            (.., [2, 2]) => Chroma::C410,
-            _ => return None,
-        };
+        let chroma = layout(self.rgb, self.chroma, self.shift)?;
         let count = if self.chroma { 3 } else { 1 };
         let signal = if self.rgb {
             Signal {
@@ -380,6 +373,22 @@ impl Setup {
         let data = pack(&planes[..count], self.depth);
         m.picture(&data, self.depth, chroma, signal)
     }
+}
+
+/// Shared planar sample layouts of FFV1 and HuffYUV pictures.
+pub(crate) fn layout(rgb: bool, chroma: bool, shift: [usize; 2]) -> Option<Chroma> {
+    let chroma = match (rgb, chroma, shift) {
+        (true, ..) => Chroma::Rgb,
+        (_, false, _) => Chroma::Mono,
+        (.., [0, 0]) => Chroma::C444,
+        (.., [0, 1]) => Chroma::C440,
+        (.., [1, 0]) => Chroma::C422,
+        (.., [1, 1]) => Chroma::C420,
+        (.., [2, 0]) => Chroma::C411,
+        (.., [2, 2]) => Chroma::C410,
+        _ => return None,
+    };
+    Some(chroma)
 }
 /// Planes one after another, as bytes or little-endian words.
 pub(crate) fn pack(planes: &[Vec<u16>], depth: usize) -> Vec<u8> {

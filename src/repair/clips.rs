@@ -299,6 +299,13 @@ struct Cuts<'a> {
 }
 
 impl Cuts<'_> {
+    fn apply_split(&mut self, start: &mut u64, split: Option<u64>) {
+        self.fine += 1;
+        if let Some(pos) = split {
+            cut(&mut self.spans, start, pos);
+            self.fine = 0;
+        }
+    }
     fn inspect(
         &mut self,
         run: &Range<u64>,
@@ -322,11 +329,7 @@ impl Cuts<'_> {
             let source = (&mut *self.input, self.track);
             let (checked, split) = scan_neighbours(source, &mut viewer, list, from..i)?;
             done = checked;
-            self.fine += 1;
-            if let Some(pos) = split {
-                cut(&mut self.spans, &mut start, pos);
-                self.fine = 0;
-            }
+            self.apply_split(&mut start, split);
         }
         self.spans.push(start..run.end);
         Some(())

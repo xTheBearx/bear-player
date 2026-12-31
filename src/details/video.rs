@@ -35,34 +35,55 @@ fn sets(t: &Track, first: &[u8]) -> Vec<Vec<u8>> {
     sets
 }
 
+fn avc_profile(s: &[u8]) -> &'static str {
+    match s[1] {
+        66 if s[2] & 64 != 0 => "Constrained Baseline",
+        66 => "Baseline",
+        77 => "Main",
+        88 => "Extended",
+        100 => "High",
+        110 if s[2] & 16 != 0 => "High 10 Intra",
+        110 => "High 10",
+        122 if s[2] & 16 != 0 => "High 4:2:2 Intra",
+        122 => "High 4:2:2",
+        _ => avc_extension(s[1]),
+    }
+}
+fn avc_extension(id: u8) -> &'static str {
+    match id {
+        244 => "High 4:4:4 Predictive",
+        44 => "CAVLC 4:4:4 Intra",
+        118 => "Multiview High",
+        128 => "Stereo High",
+        _ => "Unknown",
+    }
+}
 fn avc(sets: &[Vec<u8>]) -> String {
     if let Some(s) = sets.iter().find(|s| s.len() > 3 && s[0] & 31 == 7) {
         let level = match (s[1], s[2] & 16, s[3]) {
             (66 | 77 | 88, 16, 11) | (_, _, 9) => "1b".into(),
             (.., n) => trim(n as f64 / 10.),
         };
-        let kind = match s[1] {
-            66 if s[2] & 64 != 0 => "Constrained Baseline",
-            66 => "Baseline",
-            77 => "Main",
-            88 => "Extended",
-            100 => "High",
-            110 if s[2] & 16 != 0 => "High 10 Intra",
-            110 => "High 10",
-            122 if s[2] & 16 != 0 => "High 4:2:2 Intra",
-            122 => "High 4:2:2",
-            244 => "High 4:4:4 Predictive",
-            44 => "CAVLC 4:4:4 Intra",
-            118 => "Multiview High",
-            128 => "Stereo High",
-            _ => "Unknown",
-        };
+        let kind = avc_profile(s);
         format!("{kind}, level {level}")
     } else {
         String::new()
     }
 }
 
+fn hevc_profile(s: &[u8]) -> &'static str {
+    match s[3] & 31 {
+        1 => "Main",
+        2 => "Main 10",
+        3 => "Main Still Picture",
+        4 => "Range Extensions",
+        5 => "High Throughput",
+        6 => "Multiview",
+        7 => "Scalable",
+        9 | 11 => "Screen Content",
+        _ => "Unknown",
+    }
+}
 fn hevc(sets: &[Vec<u8>]) -> String {
     if let Some(s) = sets.iter().find(|s| s.len() > 16 && s[0] >> 1 & 63 == 33) {
         // Without the escapes in front of small bytes.
@@ -72,17 +93,7 @@ fn hevc(sets: &[Vec<u8>]) -> String {
                 b.push(v)
             }
         }
-        let kind = match b[3] & 31 {
-            1 => "Main",
-            2 => "Main 10",
-            3 => "Main Still Picture",
-            4 => "Range Extensions",
-            5 => "High Throughput",
-            6 => "Multiview",
-            7 => "Scalable",
-            9 | 11 => "Screen Content",
-            _ => "Unknown",
-        };
+        let kind = hevc_profile(&b);
         let tier = if b[3] & 32 != 0 { ", High tier" } else { "" };
         let level = trim(*b.get(14).unwrap_or(&0) as f64 / 30.);
         format!("{kind}, level {level}{tier}")
@@ -91,23 +102,26 @@ fn hevc(sets: &[Vec<u8>]) -> String {
     }
 }
 
+fn vvc_profile(s: &[u8]) -> &'static str {
+    match s[4] >> 1 {
+        1 => "Main 10",
+        2 => "Main 12",
+        17 => "Multilayer Main 10",
+        33 => "Main 10 4:4:4",
+        34 => "Main 12 4:4:4",
+        49 => "Multilayer Main 10 4:4:4",
+        65 => "Main 10 Still Picture",
+        97 => "Main 10 4:4:4 Still Picture",
+        _ => "Unknown",
+    }
+}
 fn vvc(sets: &[Vec<u8>]) -> String {
     // The profile follows when a flag before it says so.
     let set = sets
         .iter()
         .find(|s| s.len() > 6 && s[1] >> 3 == 15 && s[3] & 1 == 1);
     if let Some(s) = set {
-        let kind = match s[4] >> 1 {
-            1 => "Main 10",
-            2 => "Main 12",
-            17 => "Multilayer Main 10",
-            33 => "Main 10 4:4:4",
-            34 => "Main 12 4:4:4",
-            49 => "Multilayer Main 10 4:4:4",
-            65 => "Main 10 Still Picture",
-            97 => "Main 10 4:4:4 Still Picture",
-            _ => "Unknown",
-        };
+        let kind = vvc_profile(s);
         let tier = if s[4] & 1 != 0 { ", High tier" } else { "" };
         let level = format!("{}.{}", s[5] >> 4, (s[5] & 15) / 3);
         format!("{kind}, level {level}{tier}")
@@ -130,6 +144,15 @@ fn av1(t: &Track, first: &[u8]) -> String {
     }
 }
 
+fn mpeg_level(v: u8) -> &'static str {
+    match v & 15 {
+        4 | 2 => "High",
+        6 => "High 1440",
+        8 | 5 => "Main",
+        10 => "Low",
+        _ => "unknown",
+    }
+}
 fn mpeg(t: &Track, first: &[u8], name: &mut String) -> String {
     let list = [&t.private[..], first];
     let find = |code: [u8; 4], more: u8| {
@@ -143,13 +166,7 @@ fn mpeg(t: &Track, first: &[u8], name: &mut String) -> String {
     if let Some(b) = find([0, 0, 1, 0xb5], 1) {
         *name = "MPEG-2 video".into();
         let v = b[0] << 4 | b[1] >> 4;
-        let level = match v & 15 {
-            4 | 2 => "High",
-            6 => "High 1440",
-            8 | 5 => "Main",
-            10 => "Low",
-            _ => "unknown",
-        };
+        let level = mpeg_level(v);
         let kind = match v >> 4 {
             8..=15 => "4:2:2",
             1 => "High",
@@ -178,8 +195,8 @@ fn vc1(t: &Track, name: &mut String) -> String {
     }
 }
 
-fn prores_profile(t: &Track, first: &[u8], name: &mut String) -> String {
-    let kind = match &t.private[..] {
+fn prores_kind(private: &[u8]) -> &'static str {
+    match private {
         b"apco" => " 422 Proxy",
         b"apcs" => " 422 LT",
         b"apcn" => " 422",
@@ -187,7 +204,10 @@ fn prores_profile(t: &Track, first: &[u8], name: &mut String) -> String {
         b"ap4h" => " 4444",
         b"ap4x" => " 4444 XQ",
         _ => "",
-    };
+    }
+}
+fn prores_profile(t: &Track, first: &[u8], name: &mut String) -> String {
+    let kind = prores_kind(&t.private);
     *name += kind;
     if let Some(f) = prores::header(first) {
         let mut profile: String = match f.interlaced {
@@ -241,4 +261,26 @@ fn video_profile_uses_configuration_before_first_picture() {
     t.private = vec![0, 0, 1, 0x67, 77, 16, 11];
     assert_eq!(video(&t, &packet).1, "Main, level 1b");
     assert_eq!(video(&Track::new(Codec::Avc, ""), &[0, 0, 1, 0x67]).1, "");
+}
+
+#[test]
+fn profiles_keep_constraint_bits_and_tier() {
+    assert_eq!(
+        avc(&[vec![7, 66, 80, 11]]),
+        "Constrained Baseline, level 1b"
+    );
+    assert_eq!(avc(&[vec![7, 110, 16, 30]]), "High 10 Intra, level 3");
+    assert_eq!(
+        avc(&[vec![7, 244, 0, 40]]),
+        "High 4:4:4 Predictive, level 4"
+    );
+    let mut s = vec![0; 17];
+    s[0] = 66;
+    s[3] = 34;
+    s[14] = 120;
+    assert_eq!(hevc(&[s]), "Main 10, level 4, High tier");
+    assert_eq!(
+        vvc(&[vec![0, 120, 0, 1, 3, 0x46, 0]]),
+        "Main 10, level 4.2, High tier"
+    );
 }

@@ -84,7 +84,7 @@ pub struct RepairOptions<'a> {
     pub report: &'a (dyn Fn(String) + Sync),
 }
 
-/// As `repair`, with a per-recording choice for inferred HEVC settings.
+/// As [repair], returning all repair evidence and verification results.
 /// No existing files are replaced. Progress is reported on the calling thread.
 pub fn repair_with_depth(
     damaged: &Path,

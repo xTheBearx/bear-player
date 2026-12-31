@@ -178,7 +178,8 @@ fn mend(path: &Path, healthy: Option<&Path>) {
             flag.store(true, Relaxed)
         }
     });
-    let run = AssertUnwindSafe(|| bear_player::repair(path, healthy, &out, cancel, &|_| ()));
+    let options = bear_player::RepairOptions::automatic(cancel, &|_| ());
+    let run = AssertUnwindSafe(|| bear_player::repair(path, healthy, &out, options));
     let result = std::panic::catch_unwind(run);
     drop(done);
     let _ = watch.join();

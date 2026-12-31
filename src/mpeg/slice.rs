@@ -173,7 +173,7 @@ impl Coded<'_> {
         let columns = self.s.columns;
         for _ in 0..gap {
             let place = (s.cursor % columns, s.cursor / columns);
-            self.mix(c, place, mode, s.still, &m, &mut s.out)?;
+            self.mix(c, place, (mode, s.still, &m), &mut s.out)?;
             self.put(c, place, &s.out);
             c.filled[s.cursor] = true;
             s.cursor += 1;
@@ -196,7 +196,7 @@ impl Coded<'_> {
                 mb.kind = s.still;
                 mb.mode |= 8
             }
-            self.mix(current, mb.place, mb.mode, mb.kind, &m, &mut s.out)?;
+            self.mix(current, mb.place, (mb.mode, mb.kind, &m), &mut s.out)?;
             self.put(current, mb.place, &s.out);
         }
         Some(())
@@ -217,7 +217,7 @@ impl Coded<'_> {
         } else {
             for d in 0..2 {
                 if mb.mode & (8 >> d) != 0 || mb.intra && d == 0 {
-                    self.vectors(bits, d, mb.kind, &mut s.mv, &mut m)?
+                    self.vectors(bits, (d, mb.kind), &mut s.mv, &mut m)?
                 }
             }
             if mb.intra {
@@ -233,8 +233,7 @@ impl Coded<'_> {
     fn vectors(
         &self,
         b: &mut Bits,
-        d: usize,
-        kind: usize,
+        (d, kind): (usize, usize),
         mv: &mut [[Vector; 2]; 2],
         m: &mut Motion,
     ) -> Option<()> {
@@ -249,16 +248,7 @@ impl Coded<'_> {
             if (two || field) && !dual {
                 m.select[r][d] = b.get(1)?
             }
-            let mut extra = [0; 2];
-            for axis in 0..2 {
-                let shift = usize::from(half && axis == 1);
-                let v = p.component(b, d, axis, mv[r][d][axis] >> shift)?;
-                mv[r][d][axis] = v << shift;
-                m.vectors[r][d][axis] = if p.full[d] { v * 2 } else { v };
-                if dual && b.flag()? {
-                    extra[axis] = if b.flag()? { -1 } else { 1 }
-                }
-            }
+            let extra = self.vector(b, (d, half, dual), &mut mv[r][d], &mut m.vectors[r][d])?;
             if !two {
                 mv[1][d] = mv[0][d]
             }
@@ -268,13 +258,31 @@ impl Coded<'_> {
         }
         Some(())
     }
+    fn vector(
+        &self,
+        b: &mut Bits,
+        (d, half, dual): (usize, bool, bool),
+        old: &mut Vector,
+        vector: &mut Vector,
+    ) -> Option<Vector> {
+        let p = self.p;
+        let mut extra = [0; 2];
+        for axis in 0..2 {
+            let shift = usize::from(half && axis == 1);
+            let v = p.component(b, d, axis, old[axis] >> shift)?;
+            old[axis] = v << shift;
+            vector[axis] = if p.full[d] { v * 2 } else { v };
+            if dual && b.flag()? {
+                extra[axis] = if b.flag()? { -1 } else { 1 }
+            }
+        }
+        Some(extra)
+    }
     fn mix(
         &self,
         current: &Current,
         place: (usize, usize),
-        mode: usize,
-        kind: usize,
-        m: &Motion,
+        (mode, kind, m): (usize, usize, &Motion),
         out: &mut Block,
     ) -> Option<()> {
         if mode & 8 != 0 {

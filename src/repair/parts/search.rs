@@ -62,15 +62,26 @@ impl Search<'_> {
                 continue;
             }
 
-            let blank = head.iter().all(|&v| v == 0);
             let steady = std::mem::take(&mut row) > 2;
-            let next = self.next(input, pos, blank, steady)?;
-            if blank || !self.pcm(&head, pos, next)? {
-                self.gap(pos, next, blank, begin);
-            }
-            pos = next;
+            pos = self.skip(input, &head, pos, (steady, begin))?;
         }
         Some(())
+    }
+    fn skip(
+        &mut self,
+        input: &mut Input,
+        head: &[u8],
+        pos: u64,
+        gap: (bool, &mut u64),
+    ) -> Option<u64> {
+        let (steady, begin) = gap;
+        let blank = head.iter().all(|&v| v == 0);
+
+        let next = self.next(input, pos, blank, steady)?;
+        if blank || !self.pcm(head, pos, next)? {
+            self.gap(pos, next, blank, begin);
+        }
+        Some(next)
     }
     // Random data that looks like a large unit can contain valid packets.
     fn nested(&mut self, input: &mut Input, i: usize, range: Range<u64>) -> Option<usize> {

@@ -230,6 +230,20 @@ impl Picture {
     }
 }
 impl Current {
+    fn duplicate_field(&self, double: &mut Current) {
+        let own = self.fields - TOP;
+        for (i, plane) in double.planes.iter_mut().enumerate() {
+            let stride = self.strides[i];
+            let lines = plane.from(0).chunks_exact_mut(2 * stride);
+            for (to, from) in lines.zip(self.planes[i].all().chunks_exact(2 * stride)) {
+                let from = &from[own * stride..][..stride];
+                to[..stride].copy_from_slice(from);
+                to[stride..].copy_from_slice(from)
+            }
+        }
+    }
+}
+impl Current {
     fn source(&self) -> Source<'_> {
         let planes = self.planes.each_ref().map(|p| p.all());
         Source {
@@ -279,40 +293,22 @@ impl Decoder {
     fn matrices(&mut self, b: &mut Bits, chroma: bool) -> Option<()> {
         let all = self.matrix.as_mut()?;
         for k in 0..if chroma { 4 } else { 2 } {
-            if b.flag()? {
-                for i in Z {
-                    let v = b.get(8)?.max(1) as i32;
-                    all[k][i] = v;
-                    if k < 2 {
-                        all[k + 2][i] = v
-                    }
+            if !b.flag()? {
+                continue;
+            }
+            for i in Z {
+                let v = b.get(8)?.max(1) as i32;
+                all[k][i] = v;
+                if k < 2 {
+                    all[k + 2][i] = v
                 }
             }
         }
         Some(())
     }
-    // Allocate a frame, or continue one with its other field.
-    // `bytes` is how much there is for it.
-    fn begin(&mut self, bytes: usize) -> Option<Current> {
-        self.refit()?;
-        let s = self.sequence.as_ref()?;
-        let p = &self.p;
-        let field = p.structure != FRAME;
-        let rows = if field { s.rows / 2 } else { s.rows };
-        // An intra macroblock takes some 30 bits at least. A damaged header can
-        // claim a size that takes a second to fill with nothing.
-        if p.kind == 1 && bytes * 8 < s.columns * rows * 2 {
-            return None;
-        }
-        let filled = vec![false; s.columns * rows];
-        if let Some(mut c) = self.current.take()
-            && c.fields == FRAME - p.structure
-            && c.reference == (p.kind != 3)
-        {
-            c.filled = filled;
-            return Some(c);
-        }
-        match p.kind {
+
+    fn require_references(&mut self) -> Option<()> {
+        match self.p.kind {
             1 => (),
             2 => {
                 self.refs[1].as_ref()?;
@@ -328,10 +324,34 @@ impl Decoder {
                 }
             }
         }
+        Some(())
+    }
+    // Allocate a frame, or continue one with its other field.
+    // `bytes` is how much there is for it.
+    fn begin(&mut self, bytes: usize) -> Option<Current> {
+        self.refit()?;
+        let s = self.sequence.as_ref()?;
+        let p = &self.p;
+        let rows = s.rows / if p.structure == FRAME { 1 } else { 2 };
+        // An intra macroblock takes some 30 bits at least. A damaged header can
+        // claim a size that takes a second to fill with nothing.
+        if p.kind == 1 && bytes * 8 < s.columns * rows * 2 {
+            return None;
+        }
+        let filled = vec![false; s.columns * rows];
+        if let Some(mut c) = self.current.take()
+            && c.fields == FRAME - p.structure
+            && c.reference == (p.kind != 3)
+        {
+            c.filled = filled;
+            return Some(c);
+        }
+        self.require_references()?;
+        let s = self.sequence.as_ref()?;
         Some(Current {
             planes: s.planes(&self.shelves),
             strides: s.sizes().1,
-            reference: p.kind != 3,
+            reference: self.p.kind != 3,
             fields: 0,
             filled,
             open: 0,
@@ -360,16 +380,7 @@ impl Decoder {
         self.concealed += count;
         c.fields |= self.p.structure;
         if let Some(double) = &mut double {
-            let own = c.fields - TOP;
-            for (i, plane) in double.planes.iter_mut().enumerate() {
-                let stride = c.strides[i];
-                let lines = plane.from(0).chunks_exact_mut(2 * stride);
-                for (to, from) in lines.zip(c.planes[i].all().chunks_exact(2 * stride)) {
-                    let from = &from[own * stride..][..stride];
-                    to[..stride].copy_from_slice(from);
-                    to[stride..].copy_from_slice(from)
-                }
-            }
+            c.duplicate_field(double);
             self.last = Some(Arc::new(double.share()));
             self.current = Some(c);
             return;
@@ -388,50 +399,6 @@ impl Decoder {
 }
 mod headers;
 mod playback;
-impl Part {
-    /// Decode all fields of a frame. None if anything is damaged.
-    fn run(
-        parts: &[Self],
-        data: &[u8],
-        mut c: Current,
-        refs: &[Option<Arc<Picture>>; 2],
-        stop: &AtomicBool,
-    ) -> Option<()> {
-        c.fields = 0;
-        for part in parts {
-            let coded = Coded {
-                p: &part.p,
-                s: &part.s,
-                matrix: &part.matrix,
-                refs: refs.each_ref().map(|r| r.as_deref()),
-            };
-            let rows = part.s.rows / if part.p.structure == FRAME { 1 } else { 2 };
-            c.filled.clear();
-            c.filled.resize(part.s.columns * rows, false);
-            for (row, place) in &part.slices {
-                if stop.load(Relaxed) {
-                    return None;
-                }
-                let mut b = Bits::new(&data[place.clone()]);
-                coded.s.row(1, &mut b);
-                if row * coded.s.columns >= c.filled.len() {
-                    return None;
-                }
-                coded.slice(&mut c, &mut b, *row)?;
-                // The lines of the first field lie between those of the other.
-                if part.p.structure == FRAME {
-                    c.publish(coded.s)
-                }
-            }
-            if c.filled.contains(&false) {
-                return None;
-            }
-            c.fields |= part.p.structure
-        }
-        Some(())
-    }
-}
-// Vector for the field of opposite parity in dual prime prediction.
 fn start_code(data: &[u8], from: usize) -> Option<usize> {
     let mut i = from + 2;
     while let Some(&v) = data.get(i) {

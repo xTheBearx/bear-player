@@ -50,12 +50,12 @@ fn rgb_planes_share_runs_but_keep_separate_predictors() {
     };
     let mut slice = Slice::default();
     slice
-        .decode(&setup, true, 1, 1, Range::new(&[255, 255]))
+        .decode(&setup, true, [1, 1], Range::new(&[255, 255]))
         .unwrap();
     assert_eq!(pack(&slice.out, 8), [128; 3]);
     assert!(
         slice
-            .decode(&setup, true, 1, 1, Range::new(&[255]))
+            .decode(&setup, true, [1, 1], Range::new(&[255]))
             .is_none()
     );
 }
