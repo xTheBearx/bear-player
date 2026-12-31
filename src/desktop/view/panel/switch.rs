@@ -20,6 +20,33 @@ fn indicator(spots: &[Rect], at: f32, y: i32, height: i32) -> Rect {
     rect(l + 1, y + 2, r - l - 2, height - 4)
 }
 
+const ICON_BOX: i32 = 16;
+const ICON_GAP: i32 = 3;
+const PADDING: i32 = 12;
+
+struct Contents {
+    icon: Option<(i32, i32)>,
+    baseline: (i32, i32),
+}
+
+fn content_width(text: i32, icon: bool) -> i32 {
+    text + if icon { ICON_BOX + ICON_GAP } else { 0 }
+}
+
+// Center the icon and its label as a single group, even for fixed-width cells.
+// With an icon, align the body text with Queue and Details on the same row.
+fn contents(r: Rect, text: i32, has_icon: bool) -> Contents {
+    let left = r.x() + (r.width() as i32 - content_width(text, has_icon)) / 2;
+    let y = r.center().y;
+    let icon = has_icon.then_some((left + ICON_BOX / 2, y));
+    let baseline = if has_icon {
+        (left + ICON_BOX + ICON_GAP, y + 5)
+    } else {
+        (r.center().x - text / 2, y + 4)
+    };
+    Contents { icon, baseline }
+}
+
 impl Bar<'_> {
     fn switch_track(
         &mut self,
@@ -43,23 +70,15 @@ impl Bar<'_> {
         look::round(self.c, r, 1, theme.lock_fill);
     }
 
-    fn choice(
-        &mut self,
-        (face, size): (&Font, f32),
-        r: Rect,
-        (icon, s, a): OptionLabel<'_>,
-        chosen: bool,
-    ) {
+    fn choice(&mut self, r: Rect, (icon, s, a): OptionLabel<'_>, chosen: bool) {
         let theme = self.theme;
         let color = if chosen { theme.on_lock } else { theme.ink };
-        let n = measure(face, s, size);
-        let mut x = r.center().x - n / 2;
-        if let Some(icon) = icon {
-            theme.icon(self.c, icon, (r.x() + 18, r.center().y), color);
-            x = r.x() + 31
+        let n = measure(self.f, s, TEXT);
+        let positions = contents(r, n, icon.is_some());
+        if let (Some(icon), Some(at)) = (icon, positions.icon) {
+            theme.icon(self.c, icon, at, color);
         }
-        let y = r.center().y + 4;
-        label(self.c, face, s, (x, y), size, color, n + 4);
+        label(self.c, self.f, s, positions.baseline, TEXT, color, n + 4);
         self.labels.mark(self.buttons.len(), s, chosen);
         self.buttons.push((r, a))
     }
@@ -72,20 +91,16 @@ impl Bar<'_> {
         each: Option<i32>,
         pill: &Pill,
     ) -> i32 {
-        let view = options.iter().any(|v| matches!(v.2, Action::View(_)));
-        let (face, size) = if view {
-            (crate::ui_type::semibold(self.f), 15.)
-        } else {
-            (self.f, TEXT)
-        };
+        // These options change the layout of one player. They use body type,
+        // including when a layout has an icon beside its name.
         let widths = options.iter().map(|(icon, s, _)| {
-            let n = measure(face, s, size) + if icon.is_some() { 42 } else { 24 };
-            each.unwrap_or(n)
+            let n = content_width(measure(self.f, s, TEXT), icon.is_some());
+            each.unwrap_or(n + 2 * PADDING)
         });
         let (spots, width) = layout(area, widths);
         self.switch_track(area, width, &spots, pill);
         for (i, (&item, r)) in options.iter().zip(spots).enumerate() {
-            self.choice((face, size), r, item, i == pill.chosen());
+            self.choice(r, item, i == pill.chosen());
         }
         width
     }
@@ -106,4 +121,35 @@ fn switch_hit_areas_and_pill_interpolate_unequal_widths() {
     assert_eq!(indicator(&spots, 0., 29, 25), rect(8, 31, 69, 21));
     assert_eq!(indicator(&spots, 0.5, 29, 25), rect(44, 31, 75, 21));
     assert_eq!(indicator(&spots, 4., 29, 25), rect(162, 31, 92, 21));
+}
+
+#[test]
+fn layout_labels_share_the_side_panel_baseline_and_balance_the_icon() {
+    let font = crate::ui_type::regular().unwrap();
+    assert_eq!(TEXT, 12.);
+    for scale in [1., 1.25, 1.5, 2.] {
+        zoom::with(scale, || {
+            for name in ["Split", "Cinema", "Compact"] {
+                let n = measure(&font, name, TEXT);
+                let width = content_width(n, true) + 2 * PADDING;
+                for extra in [0, 1, 12] {
+                    let r = rect(7, 30, width + extra, 23);
+                    let pos = contents(r, n, true);
+                    let (x, y) = pos.icon.unwrap();
+                    let left = x - ICON_BOX / 2 - r.x();
+                    let right = r.right() - pos.baseline.0 - n;
+                    assert!((left - right).abs() <= 1);
+                    assert_eq!(y, 41);
+                    assert_eq!(pos.baseline, (x + ICON_BOX / 2 + ICON_GAP, 46));
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn text_only_choices_keep_their_original_center() {
+    let pos = contents(rect(30, 40, 80, 24), 21, false);
+    assert_eq!(pos.baseline, (60, 56));
+    assert_eq!(pos.icon, None);
 }

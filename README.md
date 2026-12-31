@@ -113,9 +113,11 @@ jump to the first or last item. Press **→** to open a side menu and
 
 ### Desktop
 
-Choose **Split** (**Ctrl+1**) for video beside the queue, **Cinema** (**Ctrl+2**)
-for a full-width picture or **Compact** (**Ctrl+3**) for a small preview above
-the list. Switch layouts without losing your place. Use **View** to change
+The three buttons at the top left switch layouts without losing your place.
+Choose **Split** (**Ctrl+1**) for video beside the queue, **Cinema**
+(**Ctrl+2**) for a full-width picture or **Compact** (**Ctrl+3**) for a
+small preview above the list. You can also press **Tab** to reach the
+selected layout and use the arrow keys to switch. Use **View** to change
 the theme or accent color.
 
 ### Preferences
