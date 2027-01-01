@@ -467,8 +467,11 @@ fn refresh_outputs(p: &mut Player) {
 
 pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Result<(), String> {
     let private = startup(&mut p);
-    let _appearance = look::observe();
+    p.ui.appearance = look::observe();
     p.restore_layout(&mut c);
+    // The accessibility bridge shows the hidden Windows window in Driver::new.
+    #[cfg(windows)]
+    p.ui.sync_title_bar(c.window());
     let creator = c.texture_creator();
     p.ui.detect_renderer(&c);
     let mut driver = driver::Driver::new(ctx, &creator, private, &mut c)?;

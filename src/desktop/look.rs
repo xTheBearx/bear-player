@@ -3,7 +3,12 @@
 use super::*;
 mod icons;
 mod system;
+#[cfg(any(windows, test))]
+mod title_bar;
 pub(super) mod tokens;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
 pub(super) use system::{observe, reduced_motion};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -126,12 +131,19 @@ impl Look {
         self.palette(custom, system::light())
     }
 
-    fn palette(self, custom: Option<usize>, system_light: bool) -> Theme {
-        let light = match self {
-            Self::Contrast => return contrast(),
+    fn is_light(self, system_light: bool) -> bool {
+        match self {
+            Self::Dark | Self::Contrast => false,
             Self::System => system_light,
-            _ => self == Self::Light,
-        };
+            Self::Light => true,
+        }
+    }
+
+    fn palette(self, custom: Option<usize>, system_light: bool) -> Theme {
+        if self == Self::Contrast {
+            return contrast();
+        }
+        let light = self.is_light(system_light);
         let base = if light { *tokens::LIGHT } else { *tokens::DARK };
         base.custom(custom, light)
     }

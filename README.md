@@ -127,6 +127,11 @@ small preview above the list. You can also press **Tab** to reach the
 selected layout and use the arrow keys to switch. Use **View** to change
 the theme or accent color.
 
+On supported versions of Windows, the native title bar matches the selected
+theme when you start Bear Player and when you change it. Choose **Follow
+system theme** to track the Windows app color mode. Windows contrast themes
+take precedence for the title bar.
+
 ### Preferences
 
 Choose **View → Preferences…** or press **Ctrl+,**. Search for a
@@ -137,7 +142,8 @@ highlighted value. Tabbing away closes the list without choosing it.
 **Apply** saves the current changes and keeps Preferences open. **OK**
 saves and closes. **Cancel** discards changes since the last save.
 
-- **Appearance** previews Light, Dark and High contrast. **Automatic**
+- **Appearance** previews Light, Dark, High contrast and System. The title
+  bar changes when you save with **Apply** or **OK**. **Automatic**
   matches the desktop's interface size. You can also choose a fixed size
   from 100% to 300%.
 - **Playback** controls skipping missing parts and using the graphics card

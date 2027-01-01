@@ -12,11 +12,33 @@ pub(in crate::desktop) fn exercise(
     p.ui.bindings = bindings::Bindings::parse("Ctrl+W = next").unwrap();
     let file = dir.join("preferences.json");
     let before = fs::read(&file).ok();
+    title_bar(p, c);
     preference_controls(p, c, font);
     p.begin_preferences();
     search_results(p);
     cancel_changes(p, &file, before);
     apply(p);
+}
+
+fn title_bar(p: &mut Player, c: &mut WindowCanvas) {
+    let original = p.ui.history.look;
+    p.action(Action::SelectLook(Look::Light), c).unwrap();
+    p.drain_storage().unwrap();
+    assert_eq!(p.ui.title_bar_change(false, false), Some(false));
+    let dark = Look::ALL.iter().position(|&v| v == Look::Dark).unwrap();
+    for change in [Change::Close, Change::Apply] {
+        p.begin_preferences();
+        p.preference(Change::Pick(Choice::Scheme, dark));
+        assert_eq!(p.ui.title_bar_change(false, false), None);
+        p.preference(change);
+        assert_eq!(p.ui.title_bar_change(false, false), None);
+        p.drain_storage().unwrap();
+        let expected = (change == Change::Apply).then_some(true);
+        assert_eq!(p.ui.title_bar_change(false, false), expected);
+    }
+    p.preference(Change::Close);
+    p.action(Action::SelectLook(original), c).unwrap();
+    p.drain_storage().unwrap();
 }
 
 fn cancel_changes(p: &mut Player, file: &std::path::Path, before: Option<Vec<u8>>) {

@@ -10,6 +10,7 @@
 | Publish accessible controls and handle platform actions | `src/desktop/access.rs`, `src/desktop/access/tree.rs` and `src/desktop/focus.rs` |
 | Check keyboard bindings and embedded Help | `src/desktop/keys/catalog.rs`, `docs/HELP.md`, `src/desktop/manual.rs` and `src/desktop/view/guide.rs` |
 | Apply desktop design values | `data/design/tokens.json`, `src/desktop/look/tokens.rs`, `src/ui_type.rs` and `tools/quality.py` |
+| Match the Windows title bar to the applied theme | `src/desktop/look/title_bar.rs`, `src/desktop/look/windows.rs` and `src/desktop/look/system.rs`, tested in `src/desktop/preferences/tests.rs` |
 | Preserve profiles and process storage replies | `src/desktop/files/profile.rs`, `src/desktop/storage.rs` and `src/desktop/storage/tests.rs` |
 | Resolve queue edits and deferred saves | `src/desktop/library/edits.rs`, `src/desktop/library/confirm.rs`, `src/desktop/library/lists.rs` and `src/desktop/picker.rs` |
 | Verify downloads and release files | `src/desktop/updates/delivery.rs`, `src/desktop/updates/manifest.rs`, `tools/release.py` and `tests/test_release.py` |
@@ -391,8 +392,10 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/look/icons/geometry.rs`](../src/desktop/look/icons/geometry.rs) | Logical paths shared by icon painting and stroke coverage tests. |
 | [`src/desktop/look/icons/stroke.rs`](../src/desktop/look/icons/stroke.rs) | Cache pixel coverage, leaving theme and pressed-state ink to draw time. |
 | [`src/desktop/look/icons.rs`](../src/desktop/look/icons.rs) | Draw 16 px controls in current text ink and fill transport symbols. |
-| [`src/desktop/look/system.rs`](../src/desktop/look/system.rs) | Keep platform queries off the presentation and input threads. |
+| [`src/desktop/look/system.rs`](../src/desktop/look/system.rs) | Cache the system appearance and poll for changes off the SDL thread. |
+| [`src/desktop/look/title_bar.rs`](../src/desktop/look/title_bar.rs) | Match the native frame to the applied palette, independently of video overlays. |
 | [`src/desktop/look/tokens.rs`](../src/desktop/look/tokens.rs) | Bear Design v1. |
+| [`src/desktop/look/windows.rs`](../src/desktop/look/windows.rs) | Read Windows appearance settings and request a native light or dark frame. |
 | [`src/desktop/look.rs`](../src/desktop/look.rs) | Colours and controls of the interface. |
 | [`src/desktop/manual.rs`](../src/desktop/manual.rs) | Navigation and search for the embedded offline manual. |
 | [`src/desktop/mend/activity.rs`](../src/desktop/mend/activity.rs) | Retain per-file repair reports in the session without changing playback. |

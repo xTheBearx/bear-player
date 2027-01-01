@@ -1,6 +1,8 @@
-//! Keep platform queries off the presentation and input threads.
+//! Cache the system appearance and poll for changes off the SDL thread.
+#[cfg(windows)]
+use super::windows::read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
@@ -14,30 +16,36 @@ pub(in crate::desktop) fn reduced_motion() -> bool {
     REDUCED.load(Ordering::Relaxed)
 }
 
+fn refresh() {
+    let (light, reduced) = read();
+    if let Some(value) = light {
+        LIGHT.store(value, Ordering::Relaxed);
+    }
+    if let Some(value) = reduced {
+        REDUCED.store(value, Ordering::Relaxed);
+    }
+}
+
 /// Dropping the sender at window close wakes and stops the observer.
-pub(in crate::desktop) fn observe() -> Option<Sender<()>> {
-    let (stop, signal) = channel();
+pub(in crate::desktop) fn observe() -> Option<SyncSender<()>> {
+    // Seed Follow system before the first show without spawning reg.exe.
+    #[cfg(windows)]
+    refresh();
+    let (wake, signal) = sync_channel(1);
     std::thread::Builder::new()
         .name("system appearance".into())
         .spawn(move || {
-            loop {
-                let (light, reduced) = read();
-                if let Some(value) = light {
-                    LIGHT.store(value, Ordering::Relaxed);
-                }
-                if let Some(value) = reduced {
-                    REDUCED.store(value, Ordering::Relaxed);
-                }
-                if !matches!(
-                    signal.recv_timeout(Duration::from_secs(5)),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    break;
-                }
+            #[cfg(not(windows))]
+            refresh();
+            // Notifications wake us immediately. Keep polling in case a
+            // desktop doesn't broadcast a change or the tray is unavailable.
+            while signal.recv_timeout(Duration::from_secs(5)) != Err(RecvTimeoutError::Disconnected)
+            {
+                refresh();
             }
         })
         .ok()?;
-    Some(stop)
+    Some(wake)
 }
 
 #[cfg(target_os = "linux")]
@@ -80,37 +88,6 @@ async fn portal() -> Option<bool> {
         2 => Some(true),
         _ => None,
     }
-}
-
-#[cfg(windows)]
-fn read() -> (Option<bool>, Option<bool>) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    // Query just the current user's preferences, without a console window.
-    let setting = |path: &str, key: &str| {
-        let root = std::env::var_os("SystemRoot")?;
-        let cmd = std::path::Path::new(&root).join("System32/reg.exe");
-        let value = Command::new(cmd)
-            .creation_flags(0x0800_0000)
-            .args(["query", path, "/v", key])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&value.stdout);
-        let word = text.split_whitespace().next_back()?;
-        value
-            .status
-            .success()
-            .then_some(word == "0x1" || word == "1")
-    };
-    let theme = concat!(
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion",
-        r"\Themes\Personalize"
-    );
-    let metrics = r"HKCU\Control Panel\Desktop\WindowMetrics";
-    (
-        setting(theme, "AppsUseLightTheme"),
-        setting(metrics, "MinAnimate").map(|on| !on),
-    )
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

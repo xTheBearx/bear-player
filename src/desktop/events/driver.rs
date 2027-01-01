@@ -68,6 +68,9 @@ impl<'a> Driver<'a> {
         if !poll(p, c) {
             return Ok(false);
         }
+        // poll also publishes saved Preferences. Never apply a preview.
+        #[cfg(windows)]
+        p.ui.sync_title_bar(c.window());
         let typing = mode(p, c, &self.input);
         p.remember_layout(c);
         p.update_menu(cycle);
@@ -130,6 +133,11 @@ impl<'a> Driver<'a> {
                 Outcome::OutputsChanged => outputs_changed = true,
                 Outcome::Redraw => {
                     p.reset_display(c);
+                    #[cfg(windows)]
+                    {
+                        // A display reset may have discarded the native frame settings.
+                        p.ui.title_bar_dark = None;
+                    }
                     self.surface = view::Surface::new(self.creator);
                 }
             }

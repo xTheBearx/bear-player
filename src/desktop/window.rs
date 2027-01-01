@@ -5,6 +5,19 @@ use sdl2::{event::WindowEvent, mouse::MouseButton, video::WindowPos};
 use serde_json::{from_str, to_string};
 use std::io::ErrorKind::NotFound;
 
+#[cfg(windows)]
+pub(super) fn hwnd(window: &sdl2::video::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // SDL's dummy driver has no window manager to query.
+    if window.subsystem().current_video_driver() != "windows" {
+        return None;
+    }
+    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    Some(handle.hwnd.get() as *mut _)
+}
+
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
