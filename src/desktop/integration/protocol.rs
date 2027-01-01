@@ -1,5 +1,7 @@
 //! Media commands and playback state exchanged with the desktop.
 pub(in crate::desktop) enum Command {
+    #[cfg(any(windows, test))]
+    Appearance,
     Raise,
     ToggleWindow,
     Quit,

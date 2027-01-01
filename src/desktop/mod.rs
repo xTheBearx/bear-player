@@ -307,6 +307,9 @@ pub struct Desktop {
     past: Vec<usize>,
     layout: Layout,
     placement: window::Placement,
+    appearance: Option<std::sync::mpsc::SyncSender<()>>,
+    #[cfg(any(windows, test))]
+    title_bar_dark: Option<bool>,
     collapsed: bool,
     offset: usize,
     scrolling: Option<scroll::Drag>,

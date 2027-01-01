@@ -7,6 +7,7 @@ use std::{
     ptr::null_mut,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_SETTINGCHANGE, WM_THEMECHANGED};
 type Handle = *mut c_void;
 #[repr(C)]
 struct Class {
@@ -171,7 +172,18 @@ fn show_tray_menu(h: Handle) -> Option<Command> {
         tray_action(chosen)
     }
 }
+fn tray_callback(h: Handle, message: u32) -> Option<Command> {
+    match message {
+        0x202 => Some(Command::ToggleWindow),
+        0x208 => Some(Command::Toggle),
+        0x205 => show_tray_menu(h),
+        _ => None,
+    }
+}
 extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
+    if matches!(msg, WM_SETTINGCHANGE | WM_THEMECHANGED) {
+        QUEUE.with_borrow_mut(|q| q.push(Command::Appearance));
+    }
     if msg != 0 && msg == TASKBAR.get() {
         RECREATE.set(true);
         return 0;
@@ -186,12 +198,7 @@ extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
         // SAFETY: forward the original arguments of the window callback.
         return unsafe { DefWindowProcW(h, msg, w, l) };
     }
-    let action = match l as u32 {
-        0x202 => Some(Command::ToggleWindow),
-        0x208 => Some(Command::Toggle),
-        0x205 => show_tray_menu(h),
-        _ => None,
-    };
+    let action = tray_callback(h, l as u32);
     if let Some(action) = action {
         QUEUE.with_borrow_mut(|q| q.push(action));
     }

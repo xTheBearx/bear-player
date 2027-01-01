@@ -123,17 +123,11 @@ fn platform(
     on: Listening,
     send: SendRequest,
 ) -> Option<Adapter> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if driver != "windows" {
         return None;
     }
-    let adapter = c.window().window_handle().ok().and_then(|w| {
-        let RawWindowHandle::Win32(handle) = w.as_raw() else {
-            return None;
-        };
-        let hwnd = accesskit_windows::HWND(handle.hwnd.get() as *mut _);
-        Some(Adapter::new(hwnd, on, send))
-    });
+    let adapter =
+        window::hwnd(c.window()).map(|hwnd| Adapter::new(accesskit_windows::HWND(hwnd), on, send));
     c.window_mut().show();
     adapter
 }

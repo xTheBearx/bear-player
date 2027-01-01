@@ -120,25 +120,29 @@ fn dispatch(
     p: &mut Player,
     c: &mut WindowCanvas,
 ) -> bool {
-    for cmd in commands {
-        match cmd {
-            Command::Quit => {
-                p.remember();
-                return false;
-            }
-            Command::Raise => {
-                c.window_mut().show();
-                c.window_mut().restore();
-                c.window_mut().raise()
-            }
-            Command::ToggleWindow => toggle_window(c),
-            Command::Toggle => p.key(K::Space),
-            Command::Stop => p.key(K::S),
-            Command::Previous => p.key(K::P),
-            Command::Next => p.key(K::N),
-            #[cfg(any(test, target_os = "linux"))]
-            other => extended_command(p, other),
+    commands.into_iter().all(|cmd| dispatch_one(cmd, p, c))
+}
+
+fn dispatch_one(cmd: Command, p: &mut Player, c: &mut WindowCanvas) -> bool {
+    match cmd {
+        #[cfg(any(windows, test))]
+        Command::Appearance => p.ui.refresh_appearance(),
+        Command::Quit => {
+            p.remember();
+            return false;
         }
+        Command::Raise => {
+            c.window_mut().show();
+            c.window_mut().restore();
+            c.window_mut().raise()
+        }
+        Command::ToggleWindow => toggle_window(c),
+        Command::Toggle => p.key(K::Space),
+        Command::Stop => p.key(K::S),
+        Command::Previous => p.key(K::P),
+        Command::Next => p.key(K::N),
+        #[cfg(any(test, target_os = "linux"))]
+        other => extended_command(p, other),
     }
     true
 }
@@ -277,6 +281,11 @@ fn exercise_media_keys(p: &mut Player, c: &mut WindowCanvas) {
 
 #[cfg(test)]
 pub(super) fn exercise_transport(p: &mut Player, c: &mut WindowCanvas) {
+    let (wake, rx) = std::sync::mpsc::sync_channel(1);
+    let saved = p.ui.appearance.replace(wake);
+    assert!(dispatch([Command::Appearance, Command::Appearance], p, c));
+    assert_eq!(rx.try_iter().count(), 1);
+    p.ui.appearance = saved;
     exercise_media_keys(p, c);
     // A stop while opening must not be undone by a late worker completion.
     assert!(press(p, c, K::AudioStop, false));
