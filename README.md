@@ -13,9 +13,8 @@ while you watch, save a clip or recover footage from a damaged recording.
 [download]: https://github.com/xTheBearx/bear-player/releases/latest
 [protection]: #protection-against-harmful-media-files
 
-This guide includes features added after version 0.6.6. Some commands may
-be missing from older installers. Check **Help → About Bear Player** for
-your version if the Help menu is available.
+This guide covers Bear Player 0.6.7. To check your version, choose
+**Help → About Bear Player**.
 
 ![Dark split view with a paused video and seven queued files](docs/images/player-dark.png)
 
