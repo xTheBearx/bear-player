@@ -105,7 +105,6 @@ def repair(folder, executable):
         ("given", "hevc-pcm.mov"),
         ("near", "avc-aac.mp4"),
         ("alone", "avc-aac.mp4"),
-        ("islands", "avc-aac.mp4"),
         ("islands", "avc-aac.ts"),
         ("islands", "jpeg-pcm.avi"),
         ("islands", "xvid-mp3.avi"),
@@ -117,8 +116,11 @@ def repair(folder, executable):
         ("islands", "sound.mp3"),
         ("islands", "avc.h264"),
     ]
-    if harness.exercise(jobs, folder, True) != len(jobs):
-        raise RuntimeError("Incomplete or failed recovery comparisons")
+    # The reference-free MP4 scan is particularly expensive under LLVM.
+    # Do not overlap it with another repair or relax its 200 s deadline.
+    for batch in (jobs, [("islands", "avc-aac.mp4")]):
+        if harness.exercise(batch, folder, True) != len(batch):
+            raise RuntimeError("Incomplete or failed recovery comparisons")
 
 
 def vc1(folder, rgb, seek):

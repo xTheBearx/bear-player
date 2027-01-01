@@ -64,7 +64,9 @@ three by default. Each workload runs in a temporary directory.
   reference, and recovery of disconnected pieces from MP4, MPEG-TS,
   AVI, MKV, WebM, FLV, MPEG program streams, MP3 and raw H.264.
   The AVI cases include a torn DivX 3 recording.
-  Two cases run concurrently. To reduce contention when updating LLVM
+  Run this check without another build or playback suite on the host.
+  The MP4 fragment recovery runs on its own after the other 14 cases,
+  which run two at a time. To reduce contention when updating LLVM
   counters, each repair process defaults to three threads. An explicit
   `BEAR_THREADS` setting takes precedence. This default applies only to
   this workload. Each attempt still has its 200-second time limit.

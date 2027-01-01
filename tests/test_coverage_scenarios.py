@@ -263,11 +263,18 @@ class Scenarios(unittest.TestCase):
     def test_repair_requires_all_reference_comparisons(self):
         with (
             patch("repair_cases.media.TOOL", None),
-            patch("repair.exercise", return_value=14) as run,
+            patch("repair.exercise") as run,
         ):
-            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
-                jobs.repair(self.home, Path("repair"))
-            cases = run.call_args.args[0]
+            for results in ([13], [14, 0]):
+                run.side_effect = results
+                with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                    jobs.repair(self.home, Path("repair"))
+            run.reset_mock()
+            run.side_effect = [14, 1]
+            jobs.repair(self.home, Path("repair"))
+            concurrent, alone = run.call_args_list
+            self.assertEqual(alone.args[0], [("islands", "avc-aac.mp4")])
+            cases = concurrent.args[0] + alone.args[0]
             self.assertEqual(len(set(cases)), 15)
             self.assertEqual(len(cases), 15)
             self.assertIn(("islands", "sound.mp3"), cases)
@@ -278,8 +285,6 @@ class Scenarios(unittest.TestCase):
             self.assertIn(("given", "hevc-pcm.mov"), cases)
             self.assertIn(("given", "avc-aac.mp4"), cases)
             self.assertIn(("islands", "avc-aac.ts"), cases)
-            run.return_value = len(cases)
-            jobs.repair(self.home, Path("repair"))
 
 
 if __name__ == "__main__":
