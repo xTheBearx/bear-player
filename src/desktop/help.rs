@@ -122,6 +122,9 @@ impl Player {
         }
     }
     pub(super) fn poll_diagnostics(&mut self) {
+        if let Err(message) = self.ui.notes.poll() {
+            self.msg = message.into();
+        }
         if let Err(message) = self.ui.folder.poll() {
             self.msg = message.into();
         }
@@ -129,6 +132,43 @@ impl Player {
 }
 
 impl Player {
+    pub(super) fn publisher_action(
+        &mut self,
+        action: Action,
+        c: &Canvas,
+        previous: (Option<Menu>, usize),
+    ) {
+        (self.ui.menu, self.ui.page) = previous;
+        if self.ui.menu == Some(Menu::Updates) && self.ui.updates.installing() {
+            return;
+        }
+        match action {
+            Action::SigningDetails => self.ui.signing_details ^= true,
+            Action::CopyFingerprint if self.ui.signing_details => {
+                let board = c.window().subsystem().clipboard();
+                self.msg = match board.set_clipboard_text(super::signature::fingerprint()) {
+                    Ok(()) => "Fingerprint copied",
+                    Err(_) => "Cannot copy fingerprint",
+                }
+                .into();
+            }
+            Action::ReleaseNotes => self.open_release_notes(),
+            _ => {}
+        }
+    }
+
+    fn open_release_notes(&mut self) {
+        let tag = match self.ui.menu {
+            Some(Menu::About) => Some(super::view::VERSION),
+            _ => self.ui.updates.latest(),
+        };
+        if let Some(tag) = tag
+            && let Err(message) = self.ui.notes.open(tag)
+        {
+            self.msg = message.into();
+        }
+    }
+
     pub(super) fn update_action(&mut self, action: Action) {
         use Action::{CheckUpdate, DownloadUpdate, InstallUpdate};
         self.ui.menu = Some(Menu::Updates);

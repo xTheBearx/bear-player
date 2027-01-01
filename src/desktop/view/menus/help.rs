@@ -26,7 +26,7 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             items.push(("Copy report".into(), Report, false));
         }
         M::Guide => return,
-        M::About => about(items),
+        M::About => about(&p.ui, items),
         M::Updates => return update_rows(&p.ui, items),
         _ => unreachable!("not a Help menu"),
     }
@@ -41,20 +41,45 @@ fn commands(items: &mut Vec<Row>) {
     items.push(("About Bear Player".into(), Menu(M::About), false));
 }
 
-fn about(items: &mut Vec<Row>) {
+fn build() -> String {
+    format!("{VERSION} ({})", std::env::consts::ARCH)
+}
+
+fn about(ui: &Desktop, items: &mut Vec<Row>) {
     for line in [
         "Bear Player",
-        VERSION,
+        &build(),
         "Play videos and music and view photos.",
         "GNU GPL version 3",
     ] {
         items.push((line.into(), Keep, false));
     }
+    items.push(("Release notes".into(), ReleaseNotes, false));
+    signing(ui, items);
+}
+
+fn signing(ui: &Desktop, items: &mut Vec<Row>) {
+    items.push(("Signing details".into(), SigningDetails, ui.signing_details));
+    if ui.signing_details {
+        let print = crate::desktop::signature::fingerprint();
+        for line in [
+            "Publisher   xTheBearx",
+            "Certificate fingerprint (SHA-256)",
+            &print[..32],
+            &print[32..],
+        ] {
+            items.push((line.into(), Keep, false));
+        }
+        items.push(("Copy fingerprint".into(), CopyFingerprint, false));
+    }
 }
 
 fn update_rows(ui: &Desktop, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
-    item(concat!("Installed   ", env!("CARGO_PKG_VERSION")), Keep);
+    item(&format!("Installed   {}", build()), Keep);
+    if let Some(tag) = ui.updates.latest() {
+        item(&format!("Latest   {tag}"), Keep);
+    }
     item(&ui.updates.message, Keep);
     if let Some(percent) = ui.updates.percent() {
         item(&format!("{percent} % · Verification follows"), Keep);
@@ -71,7 +96,11 @@ fn update_rows(ui: &Desktop, items: &mut Vec<Row>) {
     } else if !ui.updates.busy() {
         item("Check again", CheckUpdate);
     }
-    item("Cancel    Esc", Hide);
+    if ui.updates.latest().is_some() {
+        item("Release notes", ReleaseNotes);
+    }
+    signing(ui, items);
+    items.push(("Cancel    Esc".into(), Hide, false));
 }
 
 #[test]
@@ -95,9 +124,39 @@ fn help_is_last_with_four_commands_in_order() {
 #[test]
 fn about_includes_build_purpose_and_licence() {
     let mut rows = Vec::new();
-    about(&mut rows);
+    about(&Desktop::default(), &mut rows);
     assert_eq!(rows[0].0, "Bear Player");
     assert!(rows[1].0.contains(env!("CARGO_PKG_VERSION")));
     assert!(rows[2].0.contains("Play videos"));
     assert!(rows[3].0.contains("GPL"));
+}
+
+#[test]
+fn release_info_shows_the_pinned_certificate_only_on_request() {
+    let mut ui = Desktop::default();
+    for render in [about, update_rows] {
+        let mut rows = Vec::new();
+        ui.signing_details = false;
+        render(&ui, &mut rows);
+        assert!(rows.iter().any(|r| r.0.contains(std::env::consts::ARCH)));
+        assert!(rows.iter().any(|r| matches!(r.1, SigningDetails)));
+        assert!(!rows.iter().any(|r| matches!(r.1, CopyFingerprint)));
+        rows.clear();
+        ui.signing_details = true;
+        render(&ui, &mut rows);
+        let i = rows
+            .iter()
+            .position(|r| matches!(r.1, CopyFingerprint))
+            .unwrap();
+        let value = format!("{}{}", rows[i - 2].0, rows[i - 1].0);
+        assert_eq!(value, crate::desktop::signature::fingerprint());
+        assert_eq!(value.len(), 64);
+    }
+    let mut rows = Vec::new();
+    about(&ui, &mut rows);
+    assert!(rows.iter().any(|r| matches!(r.1, ReleaseNotes)));
+    rows.clear();
+    update_rows(&ui, &mut rows);
+    assert!(!rows.iter().any(|r| matches!(r.1, ReleaseNotes)));
+    assert!(!ui.updates.busy());
 }

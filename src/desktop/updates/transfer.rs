@@ -11,7 +11,7 @@ const FAILED: &str = "GitHub request failed";
 const CANCEL: &str = "Update cancelled";
 
 pub(super) enum Event {
-    Checked(Option<Release>),
+    Checked(String, Option<Release>),
     Manual,
     Opened,
     Downloading(u64),

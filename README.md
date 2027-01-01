@@ -14,8 +14,9 @@ while you watch, save a clip or recover footage from a damaged recording.
 [publisher]: https://github.com/xTheBearx/bear-player/blob/main/packaging/Bear-Windows.cer
 [protection]: #protection-against-harmful-media-files
 
-This guide covers Bear Player 0.6.7. To check your version, choose
-**Help → About Bear Player**.
+This guide covers Bear Player 0.6.8. **Help → About Bear Player** shows
+your version and processor architecture. Select **Release notes** to read
+about that version on GitHub.
 
 ![Dark split view with a paused video and seven queued files](docs/images/player-dark.png)
 
@@ -31,21 +32,22 @@ On the [latest release page](https://github.com/xTheBearx/bear-player/releases/l
 
 On Windows you can also download `bear-player.exe` and run it without installing. Installing Bear Player leaves your [default apps](#default-applications) unchanged.
 
-Choose **Help → Check for updates…** and **Download and verify**.
-After verification, choose **Install and quit**. You can cancel the
-download or verification by closing the dialog. If you have edited a queue,
-decide whether to save it before the installer starts. Confirm the upgrade
-in the installer. If verification fails, the player stays open.
+**Upgrading from 0.6.7 or earlier on Windows or Linux?** Install 0.6.8
+manually once from the [official downloads][download]. The signing key
+changed, so older players that check signatures will reject the new update.
+Check the [publisher fingerprint](#safety-and-privacy), close the player,
+then run the installer for your system. Your settings and playlists stay
+in place. For the standalone Windows player, replace the old executable.
+
+For future updates, choose **Help → Check for updates…**. Compare the
+installed and latest versions and choose **Release notes** for details.
+Select **Download and verify**, then **Install and quit**. Cancel by
+closing the dialog before installation starts. If you have edited a queue,
+decide whether to save it first. Confirm the upgrade in the installer.
+If verification fails, the player stays open.
 
 For a portable or unmanaged copy, choose **Open download page** and
 download the new version yourself.
-
-**Upgrading from 0.6.7 or earlier?** Starting with the first release after
-0.6.7, the Windows installer and the update list for both systems use a
-new signing key. Older players that check signatures will reject it. Install
-the new release once from the [official downloads][download] after checking
-the [publisher fingerprint](#safety-and-privacy). You can use **Check for
-updates** again after that.
 
 [Read about protections and their limits][protection]
 
@@ -529,10 +531,11 @@ Changes you make to default apps still apply.
 <summary>Windows publisher warning and certificate fingerprint</summary>
 
 Windows may show an unknown publisher warning for self-signed certificates.
-The new [public certificate][publisher] names `xTheBearx` as the publisher
-and is shared with Bear Torrent and Bear PDF. For releases after
-0.6.7, compare the SHA-256 fingerprint of the downloaded `Bear-Player.cer`
-with this value.
+The [public certificate][publisher] names `xTheBearx` as the publisher
+and is shared with Bear Torrent and Bear PDF. In 0.6.8, choose **Signing
+details** in **About Bear Player** or **Check for updates** and select
+**Copy fingerprint**. Compare the SHA-256 fingerprint you copied with
+this value and with the installer signer.
 
 `160C2F72951DE003913995F9FFCA72054886BE70D5067376BACDC0DE1D62304A`
 

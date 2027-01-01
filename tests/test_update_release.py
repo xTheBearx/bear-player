@@ -50,7 +50,7 @@ class DeliveryTests(unittest.TestCase):
         workflow = path.read_text(encoding="utf8")
         start = workflow.index('packages+=("$list")')
         stop = workflow.index("python3 tools/release.py", start)
-        self.assertLess(stop, workflow.index("gh release upload", start))
+        self.assertLess(stop, workflow.index("python3 tools/publish.py", start))
         script = """
         packages=(installers/bear-player.exe installers/setup.exe)
         list=installers/bear-player-update.txt
@@ -75,24 +75,70 @@ class DeliveryTests(unittest.TestCase):
         workflow = path.read_text(encoding="utf8")
         before, sign = workflow.split("  sign-windows:\n")
         sign, publish = sign.split("  publish-installers:\n")
-        self.assertIn("    types: [published]", before)
+        self.assertIn("  push:\n    tags:", before)
+        self.assertNotIn("types: [published]", workflow)
+        self.assertIn("uses: ./.github/workflows/large.yml", before)
+        self.assertIn("windows_native_theme_switch -- --ignored", before)
+        self.assertIn("SDL_VIDEODRIVER: windows", before)
         self.assertIn("    environment: release\n", sign)
-        self.assertIn("    needs: [test, arm]", sign)
-        self.assertIn("    needs: [sign-windows]", publish)
+        sign, native = sign.split("  native:\n")
+        self.assertIn("    needs: [test, arm, large]", sign)
+        self.assertIn("    needs: [sign-windows]", native)
+        self.assertIn("python tools/upgrade.py", native)
+        self.assertIn("    needs: [sign-windows, native]", publish)
+        self.assertIn("tools/publish.py", publish)
+        self.assertNotIn("GH_TOKEN", before + sign + native)
+        self.assertEqual(workflow.count("contents: write"), 1)
+        self.assertIn("contents: write", publish)
         script = (ROOT / "packaging" / "windows.ps1").read_text("utf8")
         for secret in ("WINDOWS_CERTIFICATE", "WINDOWS_CERTIFICATE_PASSWORD"):
             binding = secret + ": ${{ secrets." + secret + " }}"
             self.assertIn(binding, sign)
-            self.assertNotIn(secret, before + publish)
+            self.assertNotIn(secret, before + native + publish)
             removed = script.index(f"$env:{secret} = $null")
             self.assertLess(removed, script.index("cargo metadata"))
         self.assertNotIn("BEAR_CERT_SHA256", workflow + script)
         self.assertNotIn("BEAR_PFX", workflow + script)
+
+    def test_signed_installer_uses_protected_tag_and_timestamp(self):
+        script = (ROOT / "packaging" / "windows.ps1").read_text("utf8")
         check = script.index("check-publisher.ps1")
         self.assertLess(check, script.index("Import-Certificate "))
         self.assertLess(check, script.index("& $tool sign"))
         self.assertIn("refs/tags/v$version", script)
+        self.assertIn("GITHUB_EVENT_NAME -cne 'push'", script)
+        self.assertIn("GITHUB_REF_TYPE -cne 'tag'", script)
+        self.assertIn("GITHUB_REF_PROTECTED -cne 'true'", script)
+        self.assertIn("GITHUB_REPOSITORY -cne 'xTheBearx/bear-player'", script)
         self.assertIn("TimeStamperCertificate", script)
+        self.assertIn("timestamp.digicert.com", script)
+        self.assertIn("Windows SDK signing tool missing", script)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell 7")
+    def test_reject_unprotected_signing_contexts_before_tool_access(self):
+        script = ROOT / "packaging" / "windows.ps1"
+        env = dict(
+            os.environ, GITHUB_ACTIONS="true",
+            WINDOWS_CERTIFICATE="placeholder",
+            WINDOWS_CERTIFICATE_PASSWORD="placeholder",
+            GITHUB_REF_TYPE="tag", GITHUB_EVENT_NAME="push",
+            GITHUB_REPOSITORY="xTheBearx/bear-player",
+            GITHUB_REF_PROTECTED="true", RUNNER_ENVIRONMENT="github-hosted",
+        )
+        for key, value in [
+            ("GITHUB_REF_TYPE", "branch"), ("GITHUB_EVENT_NAME", "release"),
+            ("GITHUB_REF_PROTECTED", "false"), ("GITHUB_REPOSITORY", "fork"),
+            ("RUNNER_ENVIRONMENT", "self-hosted"),
+        ]:
+            result = subprocess.run(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-File",
+                 script, "-ReleaseSign"],
+                env={**env, key: value}, capture_output=True, text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("protected tag push", result.stderr)
+            self.assertNotIn("placeholder", result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which("openssl"), "Needs OpenSSL")
     @unittest.skipUnless(shutil.which("sha256sum"), "GNU checksums needed")

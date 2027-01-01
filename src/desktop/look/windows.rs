@@ -69,9 +69,9 @@ pub(super) fn read() -> (Option<bool>, Option<bool>) {
     }
 }
 
-pub(super) fn set_title_bar(window: &sdl2::video::Window, dark: bool) {
+pub(super) fn set_title_bar(window: &sdl2::video::Window, dark: bool) -> bool {
     let Some(hwnd) = crate::desktop::window::hwnd(window) else {
-        return;
+        return false;
     };
     let value = i32::from(dark);
     let attr = DWMWA_USE_IMMERSIVE_DARK_MODE as u32;
@@ -83,6 +83,24 @@ pub(super) fn set_title_bar(window: &sdl2::video::Window, dark: bool) {
         // reject both requests and retain their native frame.
         if set(attr) >= 0 || set(19) >= 0 {
             RedrawWindow(hwnd, null(), null_mut(), RDW_FRAME | RDW_INVALIDATE);
+            return true;
         }
+        false
+    }
+}
+
+#[test]
+#[ignore = "requires a native Windows desktop with DWM dark mode support"]
+fn windows_native_theme_switch() {
+    let sdl = sdl2::init().unwrap();
+    let video = sdl.video().unwrap();
+    let window = video
+        .window("Bear Player", 480, 320)
+        .hidden()
+        .build()
+        .unwrap();
+    assert!(crate::desktop::window::hwnd(&window).is_some());
+    for dark in [true, false, true] {
+        assert!(set_title_bar(&window, dark));
     }
 }

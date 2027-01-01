@@ -1,6 +1,7 @@
 #!/bin/bash
 # Exercise media keys and the Linux tray in a private D-Bus session.
 set -euo pipefail
+binary=${1:-target/debug/bear-player}
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -15,7 +16,7 @@ PY
 gdbus monitor --session --dest org.mpris.MediaPlayer2.bearplayer \
         --object-path /org/mpris/MediaPlayer2 > "$work/signals" &
 monitor=$!
-target/debug/bear-player --private "$work/hidden.y4m" "$work/cue.avi" &
+"$binary" --private "$work/hidden.y4m" "$work/cue.avi" &
 pid=$!
 trap 'kill "$pid" "$monitor" 2>/dev/null || true; rm -rf "$work"' EXIT
 call_player(){
@@ -117,7 +118,7 @@ wait_signal 'Player.Seeked (int64 12000000,)'
 wait_signal "PropertiesChanged ('$player', {.*'PlaybackStatus': <'Paused'>"
 wait_signal "PropertiesChanged ('$player', {.*'Volume': <0.5>"
 # A second player gets the name when the first one ends.
-target/debug/bear-player --private "$work/cue.avi" &
+"$binary" --private "$work/cue.avi" &
 second=$!
 trap 'kill "$pid" "$second" "$monitor" 2>/dev/null || true; rm -rf "$work"' EXIT
 wait_property CanGoNext true
@@ -131,14 +132,14 @@ wait "$second"
 kill "$monitor"
 trap 'rm -rf "$work"' EXIT
 if [[ -n "$tray" ]]; then
-    "$tray" tests/awake.py target/debug/bear-player
+    "$tray" tests/awake.py "$binary"
 fi
 # The film goes on when the bus ends.
 { read -r address; read -r daemon; } < <(
     dbus-daemon --session --fork --print-address=1 --print-pid=1
 )
 DBUS_SESSION_BUS_ADDRESS=$address \
-    target/debug/bear-player --private "$work/hidden.y4m" &
+    "$binary" --private "$work/hidden.y4m" &
 pid=$!
 trap 'kill "$pid" "$daemon" 2>/dev/null || true; rm -rf "$work"' EXIT
 DBUS_SESSION_BUS_ADDRESS=$address wait_property PlaybackStatus Playing

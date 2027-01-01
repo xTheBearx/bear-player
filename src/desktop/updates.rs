@@ -50,7 +50,7 @@ fn newer_stable(remote: &str, installed: &str) -> Result<bool> {
     Ok(version(remote)? >= version(core)?)
 }
 
-fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
+fn checked(bytes: &[u8], current: &str) -> Result<Event> {
     let json: Value = serde_json::from_slice(bytes).map_err(|_| BAD)?;
     if json["draft"] != false || json["prerelease"] != false {
         return Err(BAD);
@@ -58,11 +58,12 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     let tag = json["tag_name"].as_str().ok_or(BAD)?;
     let v = tag.strip_prefix('v').unwrap_or(tag);
     if !newer_stable(v, current)? {
-        return Ok(None);
+        return Ok(Event::Checked(tag.into(), None));
     }
     let name = package(v)?;
     let assets = json["assets"].as_array().ok_or(BAD)?;
-    manifest::file(tag, name, assets).map(Some)
+    let release = manifest::file(tag, name, assets)?;
+    Ok(Event::Checked(tag.into(), Some(release)))
 }
 impl Release {
     fn download(&self, worker: &Worker) -> Result<Event> {
@@ -115,6 +116,28 @@ impl Release {
     }
 }
 
+// Opening notes must never take the place of a pending download or install.
+#[derive(Default)]
+pub(super) struct Notes(Option<Task>);
+
+impl Notes {
+    pub(super) fn open(&mut self, tag: &str) -> Result<()> {
+        if self.0.is_none() {
+            let page = delivery::notes_page(tag)?;
+            self.0 = Some(Task::start(move |worker| delivery::browse(worker, page))?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self) -> Result<()> {
+        if let Some(reply) = self.0.as_ref().and_then(Task::receive) {
+            self.0 = None;
+            reply?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 enum Stage {
     #[default]
@@ -133,12 +156,16 @@ enum Stage {
 pub(super) struct Updates {
     pub message: String,
     stage: Stage,
+    latest: Option<String>,
     pending: Option<Task>,
 }
 
 impl Updates {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+    pub fn latest(&self) -> Option<&str> {
+        self.latest.as_deref()
     }
     pub fn tag(&self) -> Option<&str> {
         match &self.stage {
@@ -196,7 +223,7 @@ impl Updates {
                 &format!("https://api.github.com/repos/{REPO}/releases/latest"),
                 2 * 1024 * 1024,
             )?;
-            parse(&bytes, CURRENT).map(Event::Checked)
+            checked(&bytes, CURRENT)
         });
         self.begin(Stage::Checking, "Checking for updates…", task);
     }
@@ -249,12 +276,15 @@ impl Updates {
                 "Get updates from the download page.".into()
             }
             Ok(Event::Opened) => "Download page opened".into(),
-            Ok(Event::Checked(Some(release))) => {
-                let msg = format!("Available   {}", release.tag);
-                self.stage = Stage::Offered(release);
-                msg
+            Ok(Event::Checked(tag, release)) => {
+                self.latest = Some(tag);
+                if let Some(offer) = release {
+                    self.stage = Stage::Offered(offer);
+                    "An update is available".into()
+                } else {
+                    "Bear Player is up to date".into()
+                }
             }
-            Ok(Event::Checked(None)) => "Bear Player is up to date".into(),
             Ok(Event::Started) if installed => "Installer opened".into(),
             Err(e) => e.into(),
             _ => "Unexpected update reply".into(),
@@ -278,6 +308,13 @@ mod tests {
         assert!(updates.manual() && !updates.busy());
         updates.cancel();
         assert!(!updates.manual());
+    }
+
+    fn parse(bytes: &[u8], installed: &str) -> Result<Option<Release>> {
+        let Event::Checked(_, result) = checked(bytes, installed)? else {
+            unreachable!()
+        };
+        Ok(result)
     }
 
     fn fixture() -> Value {
@@ -371,12 +408,26 @@ mod tests {
         let mut u = Updates::default();
         u.install();
         assert!(!u.busy());
-        let reply = parse(fixture().to_string().as_bytes(), "0.1.0").unwrap();
-        let job = Task::start(move |_| Ok(Event::Checked(reply)));
+        let job = Task::start(|_| checked(fixture().to_string().as_bytes(), "0.1.0"));
         u.pending = Some(job.unwrap());
         assert!(!next(&mut u));
         assert_eq!(u.tag(), Some("v0.10.0"));
         assert!(!u.busy());
+    }
+
+    #[test]
+    fn notes_follow_the_checked_tag_even_when_no_update_is_offered() {
+        let mut u = Updates::default();
+        let data = fixture().to_string();
+        for installed in ["0.9.0", "0.10.0", "0.11.0"] {
+            assert!(!u.finish(checked(data.as_bytes(), installed)));
+            assert_eq!(u.latest(), Some("v0.10.0"));
+            assert_eq!(u.tag().is_some(), installed == "0.9.0");
+            u.cancel();
+            assert_eq!(u.latest(), None);
+        }
+        assert!(!u.finish(Err("Verification failed")));
+        assert_eq!(u.latest(), None);
     }
 
     fn next(u: &mut Updates) -> bool {

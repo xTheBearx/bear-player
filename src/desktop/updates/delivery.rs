@@ -83,7 +83,17 @@ fn packaged(exe: &Path, data: &str, files: &str, arch: &str) -> bool {
 }
 
 pub(super) fn open_page(worker: &Worker) -> Result<Event> {
-    let page = format!("https://github.com/{REPO}/releases/latest");
+    browse(worker, format!("https://github.com/{REPO}/releases/latest"))
+}
+
+pub(super) fn notes_page(tag: &str) -> Result<String> {
+    if tag != concat!("v", env!("CARGO_PKG_VERSION")) {
+        super::version(tag.strip_prefix('v').unwrap_or(tag))?;
+    }
+    Ok(format!("https://github.com/{REPO}/releases/tag/{tag}"))
+}
+
+pub(super) fn browse(worker: &Worker, page: String) -> Result<Event> {
     #[cfg(windows)]
     let mut command = {
         let mut cmd = bear_player::system::program("rundll32");
@@ -104,6 +114,24 @@ pub(super) fn open_page(worker: &Worker) -> Result<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_link_only_to_installed_or_validated_release_tags() {
+        let page = notes_page("v1.2.3").unwrap();
+        assert_eq!(
+            page,
+            "https://github.com/xTheBearx/bear-player/releases/tag/v1.2.3"
+        );
+        assert!(notes_page(&format!("v{CURRENT}")).is_ok());
+        for tag in [
+            "v1.2.3/../other",
+            "1.2.3?query",
+            "https://example.org",
+            "latest",
+        ] {
+            assert!(notes_page(tag).is_err());
+        }
+    }
 
     #[test]
     fn portable_or_unrecognized_copies_can_only_open_the_download_page() {

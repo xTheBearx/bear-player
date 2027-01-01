@@ -1,10 +1,17 @@
 name: Desktop
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+concurrency:
+  group: bear-player-release-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
+  large:
+    uses: ./.github/workflows/large.yml
   test:
     strategy:
       fail-fast: false
@@ -27,6 +34,11 @@ jobs:
       - run: rustup toolchain install 1.93.0 --profile minimal
       - run: rustup override set 1.93.0
       - run: cargo test --locked
+      - if: runner.os == 'Windows'
+        name: Apply dark and light title bars to a real SDL window
+        env:
+          SDL_VIDEODRIVER: windows
+        run: cargo test --locked --bin bear-player windows_native_theme_switch -- --ignored
       - if: runner.os == 'Linux'
         run: cargo build --locked && dbus-run-session -- bash tests/mpris.sh
       - if: runner.os == 'Linux'
@@ -39,8 +51,7 @@ jobs:
         run: cargo build --release --locked
       # For systems as old as Debian 8. The test installs the package on some.
       - if: runner.os == 'Linux'
-        # Both files that are uploaded have to be in one folder.
-        run: packaging/linux-old.sh && cp target/old/release/bear-player target/release/
+        run: packaging/linux-old.sh
       - if: runner.os == 'Linux'
         run: python3 tests/distros.py --jobs 2 debian:8 ubuntu:16.04 ubuntu:22.04 debian:12
       - if: runner.os == 'Windows'
@@ -54,9 +65,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bear-player-Linux
-          path: |
-            target/release/*.deb
-            target/release/bear-player
+          path: target/release/*.deb
           if-no-files-found: error
   arm:
     runs-on: ubuntu-24.04-arm
@@ -75,7 +84,7 @@ jobs:
           if-no-files-found: error
 
   sign-windows:
-    needs: [test, arm]
+    needs: [test, arm, large]
     runs-on: windows-latest
     environment: release
     permissions:
@@ -110,8 +119,38 @@ jobs:
           path: verified/*
           if-no-files-found: error
 
-  publish-installers:
+  native:
     needs: [sign-windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: bear-player-*
+          path: installers
+          merge-multiple: true
+      - name: Verify signed packages before testing installation
+        if: runner.os == 'Linux'
+        run: |
+          (cd installers && sha256sum -- * > SHA256SUMS)
+          python3 tools/release.py --tag "$GITHUB_REF_NAME" --artifacts installers
+      - name: Install, play, upgrade from v0.6.7 and uninstall
+        run: python tools/upgrade.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-${{ matrix.os }}
+          path: receipts/*.json
+          if-no-files-found: error
+
+  publish-installers:
+    needs: [sign-windows, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,10 +163,14 @@ jobs:
           pattern: bear-player-*
           path: installers
           merge-multiple: true
-      - name: Attach verified installers to the published release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-*
+          path: receipts
+          merge-multiple: true
+      - name: Verify final packages and generate public checksums
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           version=${TAG#v}
@@ -161,52 +204,7 @@ jobs:
           packages+=(installers/SHA256SUMS)
           python3 tools/release.py --tag "$TAG" --artifacts installers \
             > "$RUNNER_TEMP/changes.md"
-          gh release upload "$TAG" "${packages[@]}" --repo "$GITHUB_REPOSITORY"
-      - name: Add platform download links to the release notes
+      - name: Stage and verify a draft before publishing
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        shell: python
-        run: |
-          import json, os, re, subprocess
-          from pathlib import Path
-          repo = os.environ["GITHUB_REPOSITORY"]
-          tag = os.environ["TAG"]
-          if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?", tag):
-              raise SystemExit("Expected a version tag")
-          version = tag.removeprefix("v")
-          api = ["gh", "api", f"repos/{repo}/releases/tags/{tag}"]
-          release = json.loads(subprocess.check_output(api))
-          assets = {a["name"]: a["browser_download_url"] for a in release["assets"]
-                    if a["state"] == "uploaded" and a["size"] > 0}
-          def link(label, name):
-              url = assets[name]
-              if url != f"https://github.com/{repo}/releases/download/{tag}/{name}":
-                  raise SystemExit("Unexpected asset URL")
-              return f"[{label}]({url})"
-          start, end = "<!-- bear-downloads -->", "<!-- /bear-downloads -->"
-          block = "\n".join([
-              start, "## Download Bear Player", "",
-              "| System | Installer |", "|---|---|",
-              "| Windows x64 | " + link("Windows setup (.exe)", "bear-player-setup.exe") + " |",
-              "| Debian 8, Ubuntu 16.04, Mint 18 or newer · Intel/AMD 64-bit | " +
-                  link("Linux amd64 (.deb)", f"bear-player_{version}_amd64.deb") + " |",
-              "| Debian 9, Ubuntu 16.04 or newer · ARM64 | " +
-                  link("Linux ARM64 (.deb)", f"bear-player_{version}_arm64.deb") + " |",
-              "", link("Standalone Windows player", "bear-player.exe") + " · " +
-                  link("Public signing certificate", "Bear-Player.cer") + " · " +
-                  link("Checksums", "SHA256SUMS"),
-              "", "Bear Player is free software under the GNU General Public License, version 3: " +
-                  link("license", "LICENSE.txt") + " · " +
-                  link("notices of others", "THIRD-PARTY.txt"), end])
-          body = release.get("body") or ""
-          notes = Path(os.environ["RUNNER_TEMP"], "changes.md").read_text().strip()
-          if notes not in body:
-              body = (notes + "\n\n" + body).strip()
-          if start in body and end in body:
-              body = body.split(start, 1)[0] + block + body.split(end, 1)[1]
-          else:
-              body = block + "\n\n" + body
-          subprocess.run(["gh", "api", f"repos/{repo}/releases/{release['id']}",
-                          "--method", "PATCH", "--input", "-", "--silent"],
-                         input=json.dumps({"body": body}), text=True, check=True)
+        run: python3 tools/publish.py "$GITHUB_REF_NAME" installers receipts

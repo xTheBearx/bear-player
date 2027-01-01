@@ -19,6 +19,12 @@ pub const PUBLISHER: &[u8] = include_bytes!("../../packaging/Bear-Windows.cer");
 /// The name of the list among the files of a release.
 pub const NAME: &str = "bear-player-update.txt";
 
+pub(super) fn fingerprint() -> &'static str {
+    static PRINT: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{:X}", Sha256::digest(PUBLISHER)));
+    &PRINT
+}
+
 /// The SHA-256 that the publisher vouches for, or None if the list is not
 /// theirs, is for another version or does not name the file.
 pub fn digest(list: &[u8], certificate: &[u8], version: &str, name: &str) -> Option<String> {

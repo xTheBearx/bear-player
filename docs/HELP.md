@@ -127,8 +127,13 @@ under Recent. For a private session, start Bear Player with --private.
 
 ## Updates and diagnostics
 
-Choose Help → Check for updates… to check manually. An installed copy
-can download and verify an update before you choose Install and quit.
+Help → About Bear Player shows this version and architecture. Choose
+Release notes for details on GitHub. Signing details shows the publisher
+and lets you copy the certificate fingerprint.
+
+Help → Check for updates… compares the installed and latest versions.
+Choose Release notes to learn about the latest release. An installed
+copy can download and verify an update before you choose Install and quit.
 You can cancel until installation starts. For a portable copy, use the
 download page to get a new version.
 

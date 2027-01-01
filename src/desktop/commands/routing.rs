@@ -17,6 +17,9 @@ impl Player {
         previous: Previous,
     ) -> Output {
         match a {
+            A::ReleaseNotes | A::SigningDetails | A::CopyFingerprint => {
+                self.publisher_action(a, c, previous);
+            }
             A::Choose(kind, i) => self.choose(kind, i),
             A::Edit(edit) => {
                 if !self.ui.sub.edit(edit) {

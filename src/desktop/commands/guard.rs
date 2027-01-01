@@ -4,9 +4,8 @@ use crate::desktop::view;
 use crate::desktop::{Action, Menu};
 
 pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
-    use Action::{CancelDecoder, CheckUpdate, Consent};
-    use Action::{DownloadUpdate, InstallUpdate, OpenDiagnostics, ReleasePage};
-    use Menu::{Decoder, Help, Updates};
+    use Action::{CancelDecoder, Consent};
+    use Menu::Decoder;
     match action {
         Action::Edit(_) => menu != Some(Menu::Style),
         Action::FinishSound(_) | Action::Sound(_) => menu != Some(Menu::Sound),
@@ -14,12 +13,24 @@ pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
         Action::Scan => menu != Some(Menu::Files),
         Action::Decode => menu != Some(Menu::Video),
         Consent(id, _) | CancelDecoder(id) => menu != Some(Decoder(id)),
+        Action::Repair(choice) => !choice.shown(menu),
+        _ => stale_help(action, menu),
+    }
+}
+
+fn stale_help(action: Action, menu: Option<Menu>) -> bool {
+    use Action::CheckUpdate;
+    use Action::{DownloadUpdate, InstallUpdate, OpenDiagnostics, ReleasePage};
+    use Menu::{Help, Updates};
+    match action {
+        Action::ReleaseNotes | Action::SigningDetails | Action::CopyFingerprint => {
+            !matches!(menu, Some(Menu::About | Updates))
+        }
         InstallUpdate | DownloadUpdate | ReleasePage => menu != Some(Updates),
         OpenDiagnostics | CheckUpdate => !matches!(
             (action, menu),
             (_, Some(Help)) | (CheckUpdate, Some(Updates))
         ),
-        Action::Repair(choice) => !choice.shown(menu),
         _ => false,
     }
 }
@@ -52,6 +63,21 @@ fn decoder_approval_requires_the_current_prompt() {
     for action in actions {
         assert!(!stale(action, current));
         for menu in [None, video, Some(Menu::Decoder(41))] {
+            assert!(stale(action, menu));
+        }
+    }
+}
+
+#[test]
+fn publisher_actions_require_the_current_dialog() {
+    for action in [
+        Action::SigningDetails,
+        Action::CopyFingerprint,
+        Action::ReleaseNotes,
+    ] {
+        assert!(!stale(action, Some(Menu::About)));
+        assert!(!stale(action, Some(Menu::Updates)));
+        for menu in [None, Some(Menu::Help), Some(Menu::Guide)] {
             assert!(stale(action, menu));
         }
     }

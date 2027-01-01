@@ -561,10 +561,20 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 
 ## Tagged releases
 
-1. Set the version in [Cargo.toml](Cargo.toml), update the lockfile and follow the [release checklist](docs/RELEASE.md).
-   The Windows build passes Cargo's version to Inno Setup. Use `python3 packaging/notices.py` to refresh [THIRD-PARTY.txt](THIRD-PARTY.txt) after dependency changes.
-2. Run the [local checks](#verification) and publish a GitHub release for the matching tag, such as `v0.6.6`. The [Desktop](.github/workflows/build.yml) and [Large media](.github/workflows/large.yml) workflows start when the release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. Start [Two hour playback](.github/workflows/endurance.yml) manually from **Actions**.
-3. Check the release page for the installers, standalone Windows player, public certificate, signed update list, `SHA256SUMS`, license and third-party notices. The build uploads the files after the release has been published.
+1. Set the version in [Cargo.toml](Cargo.toml), update the lockfile
+   and follow the [release checklist](docs/RELEASE.md). Review the
+   change fragments against the [change log](docs/CHANGELOG.md).
+   Refresh [THIRD-PARTY.txt](THIRD-PARTY.txt) after dependency changes
+   using `python3 packaging/notices.py`.
+2. Run the [local checks](#verification). After approval push the new
+   protected version tag, such as `v0.6.8`, on the tested commit. This
+   starts [Desktop](.github/workflows/build.yml), including the
+   [large media](.github/workflows/large.yml) checks. The
+   [two hour playback](.github/workflows/endurance.yml) test remains a
+   manual action. Branch pushes and pull requests do not publish builds.
+3. Monitor native upgrade checks and the draft verification. Publication
+   follows only after each platform reports success and GitHub's hashes
+   match all nine files. Check the public download links.
 
 ### Signing and update verification
 
@@ -614,13 +624,23 @@ on Windows and Linux. Versions before 0.6.0 check only GitHub’s SHA-256.
 After installation, the external installer’s temporary `bear-update-*`
 folder can be removed.
 
-**Key rotation.** Versions 0.6.0 through 0.6.7 still require the previous
-key, so explain the one-time manual install in release notes. Keep the old
-and new fingerprints clearly labelled while both releases are in use.
-For future changes, coordinate all three projects, replace the DER pin,
-update the README and the expected SHA-256 in `src/desktop/signature.rs`,
-then provision the corresponding secrets. Run the checks below with
-PowerShell 7 and OpenSSL installed. These tests use disposable signing keys.
+**Key rotation.** Versions 0.6.0 through 0.6.7 require the previous key.
+Users on Windows and Linux need a one-time manual install of 0.6.8.
+The [release notes](tools/publish.py) explain this before the downloads.
+Leave both fingerprints clearly labelled in the guide during the change.
+
+For the next planned rotation, coordinate Bear Player, Bear PDF and Bear
+Torrent. Publish both public fingerprints through a separate trusted
+channel. While the existing key is still trusted, prepare a transition
+build that authenticates the next key. Test upgrades from each supported
+version. If a transition is unavailable or the old key was compromised,
+require a fresh manual install and disable the old credentials promptly.
+
+Review the replacement DER pin and the expected SHA-256 in
+`src/desktop/signature.rs`, update the README, then provision the matching
+environment secrets together. Keep the old installer and fingerprint
+pinned only for upgrade fixtures. Run the following checks with PowerShell
+7 and OpenSSL. These tests use disposable signing keys.
 
 ```sh
 python3 -m unittest discover -s tests -p 'test*release*.py'

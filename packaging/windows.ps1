@@ -10,6 +10,14 @@ if ($ReleaseSign) {
     if (!$encoded -or !$passphrase) {
         throw 'Missing Windows signing certificate or password'
     }
+    if ($SelfSign -or $env:GITHUB_ACTIONS -ne 'true' -or
+        $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $env:GITHUB_EVENT_NAME -cne 'push' -or
+        $env:GITHUB_REPOSITORY -cne 'xTheBearx/bear-player' -or
+        $env:GITHUB_REF_TYPE -cne 'tag' -or
+        $env:GITHUB_REF_PROTECTED -cne 'true') {
+        throw 'Signing requires a protected tag push on a hosted runner'
+    }
 }
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 $newCompiler = Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"
@@ -24,8 +32,8 @@ if ($player.Count -ne 1 -or
     $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') {
     throw "Cargo.toml must provide a release version"
 }
-if ($env:GITHUB_EVENT_NAME -eq 'release' -and
-    $env:GITHUB_REF_NAME -cne "v$version") {
+if ($ReleaseSign -and ($env:GITHUB_REF_NAME -cne "v$version" -or
+    $env:GITHUB_REF -cne "refs/tags/v$version")) {
     throw "The release tag must match Cargo.toml"
 }
 $numeric = ($version -split '-')[0]
@@ -46,12 +54,6 @@ function Assert-Signer($path, $expected) {
     }
 }
 
-if ($ReleaseSign -and ($SelfSign -or $env:GITHUB_ACTIONS -ne 'true' -or
-    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:GITHUB_EVENT_NAME -ne 'release' -or
-    $env:GITHUB_REF -cne "refs/tags/v$version")) {
-    throw 'Signing requires a matching published release on a hosted runner'
-}
 $signing = $SelfSign -or $ReleaseSign
 $timestamp = @()
 $keyPath = $rootPath = $pfxPath = $null

@@ -1,5 +1,20 @@
 # Decisions
 
+## 2027-01-01 · Signed release publication
+
+A protected version tag starts the build. The final installer bytes must
+pass installation, upgrade and removal checks on each native platform.
+Each job records the tested commit and hash. Keep the signing environment
+separate from the jobs that run previous installers or write to GitHub.
+Verify the complete draft before making it public so the stable updater
+always sees a matching signed list, checksums and downloads. Release
+candidates remain excluded from stable updates.
+
+Bear Player 0.6.8 uses the shared certificate. A one-time manual upgrade
+keeps the previous version's key check intact. The UI computes the displayed
+fingerprint from the same bundled certificate as the update verifier.
+Opening release notes never takes over an installer's confirmation channel.
+
 ## 2026-12-31 · Decoder changes
 
 Check source using the upstream parser and no baselines. Apply the

@@ -14,6 +14,8 @@
 | Preserve profiles and process storage replies | `src/desktop/files/profile.rs`, `src/desktop/storage.rs` and `src/desktop/storage/tests.rs` |
 | Resolve queue edits and deferred saves | `src/desktop/library/edits.rs`, `src/desktop/library/confirm.rs`, `src/desktop/library/lists.rs` and `src/desktop/picker.rs` |
 | Configure release signing and updates | `packaging/set-signing-key.ps1`, `packaging/check-publisher.ps1`, `packaging/update.ps1`, `src/desktop/signature.rs` and `tests/sign-update.ps1` |
+| Inspect version, signing details and release notes | `src/desktop/view/menus/help.rs`, `src/desktop/help.rs`, `src/desktop/updates.rs` and `src/desktop/signature.rs` |
+| Verify installer upgrades and publish a complete draft | `tools/upgrade.py`, `tests/upgrade.ps1`, `tests/upgrade.sh`, `tools/publish.py` and `tests/test_publish_release.py` |
 | Verify downloads and release files | `src/desktop/updates/delivery.rs`, `src/desktop/updates/manifest.rs`, `tools/release.py` and `tests/test_release.py` |
 | Observe UI stalls or recover a session | `src/desktop/health.rs`, `src/desktop/events/lifecycle.rs`, `src/desktop/session.rs` and `src/desktop/session/tests.rs` |
 | Configure keys, tools and preferences | `src/desktop/preferences.rs`, `src/desktop/preferences/keys.rs`, `src/desktop/view/toolbar.rs` and `src/desktop/bindings.rs` |
@@ -1126,6 +1128,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_installed.py`](../tests/test_installed.py) | Verify the files and desktop tools available to an installed README. |
 | [`tests/test_media_harness.py`](../tests/test_media_harness.py) | Keep media comparisons and prebuilt survey routing strict. |
 | [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
+| [`tests/test_publish_release.py`](../tests/test_publish_release.py) | Check draft publication, upgrade evidence and release links offline. |
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, lint failures and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
 | [`tests/test_release.py`](../tests/test_release.py) | Exercise release metadata and verification using local package fixtures. |
@@ -1138,6 +1141,8 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_wma_harness.py`](../tests/test_wma_harness.py) | Exercise the Windows Media fixture runner without a Windows SDK. |
 | [`tests/threads.py`](../tests/threads.py) | Play files with different numbers of decoding threads and compare what comes out: pixels, inspector data, field order and lost packets. |
 | [`tests/tray_host.py`](../tests/tray_host.py) | Act as two consecutive Linux tray hosts on the private bus in mpris.sh. |
+| [`tests/upgrade.ps1`](../tests/upgrade.ps1) | Verify the signed installer against a real per-user v0.6.7 installation. |
+| [`tests/upgrade.sh`](../tests/upgrade.sh) | Install, upgrade, play through D-Bus and purge both native Debian packages. |
 | [`tests/video.rs`](../tests/video.rs) | Small video streams whose samples have to match FFmpeg exactly. |
 | [`tests/voice_adaptive_calibration.py`](../tests/voice_adaptive_calibration.py) | Fit WMA Voice adaptive gain and phase tables from synthetic pulses. |
 | [`tests/voice_calibration.py`](../tests/voice_calibration.py) | Optional calibration for the WMA Voice noise and fixed speech models. |
@@ -1157,6 +1162,8 @@ changing an opening description. Edit the source for changes below.
 | [`tools/coverage_rtp.py`](../tools/coverage_rtp.py) | Measure the existing loopback RTP and RTSP video checks without a build. |
 | [`tools/coverage_scenarios.py`](../tools/coverage_scenarios.py) | Run isolated coverage workloads with prebuilt programs. |
 | [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and Clippy diagnostics across Cargo targets. |
+| [`tools/publish.py`](../tools/publish.py) | Publish a complete Bear Player draft after checking native test receipts. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |
 | [`tools/release.py`](../tools/release.py) | Assemble changes and verify release artifacts and test records. |
 | [`tools/rust_graph.py`](../tools/rust_graph.py) | Inventory Rust module references and show cycles with source evidence. |
+| [`tools/upgrade.py`](../tools/upgrade.py) | Run a native upgrade on a clean hosted runner and bind the test receipt. |

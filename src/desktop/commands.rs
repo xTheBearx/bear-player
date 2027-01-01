@@ -56,6 +56,7 @@ impl Player {
             self.ui.menu = old
         }
         if self.ui.menu != old {
+            self.ui.signing_details = false;
             self.let_go();
             self.ui.pressed = false;
             self.ui.editor = Default::default();

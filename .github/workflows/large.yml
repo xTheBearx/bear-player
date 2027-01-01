@@ -1,7 +1,6 @@
 name: Large media
 on:
-  release:
-    types: [published]
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -12,17 +11,32 @@ jobs:
       SDL_AUDIODRIVER: dummy
       SDL_VIDEODRIVER: dummy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev fonts-dejavu-core
       - run: rustup toolchain install 1.93.0 --profile minimal && rustup override set 1.93.0
       - run: cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture
       - name: Check free space
-        run: df -h "$RUNNER_TEMP" /mnt
+        shell: bash
+        run: |
+          # Dense fixtures require real storage for every frame.
+          for folder in "$RUNNER_TEMP" /mnt; do
+            [[ -d "$folder" ]] || continue
+            df -h "$folder"
+            free=$(df --output=avail -B1 "$folder" | tail -1)
+            if ((free > 27000000000)); then
+              path="$folder/bear-dense-$GITHUB_RUN_ID"
+              sudo install -d -o "$USER" -m 700 "$path"
+              echo "TMPDIR=$path" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Need 27 GB free for the dense playback gate' >&2
+          exit 1
       - name: Dense 10 GB
         run: |
-          export TMPDIR="$RUNNER_TEMP"
           BEAR_DENSE_GB=10 cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture
       - name: Dense 25 GB
         run: |
-          export TMPDIR="$RUNNER_TEMP"
           BEAR_DENSE_GB=25 cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture
