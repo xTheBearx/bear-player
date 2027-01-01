@@ -179,17 +179,15 @@ fn focus(p: &mut Player, i: usize, a: Action) {
     p.ui.set_cursor(Some(i));
     p.ui.rows.active = false;
     match a {
-        Action::Manual(Target::Search) => {
-            p.ui.manual.focus = manual::Focus::Search;
-        }
-        Action::Manual(Target::Article) => {
-            p.ui.manual.focus = manual::Focus::Article;
+        Action::Manual(target @ (Target::Search | Target::Article | Target::Topic(_))) => {
+            p.ui.manual.select(target);
         }
         Action::Preference(Change::Search) => p.ui.preferences.searching = true,
         Action::Edit(edit) => {
             p.ui.set_cursor(None);
             p.ui.sub.focus_control(edit);
         }
+        Action::RunCommand(index) => command_focus(&mut p.ui, index),
         Action::Track(row) => {
             p.ui.rows.active = true;
             p.ui.rows.cursor = Some(row);
@@ -199,6 +197,15 @@ fn focus(p: &mut Player, i: usize, a: Action) {
         Action::Line => p.ui.focus = Some(Dial::Band(p.band())),
         _ => p.ui.focus = None,
     }
+}
+
+fn command_focus(ui: &mut Desktop, index: usize) {
+    ui.focus_command(index);
+    let field = ui
+        .buttons
+        .iter()
+        .position(|(_, a)| matches!(a, Action::Field));
+    ui.set_cursor(field);
 }
 
 fn adjust(p: &mut Player, a: Action, step: f64) {
@@ -270,6 +277,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     p.volume = saved;
     check_dialog(p, c, f);
     check_help(p, c, f);
+    check_commands(p, c, f);
     p.ui.labels.enabled = false;
 }
 
@@ -310,6 +318,15 @@ fn check_help(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     assert_eq!(search.1.role(), Role::TextInput);
     assert_eq!(search.1.label(), Some("Search help"));
     assert!(tree.nodes.iter().any(|v| v.1.role() == Role::ListItem));
+    let topic = Action::Manual(Target::Topic(1));
+    let i =
+        p.ui.buttons
+            .iter()
+            .position(|b| matches!(b.1, Action::Manual(Target::Topic(1))));
+    focus(p, i.unwrap(), topic);
+    view::draw(c, f, p).unwrap();
+    assert_eq!(p.ui.manual.selected, 1);
+    assert!(p.ui.manual.focus == manual::Focus::Topics);
     let target = Action::Manual(Target::Search);
     replace(p, target, "all keys");
     assert_eq!(p.ui.manual.query, "all keys");
@@ -344,4 +361,53 @@ pub(super) fn caption_option(p: &Player, index: usize) {
     assert_eq!(node.label(), Some(name.as_str()));
     assert_eq!(node.toggled(), Some(Toggled::True));
     assert!(node.supports_action(Request::Click));
+}
+
+#[cfg(test)]
+fn check_commands(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
+    p.action(Action::Menu(Menu::Commands), c).unwrap();
+    view::draw(c, f, p).unwrap();
+    let field = p.ui.active_index().unwrap();
+    let area = p.ui.buttons[field].0.center();
+    assert!(p.focus_key(K::Tab, false).is_some());
+    assert!(matches!(p.ui.focused_control(), Some((_, Action::Hide))));
+    assert!(p.focus_key(K::Tab, false).is_some());
+    assert_eq!(p.ui.active_index(), Some(field));
+    p.ui.pointer_focus(area.x, area.y);
+    assert_eq!(p.ui.active_index(), Some(field));
+    let first = active_command(p);
+    let mut actions = p.ui.buttons.iter().enumerate();
+    let (i, &(_, a)) = actions
+        .find(|(_, b)| matches!(b.1, Action::RunCommand(1)))
+        .unwrap();
+    focus(p, i, a);
+    view::draw(c, f, p).unwrap();
+    assert_eq!(p.ui.active_index(), Some(field));
+    assert_ne!(active_command(p), first);
+    replace(p, Action::Field, "no command with this title");
+    view::draw(c, f, p).unwrap();
+    let update = tree::build(p, &mut vec![]);
+    let (_, input) = update.nodes.iter().find(|v| v.0 == update.focus).unwrap();
+    assert_eq!(input.active_descendant(), None);
+    assert!(input.owns().is_empty());
+    p.action(Action::Hide, c).unwrap();
+}
+
+#[cfg(test)]
+fn active_command(p: &Player) -> NodeId {
+    use accesskit::Role;
+    let update = tree::build(p, &mut vec![]);
+    let (_, field) = update.nodes.iter().find(|v| v.0 == update.focus).unwrap();
+    assert_eq!(field.role(), Role::TextInput);
+    assert_eq!(field.label(), Some("Search commands"));
+    let active = field.active_descendant().unwrap();
+    assert!(field.owns().contains(&active));
+    let (_, item) = update.nodes.iter().find(|v| v.0 == active).unwrap();
+    let cursor = p.ui.commands.cursor.unwrap();
+    let row = &p.ui.commands.results[cursor];
+    assert_eq!(item.role(), Role::ListItem);
+    assert_eq!(item.label(), Some(row.name.as_str()));
+    assert_eq!(item.keyboard_shortcut(), Some(row.shortcut.as_str()));
+    assert!(item.supports_action(Request::Click));
+    active
 }

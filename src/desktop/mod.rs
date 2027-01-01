@@ -36,6 +36,7 @@ mod look;
 mod manual;
 mod mend;
 mod modal;
+mod palette;
 mod picker;
 pub(super) mod picture;
 mod playing;
@@ -97,6 +98,7 @@ enum Menu {
     Library,
     Continue,
     Search,
+    Commands,
     Name,
     Bookmark,
     Saved,
@@ -160,6 +162,7 @@ enum Action {
     CloseCurrent,
     PhotoZoom(K),
     Field,
+    RunCommand(usize),
     Scroll(usize, usize, usize),
     Slide(dials::Dial),
     /// The line of the equalizer.
@@ -271,6 +274,7 @@ pub struct Desktop {
     servers: upnp::Browser,
     url: String,
     editor: editor::Editor,
+    commands: palette::Commands,
     buffer: usize,
     pub(super) generation: u64,
     pub(super) inspector: usize,

@@ -54,7 +54,7 @@ enum Answer {
     Tile(u64, usize, Vec<u8>),
 }
 
-fn local(path: &Path) -> bool {
+pub(super) fn local(path: &Path) -> bool {
     let name = path.to_string_lossy();
     !name.contains("://")
         && !name.replace('/', "\\").starts_with(r"\\")

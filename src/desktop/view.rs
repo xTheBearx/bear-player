@@ -2,6 +2,7 @@
 
 use super::*;
 use look::{Icon, Theme};
+mod command_dialog;
 mod controls;
 pub(super) use controls::thumb_rect;
 mod deep;
@@ -40,6 +41,7 @@ const TEXT: f32 = look::tokens::BODY;
 pub(super) fn dialog_name(menu: Menu) -> Option<&'static str> {
     use Menu::*;
     Some(match menu {
+        Commands => "Search commands",
         Network => "Network address",
         Unsaved => "Confirm changes",
         Playlist => "Open playlist",
@@ -95,7 +97,7 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
         Main | Disc | Video => menu,
         Network | Playlist | Servers | Files | Hevc(_) => Files,
         Help | Guide | Updates | About => Help,
-        Diagnostics | View | Color | Size | Preferences(_) => View,
+        Commands | Diagnostics | View | Color | Size | Preferences(_) => View,
         Photograph | Decoder(_) => Video,
         Chapters | Play | Repeat => Play,
         Audio | Sound | Devices => Audio,

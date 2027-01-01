@@ -10,13 +10,24 @@ Use the up and down arrows for volume. Double-click the picture to
 switch between full screen and a window. Open Queue to see what comes
 next. Click a file to play it.
 
+### Find a command
+
+Press Ctrl+K or choose View → Search commands. Type words from a menu
+item in any order. Use Up and Down to move through the results, then
+press Enter or click a row. Grey commands are unavailable. Press Esc or
+click × to close the list.
+
 ### Find an answer
 
 Type a few words into Search help. Only topics containing every word
-remain. Use the arrow keys to pick a topic and Page Down to read more.
+remain. Use the arrow keys to pick a topic. Press Enter to focus the
+article, then use Page Down to read more.
 Choose the player tab to keep your place here. Esc clears the search
 first, then closes Help. Ctrl+W, the close button or a middle click on
 the Help tab closes it immediately.
+
+Hold Ctrl and scroll over this text to resize it from 75% to 300%.
+Press Ctrl+0 here to restore 100%. The player controls stay the same size.
 
 ## Playback and seeking
 
@@ -156,7 +167,7 @@ Keyboard shortcuts for the player.
 - Ctrl+R — Reload file
 - Ctrl+I — File details
 - Ctrl+J — File details
-- Ctrl+K — View menu
+- Ctrl+K — Search commands
 - Ctrl+1 — Split view
 - Ctrl+2 — Cinema view
 - Ctrl+3 — Compact view

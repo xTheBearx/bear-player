@@ -15,6 +15,45 @@ pub(super) fn tall(row: &(String, Action, bool), first: bool) -> i32 {
         _ => MENU_ROW,
     }
 }
+
+// A menu toggle gets a check only. An actual choice also keeps its row
+// highlighted while the pointer moves through the other alternatives.
+fn choice_row(a: Action) -> bool {
+    use Action::*;
+    matches!(
+        a,
+        Recent(_)
+            | Choose(..)
+            | Audio(_)
+            | Chapter(_)
+            | Device(_)
+            | Channels(_)
+            | Subtitle(_)
+            | Second(_)
+            | Page(_)
+            | View(_)
+            | Accent(_)
+            | Size(_)
+            | SelectLook(_)
+            | Tab(Some(_))
+            | Track(_)
+            | Filter(_)
+            | Repair(mend::Choice::Start(..))
+    )
+}
+
+fn current_file(a: Action, p: &Player) -> bool {
+    match a {
+        Action::Recent(i) => {
+            p.ui.history
+                .recent
+                .get(i)
+                .is_some_and(|(path, _)| p.list.get(p.idx) == Some(path))
+        }
+        Action::Track(i) => p.ui.menu == Some(Menu::Disc) && p.idx == i,
+        _ => false,
+    }
+}
 impl Bar<'_> {
     pub(super) fn sheet(
         &mut self,
@@ -22,17 +61,21 @@ impl Bar<'_> {
         page: flyout::Page<'_>,
         p: &Player,
     ) -> Rect {
-        let theme = self.theme;
         let area = rect(x, y, width, page.height());
+        self.sheet_body(area, page, p);
+        area
+    }
+
+    pub(super) fn sheet_body(&mut self, area: Rect, page: flyout::Page<'_>, p: &Player) {
+        let theme = self.theme;
         fill(self.c, area, theme.panel);
         look::frame(self.c, area, theme.edge);
         self.buttons.push((area, Action::Keep));
-        self.sheet_rows((x, y, width), &page, p);
+        self.sheet_rows((area.x(), area.y(), area.width() as i32), &page, p);
         let h = area.height() as i32 - 8;
         let right = area.right() - SCROLL_BAR - 1;
         let bar = rect(right, area.y() + 4, SCROLL_BAR, h);
         self.scrollbar(bar, page.first, page.count, page.items.len());
-        area
     }
 
     fn sheet_rows(&mut self, (x, y, width): (i32, i32, i32), page: &flyout::Page<'_>, p: &Player) {
@@ -49,11 +92,13 @@ impl Bar<'_> {
             let r = rect(x + 1, y, width - 2 - margin, h);
             let open = p.ui.beside.open;
             let shown = matches!(row.1, Action::Beside(s) if open == Some(s));
-            if page.cursor == Some(index) || shown {
+            let active = row.2 || current_file(row.1, p);
+            let marked = active && choice_row(row.1);
+            if page.cursor == Some(index) || shown || marked {
                 fill(self.c, r, theme.selection);
                 self.theme = theme.selected();
             }
-            self.sheet_row(r, row, p);
+            self.sheet_row(r, (&row.0, row.1, active), p);
             self.theme = theme;
             y += h
         }
@@ -73,11 +118,11 @@ impl Bar<'_> {
         label(self.c, name, (pos, width - 38), (self.f, 11., ink))
     }
 
-    fn sheet_row(&mut self, r: Rect, row: &menus::Row, p: &Player) {
+    fn sheet_row(&mut self, r: Rect, row: (&str, Action, bool), p: &Player) {
         let (name, a, active) = row;
         let x = r.x();
         let width = r.width() as i32;
-        match *a {
+        match a {
             Action::Keep => self.heading(r, name),
             Action::Field => self.field(r, name, p),
             Action::Slide(dial) => {
@@ -87,11 +132,11 @@ impl Bar<'_> {
             Action::Tab(Some(i)) => {
                 let h = r.height() as i32;
                 let left = rect(x, r.y(), width - 32, h);
-                self.entry(left, name, *a, *active);
+                self.entry(left, name, a, active);
                 let right = rect(left.right(), r.y(), 32, h);
                 self.cross(right, Action::CloseTab(i))
             }
-            _ => self.entry(r, name, *a, *active),
+            _ => self.entry(r, name, a, active),
         }
     }
     pub(super) fn primary(&mut self, r: Rect, s: &str, a: Action) {
@@ -192,7 +237,7 @@ impl Bar<'_> {
     /// One line of a menu. Long gaps separate a value or key from the name.
     pub(super) fn entry(&mut self, r: Rect, s: &str, a: Action, active: bool) {
         let mut theme = self.theme;
-        if r.contains_point(self.mouse) {
+        if r.contains_point(self.mouse) || active && matches!(a, Action::Edit(_)) {
             fill(self.c, r, theme.selection);
             theme = theme.selected();
         }
@@ -204,7 +249,7 @@ impl Bar<'_> {
         self.buttons.push((r, a))
     }
 
-    fn entry_text(&mut self, r: Rect, s: &str, theme: Theme) {
+    pub(super) fn entry_text(&mut self, r: Rect, s: &str, theme: Theme) {
         let width = r.width() as i32;
         let y = r.center().y + 4;
         let (name, more) = s.split_once("    ").unwrap_or((s, ""));

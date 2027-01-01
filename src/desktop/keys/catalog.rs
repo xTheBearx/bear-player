@@ -45,7 +45,7 @@ catalog! {
     CTRL,R,"Ctrl+R","Reload file",Reload;
     CTRL,I,"Ctrl+I","File details",Details;
     CTRL,J,"Ctrl+J","File details",Details;
-    CTRL,K,"Ctrl+K","View menu",Menu(M::View);
+    CTRL,K,"Ctrl+K","Search commands",Menu(M::Commands);
     CTRL,Num1,"Ctrl+1","Split view",View(Layout::Split);
     CTRL,Num2,"Ctrl+2","Cinema view",View(Layout::Cinema);
     CTRL,Num3,"Ctrl+3","Compact view",View(Layout::Compact);

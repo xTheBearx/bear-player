@@ -210,8 +210,10 @@ fn slider(p: &Player, a: Action) -> Node {
 fn button_role(ui: &Desktop, a: Action, checked: bool) -> Role {
     match a {
         Action::Track(_)
+        | Action::RunCommand(_)
         | Action::Manual(Target::Topic(_))
         | Action::Gallery(gallery::Command::Open(_)) => Role::ListItem,
+        Action::Keep if ui.menu == Some(Menu::Commands) => Role::ListItem,
         Action::Group(_) | Action::View(_) => Role::RadioButton,
         Action::Edit(captions::Edit::Pick(field, _)) => {
             if field.dropdown(ui.sub.fonts.len()) {
@@ -367,6 +369,25 @@ fn disabled(p: &Player, root: &mut Node, used: &mut Ids, nodes: &mut Nodes) {
     }
 }
 
+// Results are siblings of the field in the flat SDL tree. Associate the
+// visible list and its active row without moving focus off the text input.
+fn command_results(nodes: &mut [(NodeId, Node)]) {
+    let results = nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::ListItem)
+        .map(|(id, n)| (*id, n.is_selected() == Some(true)))
+        .collect::<Vec<_>>();
+    let Some((_, field)) = nodes.iter_mut().find(|(_, n)| n.role() == Role::TextInput) else {
+        return;
+    };
+    for (id, active) in results {
+        field.push_owned(id);
+        if active {
+            field.set_active_descendant(id);
+        }
+    }
+}
+
 pub(super) fn build(p: &Player, targets: &mut Targets) -> TreeUpdate {
     let mut root = window(&p.ui);
     let mut focus = ROOT;
@@ -385,6 +406,9 @@ pub(super) fn build(p: &Player, targets: &mut Targets) -> TreeUpdate {
         }
         root.push_child(id);
         nodes.push((id, node));
+    }
+    if p.ui.menu == Some(Menu::Commands) {
+        command_results(&mut nodes);
     }
     nodes.push((ROOT, root));
     TreeUpdate {

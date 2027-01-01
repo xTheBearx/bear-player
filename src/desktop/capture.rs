@@ -243,6 +243,15 @@ fn export_job(p: &Player, m: &Playback, contact: bool) -> Export {
 }
 
 impl Player {
+    pub(super) fn can_export_frame(&self) -> bool {
+        self.ui.capture.export.is_none()
+            && self.list.get(self.idx).is_some()
+            && self
+                .media
+                .as_ref()
+                .is_some_and(|m| !m.output.frames.is_empty())
+    }
+
     pub(super) fn export(&mut self, contact: bool) {
         if self.ui.capture.export.is_some() {
             self.msg = "Export already running".into();

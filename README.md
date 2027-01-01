@@ -103,6 +103,14 @@ search for a command. Press **Tab** and **Shift+Tab** to move focus.
 
 ### Using menus
 
+Press **Ctrl+K** or choose **View → Search commands…** to find a command
+by name. Type a few words in any order. Press **↑** or **↓** to choose
+a result and **Enter** to run it. You can also click anywhere on a row.
+Grey commands are unavailable. Press **Esc** or click **×** to cancel.
+
+In **F1** Help, hold **Ctrl** and scroll over the article to adjust the
+text size from 75% to 300%. **Ctrl+0** resets the article to 100%.
+
 Point to or click a row marked **›** to open a list beside the menu.
 Click the value you want. A check mark shows the current choice. For example,
 choose **Playback → Playback speed → 1.5×** to speed up a video.

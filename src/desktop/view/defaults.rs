@@ -62,7 +62,10 @@ impl Bar<'_> {
                 Action::FileType(i)
             };
             let selected = picker.selected.contains(&i);
-            self.tick((left, top), (item.extensions, action, selected));
+            self.tick_row(
+                rect(left, top, width, 24),
+                (item.extensions, action, selected),
+            );
         }
     }
 

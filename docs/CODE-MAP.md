@@ -355,10 +355,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/events/driver.rs`](../src/desktop/events/driver.rs) | Pace the SDL loop and recover the active surface after display resets. |
 | [`src/desktop/events/keyboard.rs`](../src/desktop/events/keyboard.rs) | Resolve keyboard commands against the current input owner. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
+| [`src/desktop/events/tests/command_search.rs`](../src/desktop/events/tests/command_search.rs) | Drive the actual command dialog through SDL's text, key and click paths. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
 | [`src/desktop/exercise/display.rs`](../src/desktop/exercise/display.rs) | Check layouts, fullscreen controls, menu hit targets and overlays. |
 | [`src/desktop/exercise/input.rs`](../src/desktop/exercise/input.rs) | Activate a drawn control through the same hit test used for clicks. |
+| [`src/desktop/exercise/rows.rs`](../src/desktop/exercise/rows.rs) | Verify painted selection and pointer targets at both edges of choice rows. |
 | [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
 | [`src/desktop/exercise/snapshot.rs`](../src/desktop/exercise/snapshot.rs) | Render the documentation screenshot through SDL using a chosen sample. |
 | [`src/desktop/exercise/soundtracks.rs`](../src/desktop/exercise/soundtracks.rs) | Exercise audio delay, pause, crossfades and live track changes. |
@@ -400,6 +402,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/mod.rs`](../src/desktop/mod.rs) | Own desktop state, queue operations and file selection for the player. |
 | [`src/desktop/modal.rs`](../src/desktop/modal.rs) | Windows runs a nested message loop while a window is being moved or sized. |
 | [`src/desktop/mpris_tests.rs`](../src/desktop/mpris_tests.rs) | Exercise MPRIS and tray callbacks without a desktop bus. |
+| [`src/desktop/palette/availability.rs`](../src/desktop/palette/availability.rs) | Reflect command prerequisites before offering a keyboard or click target. |
+| [`src/desktop/palette/tests.rs`](../src/desktop/palette/tests.rs) | The field, pointer list and Enter follow the same live command order. |
+| [`src/desktop/palette.rs`](../src/desktop/palette.rs) | Resolve a search result back to the live menu that offered it. |
 | [`src/desktop/picker.rs`](../src/desktop/picker.rs) | Capture dialog intent and apply its asynchronous reply once. |
 | [`src/desktop/picture/parity.rs`](../src/desktop/picture/parity.rs) | Compare the graphics card and CPU on identical blocks, layouts and transforms. |
 | [`src/desktop/picture/photo.rs`](../src/desktop/picture/photo.rs) | Magnify image files in the viewport and blend their alpha for display. |
@@ -451,6 +456,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp/fixture.rs`](../src/desktop/upnp/fixture.rs) | Loopback media server for the desktop browser integration test. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
+| [`src/desktop/view/command_dialog.rs`](../src/desktop/view/command_dialog.rs) | Put the command filter and results in a stable, keyboard-first dialog. |
 | [`src/desktop/view/controls/details.rs`](../src/desktop/view/controls/details.rs) | File detail rows, headings, scrolling and empty states. |
 | [`src/desktop/view/controls/transport.rs`](../src/desktop/view/controls/transport.rs) | Seek and volume tracks and the fullscreen transport controls. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
@@ -467,6 +473,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
 | [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
+| [`src/desktop/view/menus/search.rs`](../src/desktop/view/menus/search.rs) | Index menu commands without walking media, devices, saved paths or cues. |
 | [`src/desktop/view/menus/tracks.rs`](../src/desktop/view/menus/tracks.rs) | Audio and caption tracks, output devices and disc chapters. |
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/navigator.rs`](../src/desktop/view/navigator.rs) | Overview of the visible region during still-image magnification. |

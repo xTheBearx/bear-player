@@ -36,6 +36,10 @@ impl Player {
     }
 
     pub(super) fn binding_for(&self, action: Action) -> Option<String> {
+        if let Action::RunCommand(i) = action {
+            let key = &self.ui.commands.results.get(i)?.shortcut;
+            return (!key.is_empty()).then(|| key.clone());
+        }
         if let Some(label) = self.ui.bindings.configured(action) {
             return Some(label);
         }

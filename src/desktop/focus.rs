@@ -78,7 +78,7 @@ impl Desktop {
         let mut row = false;
         for index in self.focusable() {
             let a = self.buttons[index].1;
-            if !self.primary(a) {
+            if !self.primary(a) || matches!(a, Action::RunCommand(_)) {
                 continue;
             }
             let track = matches!(a, Action::Track(_));
@@ -159,8 +159,8 @@ impl Desktop {
         if events::typing(self.menu) && !matches!(action, Some(Action::Field)) {
             return;
         }
-        let slider = action.is_some_and(adjustable);
-        self.set_cursor(if slider { chosen } else { None });
+        let retain = action.is_some_and(adjustable) || self.menu == Some(Menu::Commands);
+        self.set_cursor(if retain { chosen } else { None });
         self.focus = None;
     }
 

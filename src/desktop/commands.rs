@@ -9,6 +9,9 @@ type Done = Result<(), String>;
 
 impl Player {
     pub(super) fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Done {
+        if let Action::RunCommand(i) = a {
+            return self.run_command(i, c);
+        }
         if self.defer_queue_action(a) || guard::stale(a, self.ui.menu) {
             return Ok(());
         }
@@ -44,6 +47,9 @@ impl Player {
     }
 
     fn finish_action(&mut self, a: Action, old: Option<Menu>) {
+        if old == Some(Menu::Commands) && matches!(a, Action::Hide) && self.ui.commands.from_guide {
+            self.ui.menu = Some(Menu::Guide);
+        }
         // The sound can be paused or moved while it is compared.
         let playback = matches!(a, Action::Key(_) | Action::Skip(_));
         if old == Some(Menu::Sound) && playback {

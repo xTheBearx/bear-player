@@ -11,6 +11,7 @@ mod decoder;
 mod help;
 mod lists;
 mod repair;
+mod search;
 mod tracks;
 pub(super) use super::labels::Row;
 
@@ -20,12 +21,12 @@ pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
         M::Context(row) => items = lists::context(p, row),
         M::Unsaved => items = lists::question(&p.ui.lib),
         M::Photograph => items = p.photo_info_rows(),
-        M::View => view_rows(b, p, show, &mut items),
+        M::View => view_rows(b.c.window().is_always_on_top(), p, show, &mut items),
         M::Video => items = video_rows(p),
         M::Repeat => items = choices::rows(p, Kind::Repeat),
         M::Decoder(id) => items = decoder::prompt(id, p.can_trust_file()),
         M::Size | M::Color => appearance_rows(menu, p, &mut items),
-        M::Style | M::Sound | M::Defaults | M::Preferences(_) => return items,
+        M::Style | M::Sound | M::Defaults | M::Preferences(_) | M::Commands => return items,
         _ => track_or_source_rows(menu, p, &mut items, b.f),
     }
     p.label_bindings(&mut items);
@@ -58,7 +59,8 @@ fn source_rows(menu: M, p: &Player, items: &mut Vec<Row>, font: &Font) {
             lists::rows(menu, p, items);
         }
         M::Playlist | M::Network | M::Servers => network_rows(menu, p, items),
-        M::Hevc(_) | M::Files => file(menu, p, items, font),
+        M::Hevc(mode) => repair::rows(items, mode, &p.ui.mend, font),
+        M::Files => file(items),
         Help | Guide | About | Updates | M::Diagnostics => {
             help::rows(menu, p, items);
         }
@@ -125,29 +127,21 @@ fn network_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     }
 }
 
-fn file(menu: M, p: &Player, items: &mut Vec<Row>, f: &Font) {
-    let ui = &p.ui;
+fn file(items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
-    match menu {
-        M::Hevc(mode) => repair::rows(items, mode, &ui.mend, f),
-        M::Files => {
-            item("Open files…    Ctrl+O", Dialog(D::Open));
-            item("Open folder…    Ctrl+D", Dialog(D::Folder));
-            item("Add files to the queue…    Ctrl+Shift+O", Dialog(D::Add));
-            item("Paste network address…", PasteAddress);
-            item("Open from    ›", Beside(Side::From));
-            item("", Keep);
-            item("This file    ›", Beside(Side::This));
-            item("Queue and playlists    ›", Beside(Side::Lists));
-            item("Repair activity…", repair::activity(0));
-            item("Default apps…", Menu(M::Defaults));
-            item("Quit", Quit);
-            let scan = crate::antivirus::enabled();
-            items.push(("Scan before playback".into(), Scan, scan));
-        }
-
-        _ => unreachable!("not a file menu"),
-    }
+    item("Open files…    Ctrl+O", Dialog(D::Open));
+    item("Open folder…    Ctrl+D", Dialog(D::Folder));
+    item("Add files to the queue…    Ctrl+Shift+O", Dialog(D::Add));
+    item("Paste network address…", PasteAddress);
+    item("Open from    ›", Beside(Side::From));
+    item("", Keep);
+    item("This file    ›", Beside(Side::This));
+    item("Queue and playlists    ›", Beside(Side::Lists));
+    item("Repair activity…", repair::activity(0));
+    item("Default apps…", Menu(M::Defaults));
+    item("Quit", Quit);
+    let scan = crate::antivirus::enabled();
+    items.push(("Scan before playback".into(), Scan, scan));
 }
 
 fn layout_rows(ui: &Desktop, show: bool, items: &mut Vec<Row>) {
@@ -170,7 +164,7 @@ fn layout_rows(ui: &Desktop, show: bool, items: &mut Vec<Row>) {
     items.push(("File details    Ctrl+I".into(), Details, facts));
 }
 
-fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
+fn view_rows(top: bool, p: &Player, show: bool, items: &mut Vec<Row>) {
     let ui = &p.ui;
     let full = ui.full;
     layout_rows(ui, show, items);
@@ -181,10 +175,14 @@ fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
         Key(K::Y),
         ui.pip.is_some(),
     ));
-    let top = b.c.window().is_always_on_top();
     items.push(("Always on top    U".into(), Key(K::U), top));
     items.push(help::statistics(p));
     items.push(("Diagnostics…".into(), Menu(M::Diagnostics), false));
+    items.push((
+        "Search commands…    Ctrl+K".into(),
+        Menu(M::Commands),
+        false,
+    ));
     let prefs = Menu(M::Preferences(preferences::Page::Main));
     items.push(("Preferences…    Ctrl+,".into(), prefs, false));
 }
@@ -284,12 +282,21 @@ fn appearance_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
 }
 
 pub(super) fn side_rows(side: Side, p: &Player, b: &Bar) -> Vec<Row> {
-    let ui = &p.ui;
-    let row = |s: &str, a| (s.to_string(), a, false);
     let mut items = match side {
-        Side::Choice(kind) => choices::rows(p, kind),
         Side::Pages => p.page_rows(),
         Side::List(menu) => rows(menu, p, b, false),
+        _ => command_group(side, p),
+    };
+    p.label_bindings(&mut items);
+    items
+}
+
+fn command_group(side: Side, p: &Player) -> Vec<Row> {
+    let ui = &p.ui;
+    let row = |s: &str, a| (s.to_string(), a, false);
+    match side {
+        Side::Pages | Side::List(_) => Vec::new(),
+        Side::Choice(kind) => choices::rows(p, kind),
         Side::From => vec![
             row("Network address…    Ctrl+N", Menu(M::Network)),
             row("Local media servers…", Browse(None)),
@@ -306,9 +313,7 @@ pub(super) fn side_rows(side: Side, p: &Player, b: &Bar) -> Vec<Row> {
             row("Bookmark this position…    Ctrl+B", Menu(M::Bookmark)),
             row("Bookmarks…", Menu(M::Marks)),
         ],
-    };
-    p.label_bindings(&mut items);
-    items
+    }
 }
 
 fn sort_rows(ui: &Desktop) -> Vec<Row> {

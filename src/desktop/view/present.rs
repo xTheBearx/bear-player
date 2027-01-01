@@ -250,7 +250,12 @@ impl Frame {
             present_hidden(b, p, self.size.0);
             return Ok(());
         }
-        let mut targets = self.draw_controls(&mut b, p)?;
+        let mut targets = if p.ui.menu == Some(Menu::Commands) && p.ui.commands.from_guide {
+            guide::draw(&mut b, p, self.size);
+            Targets::default()
+        } else {
+            self.draw_controls(&mut b, p)?
+        };
         if let Some(menu) = p.ui.menu {
             let popup = targets.popup(&mut b, menu, self, full);
             popup.draw(&mut b, p, surface, menu_changed);
@@ -312,6 +317,7 @@ impl Popup {
     fn draw(&self, b: &mut Bar, p: &mut Player, s: &mut Surface, fresh: bool) {
         let (w, h) = self.size;
         match self.menu {
+            M::Commands => command_dialog::draw(b, p, self.size),
             M::Defaults | M::Hevc(mend::Prompt::Preview(_)) => {
                 s.overlay(b, &p.ui, self.size);
             }

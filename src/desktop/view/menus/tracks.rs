@@ -2,7 +2,14 @@
 use super::*;
 
 fn device_rows(p: &Player, items: &mut Vec<Row>) {
-    let ui = &p.ui;
+    channels(p, items);
+    for (i, name) in p.ui.output_devices.iter().enumerate() {
+        let active = p.device.as_ref() == Some(name);
+        items.push((name.clone(), Device(Some(i)), active));
+    }
+}
+
+pub(super) fn channels(p: &Player, items: &mut Vec<Row>) {
     for (n, label) in [
         (0, "As many as there are speakers"),
         (1, "Mono"),
@@ -13,10 +20,6 @@ fn device_rows(p: &Player, items: &mut Vec<Row>) {
         items.push((label.into(), Channels(n), p.audio.wanted() == n));
     }
     items.push(("Default output".into(), Device(None), p.device.is_none()));
-    for (i, name) in ui.output_devices.iter().enumerate() {
-        let active = p.device.as_ref() == Some(name);
-        items.push((name.clone(), Device(Some(i)), active));
-    }
 }
 
 pub(super) fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
@@ -24,17 +27,10 @@ pub(super) fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     match menu {
         M::Devices => device_rows(p, items),
         M::Audio => {
-            items.push(choices::row(p, Kind::Crossfade));
-            let mut item = |s: &str, a| items.push((s.into(), a, false));
-            item("Equalizer and effects…    Ctrl+E", Menu(M::Sound));
-            item("Volume up", Key(K::Up));
-            item("Volume down", Key(K::Down));
-            item("Mute", Key(K::M));
-            item("Next audio track", CycleAudio);
-            item("Output and channels    ›", Beside(Side::List(M::Devices)));
+            audio_commands(p, items);
             let count = p.media.as_ref().map_or(0, Playback::audio_tracks);
             if count == 0 {
-                item("No audio tracks", Hide)
+                items.push(("No audio tracks".into(), Hide, false))
             }
             for i in 0..count {
                 items.push((
@@ -47,6 +43,17 @@ pub(super) fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
 
         _ => unreachable!("not a audio menu"),
     }
+}
+
+pub(super) fn audio_commands(p: &Player, items: &mut Vec<Row>) {
+    items.push(choices::row(p, Kind::Crossfade));
+    let mut item = |s: &str, a| items.push((s.into(), a, false));
+    item("Equalizer and effects…    Ctrl+E", Menu(M::Sound));
+    item("Volume up", Key(K::Up));
+    item("Volume down", Key(K::Down));
+    item("Mute", Key(K::M));
+    item("Next audio track", CycleAudio);
+    item("Output and channels    ›", Beside(Side::List(M::Devices)));
 }
 
 fn secondary_rows(ui: &Desktop, items: &mut Vec<Row>) {
@@ -87,6 +94,13 @@ pub(super) fn caption_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
 
 fn subtitles(p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
+    caption_commands(p, items);
+    for (i, (name, _)) in ui.captions.iter().enumerate() {
+        items.push((name.clone(), Subtitle(i), p.cc && ui.caption == i))
+    }
+}
+
+pub(super) fn caption_commands(p: &Player, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     item("Appearance…", Menu(M::Style));
     item("Second track    ›", Beside(Side::List(M::Secondary)));
@@ -104,9 +118,6 @@ fn subtitles(p: &Player, items: &mut Vec<Row>) {
     item("Reset timing", ResetTiming);
     item("Load subtitles…", Dialog(D::Subtitle));
     item(if p.cc { "Turn off" } else { "Turn on" }, Key(K::C));
-    for (i, (name, _)) in ui.captions.iter().enumerate() {
-        items.push((name.clone(), Subtitle(i), p.cc && ui.caption == i))
-    }
 }
 
 fn chapter_rows(p: &Player, items: &mut Vec<Row>) {

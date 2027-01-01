@@ -25,6 +25,7 @@ impl Player {
             mouse_btn, x, y, ..
         } = *e
         {
+            self.ui.mouse = (x, y);
             let target = self.hit(x, y);
             if middle(mouse_btn, target) {
                 self.action(Action::Manual(Target::Close), c)?;
@@ -44,6 +45,29 @@ impl Player {
         self.read_event(e, c)
     }
 
+    fn manual_wheel(&mut self, delta: i32, c: &Canvas) {
+        let held = c.window().subsystem().sdl().keyboard().mod_state();
+        let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+        let (x, y) = self.ui.mouse;
+        let over = match self.hit(x, y) {
+            Some(Action::Manual(target)) => Some(target),
+            _ => None,
+        };
+        self.ui.manual.wheel(delta, ctrl, over);
+    }
+
+    fn manual_key(&mut self, k: K, held: Mod, c: &mut Canvas) -> Result<(), String> {
+        let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+        if ctrl && k == K::V {
+            self.ui.manual.paste(c);
+        } else if let Some(a @ Action::Menu(Menu::Commands)) = self.key_binding(k, held) {
+            self.action(a, c)?;
+        } else if let Some(target) = self.ui.manual.key(k, held) {
+            self.action(Action::Manual(target), c)?;
+        }
+        Ok(())
+    }
+
     fn read_event(&mut self, e: &Event, c: &mut Canvas) -> Input {
         let state = &mut self.ui.manual;
         match e {
@@ -52,15 +76,10 @@ impl Player {
                 keymod,
                 ..
             } => {
-                let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-                if ctrl && *k == K::V {
-                    state.paste(c);
-                } else if let Some(target) = state.key(*k, *keymod) {
-                    self.action(Action::Manual(target), c)?;
-                }
+                self.manual_key(*k, *keymod, c)?;
             }
             Event::TextInput { text, .. } => state.edit(text, false),
-            Event::MouseWheel { y, .. } => state.scroll(-3 * *y as isize),
+            Event::MouseWheel { y, .. } => self.manual_wheel(*y, c),
             Event::MouseMotion {
                 x, y, mousestate, ..
             } => {

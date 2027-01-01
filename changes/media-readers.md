@@ -11,10 +11,6 @@
 - Reject impossible PCM timelines before filling audio gaps and check
   for cancellation during reconstruction.
 - Check bitmap dimensions and raw picture rows before unpacking pixels.
-- Keep the view selector labels aligned with Queue and Details and center
-  each icon and label together.
-- Keep keyboard focus on the selected view after a shortcut or menu
-  change. Align pointer hits with the drawn edges at fractional zoom.
 - Check that a whole picture fits in the supplied buffer before sending
   its row pitch to SDL.
 

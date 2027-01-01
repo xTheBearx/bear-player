@@ -115,6 +115,10 @@ impl Clip {
 }
 
 impl Player {
+    pub(super) fn can_export_segment(&self) -> bool {
+        self.ui.segment.busy() || Clip::selected(self).is_some()
+    }
+
     pub(super) fn segment_export(&mut self) {
         if self.ui.segment.busy() {
             self.ui.segment.cancel.store(true, Ordering::Relaxed);

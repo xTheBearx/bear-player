@@ -84,6 +84,7 @@ impl Desktop {
         match self.menu {
             Some(Menu::Network) => &self.url,
             Some(Menu::Search) => &self.lib.query,
+            Some(Menu::Commands) => &self.commands.query,
             Some(Menu::Name | Menu::Bookmark) => &self.lib.input,
             _ => &self.sub.query,
         }
@@ -93,6 +94,15 @@ impl Desktop {
     where
         F: FnOnce(&mut Editor, &mut String, usize),
     {
+        if self.menu == Some(Menu::Commands) {
+            let before = self.commands.query.clone();
+            edit(&mut self.editor, &mut self.commands.query, 160);
+            if self.commands.query != before {
+                self.commands.filter();
+                self.page = 0;
+            }
+            return;
+        }
         let (value, limit) = match self.menu {
             Some(Menu::Network) => (&mut self.url, 8192),
             Some(Menu::Name | Menu::Bookmark) => (&mut self.lib.input, 120),

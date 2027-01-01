@@ -75,34 +75,51 @@ impl Bar<'_> {
         self.labels.mark(self.buttons.len(), name, false);
         self.track(dial, (r.x() + room, y, size), p)
     }
-    pub(super) fn tick(&mut self, pos: Point, item: Tick<'_>) -> i32 {
-        let (s, a, active) = item;
-        let (x, y) = pos;
-        let theme = self.theme;
-        let n = measure(self.f, s, TEXT);
+    fn tick(&mut self, (x, y): Point, item: Tick<'_>) -> i32 {
         use look::tokens::{INDICATOR, INDICATOR_GAP};
+        let width = measure(self.f, item.0, TEXT) + INDICATOR + INDICATOR_GAP + 2;
+        self.draw_tick(rect(x, y, width, 24), item, 0, self.theme.ink);
+        width
+    }
+
+    /// The checkbox and the space to the right of its text are one target.
+    pub(super) fn tick_row(&mut self, r: Rect, item: Tick<'_>) {
+        let theme = self.theme;
+        let enabled = !matches!(item.1, Action::Keep);
+        let ink = if enabled && item.2 {
+            fill(self.c, r, theme.selection);
+            theme.on_selection
+        } else {
+            if enabled && r.contains_point(self.mouse) {
+                fill(self.c, r, theme.hover);
+            }
+            theme.ink
+        };
+        self.draw_tick(r, item, 4, ink);
+    }
+
+    fn draw_tick(&mut self, r: Rect, (s, a, active): Tick<'_>, pad: i32, ink: Color) {
+        use look::tokens::{INDICATOR, INDICATOR_GAP};
+        let (x, y) = (r.x() + pad, r.center().y);
+        let theme = self.theme;
         let inset = INDICATOR + INDICATOR_GAP;
-        let r = rect(x, y, n + inset + 2, 24);
-        let square = rect(x, y + 5, INDICATOR, INDICATOR);
+        let square = rect(x, y - INDICATOR / 2, INDICATOR, INDICATOR);
         let disabled = matches!(a, Action::Keep);
         if active {
-            fill(
-                self.c,
-                square,
-                if disabled { theme.faint } else { theme.accent },
-            );
-            look::tick(self.c, x + 3, y + 12, Color::WHITE);
+            let fill_color = if disabled { theme.faint } else { theme.accent };
+            fill(self.c, square, fill_color);
+            look::tick(self.c, x + 3, y, Color::WHITE);
         } else {
             if !disabled && r.contains_point(self.mouse) {
                 fill(self.c, square, theme.hover);
             }
             look::frame(self.c, square, theme.outline);
         }
-        let ink = if disabled { theme.faint } else { theme.ink };
-        label(self.c, s, ((x + inset, y + 16), n + 4), (self.f, TEXT, ink));
+        let ink = if disabled { theme.faint } else { ink };
+        let room = r.right() - x - inset + 2;
+        label(self.c, s, ((x + inset, y + 4), room), (self.f, TEXT, ink));
         self.labels.check(self.buttons.len(), s, active);
         self.buttons.push((r, a));
-        r.width() as i32
     }
 }
 

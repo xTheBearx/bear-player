@@ -75,9 +75,10 @@ fn poll_dialogs(p: &mut Player) -> bool {
 }
 
 pub(super) fn typing(menu: Option<Menu>) -> bool {
+    use Menu::{Align, Bookmark, Commands, Find, Name, Network, Search};
     matches!(
         menu,
-        Some(Menu::Network | Menu::Find | Menu::Align | Menu::Name | Menu::Search | Menu::Bookmark)
+        Some(Network | Find | Align | Name | Search | Bookmark | Commands)
     )
 }
 
@@ -376,7 +377,7 @@ fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
         Some(a @ (Action::Seek | Action::Interval)) => {
             p.grab_track(a, x, clicks);
         }
-        Some(a) => return Some(a),
+        Some(a) => return p.ui.commands.painted(a),
         None => return Some(Action::Hide),
     }
     None

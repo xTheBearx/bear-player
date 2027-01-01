@@ -176,8 +176,59 @@ pub(in crate::desktop) fn run(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     let msg = std::mem::take(&mut p.msg);
     preview(p, c, f);
     cancel(p, c, f);
+    batch_scrolling(p, c, f);
     worker_failures(p, c);
     assert_eq!((&p.list, p.idx), (&before.0, before.1));
     p.ui.mend = Mend::default();
     p.msg = msg;
+}
+
+fn batch_actions(p: &Player) -> (Rect, Rect) {
+    let mut buttons = p.ui.buttons.iter().rev();
+    let start = buttons.find(|b| matches!(b.1, Action::Repair(Choice::BeginBatch(71))));
+    let start = start.expect("start batch button").0;
+    let cancel = buttons
+        .find(|b| matches!(b.1, Action::Hide))
+        .expect("cancel button")
+        .0;
+    assert!(matches!(
+        p.hit(start.x() + 3, start.center().y),
+        Some(Action::Repair(Choice::BeginBatch(71)))
+    ));
+    assert!(matches!(
+        p.hit(cancel.right() - 2, cancel.center().y),
+        Some(Action::Hide)
+    ));
+    assert!(p.ui.beside.areas.unwrap().0.bottom() < start.y());
+    (start, cancel)
+}
+
+fn batch_scrolling(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
+    let files = (0..10000)
+        .map(|i| PathBuf::from(format!("clip-{i}.mov")))
+        .collect();
+    p.ui.mend.plan = Some(Plan {
+        id: 71,
+        files,
+        skipped: 0,
+    });
+    let menu = Menu::Hevc(Prompt::Batch(71));
+    p.action(Action::Menu(menu), c).unwrap();
+    view::draw(c, f, p).unwrap();
+    let buttons = batch_actions(p);
+    assert!(p.ui.long);
+    for key in [K::PageDown, K::PageUp] {
+        let page = p.menu_key(key).expect("dialog paging");
+        p.action(page, c).unwrap();
+        view::draw(c, f, p).unwrap();
+        assert_eq!(p.ui.page > 0, key == K::PageDown);
+        assert_eq!(batch_actions(p), buttons);
+    }
+    assert!(p.wheel(-20000, false).is_none());
+    view::draw(c, f, p).unwrap();
+    assert!(p.ui.page > 9900);
+    assert_eq!(batch_actions(p), buttons);
+    p.click_test_control(c, buttons.1);
+    assert!(p.ui.menu.is_none() && !p.ui.mend.busy());
+    p.ui.mend.plan = None;
 }

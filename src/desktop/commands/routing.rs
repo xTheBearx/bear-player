@@ -170,6 +170,7 @@ impl Player {
             return;
         }
         match m {
+            Menu::Commands => self.begin_commands(old),
             Menu::Devices | Menu::Audio => self.refresh_devices(),
             Menu::Sound => self.begin_sound(),
             Menu::Style => self.ui.sub.begin_style(),

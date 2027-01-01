@@ -253,6 +253,27 @@ impl Beside {
 }
 
 impl Player {
+    fn page_dialog(&mut self, menu: Menu, key: K) -> Option<Action> {
+        view::dialog_name(menu)?;
+        if !self.ui.long {
+            return None;
+        }
+        let (shown, total) = self.ui.buttons.iter().rev().find_map(|(_, a)| match *a {
+            Action::Scroll(_, shown, all) => Some((shown, all)),
+            _ => None,
+        })?;
+        let delta = shown.max(1);
+        let first = self.ui.page;
+        self.ui.page = if key == K::PageUp {
+            first.saturating_sub(delta)
+        } else {
+            first.saturating_add(delta).min(total.saturating_sub(shown))
+        };
+        self.ui.beside.nav.pointer();
+        self.ui.set_cursor(None);
+        Some(Action::Keep)
+    }
+
     pub(super) fn menu_key(&mut self, key: K) -> Option<Action> {
         let menu = self.ui.menu?;
         let side = &mut self.ui.beside;
@@ -263,6 +284,9 @@ impl Player {
             side.nav.keyboard = true;
             let buffer = Side::Choice(choices::Kind::Buffer);
             return Some(Action::Beside(buffer));
+        }
+        if side.open.is_none() && matches!(key, K::PageUp | K::PageDown) {
+            return self.page_dialog(menu, key);
         }
         let typing = events::typing(Some(menu));
         if side.open.is_none() && typing {

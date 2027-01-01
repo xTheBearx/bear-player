@@ -7,6 +7,8 @@ type Point = (i32, i32);
 type Item<'a> = (&'a str, Action, bool);
 const WIDTH: i32 = 748;
 const HEIGHT: i32 = 454;
+const PAGES_WIDTH: i32 = 170;
+const PAGE_ROW: i32 = 26;
 
 pub(super) fn draw(b: &mut Bar, p: &mut Player, (w, h): Point, page: Page) {
     let close = Pref(Change::Close);
@@ -51,16 +53,21 @@ fn small(b: &mut Bar, (w, h): Point, close: Action) {
 
 fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
     let (x, y) = (area.x() + 13, area.y() + 47);
-    fill(b.c, rect(x + 170, y, 1, 344), b.theme.edge);
+    fill(b.c, rect(x + PAGES_WIDTH, y, 1, 344), b.theme.edge);
     search(b, p, (x, y));
     let Some(Menu::Preferences(current)) = p.ui.menu else {
         return;
     };
     for (i, (target, name)) in pages.iter().enumerate() {
-        let slot = rect(x, y + 32 + 28 * i as i32, 159, 28);
+        let slot = rect(x, y + 32 + PAGE_ROW * i as i32, PAGES_WIDTH, PAGE_ROW);
         let selected = *target == current.category();
         let ink = row_color(b, slot, selected);
-        label(b.c, name, ((x + 9, slot.y() + 18), 148), (b.f, TEXT, ink));
+        label(
+            b.c,
+            name,
+            ((x + 9, slot.center().y + 4), PAGES_WIDTH - 18),
+            (b.f, TEXT, ink),
+        );
         b.labels.mark(b.buttons.len(), name, selected);
         b.buttons.push((slot, Pref(Change::Go(*target))));
     }
@@ -119,20 +126,24 @@ fn choices(b: &mut Bar, p: &Player, (x, y): (i32, i32), rows: &[menus::Row]) {
 type Rows<'a> = &'a [menus::Row];
 type OpenList = Option<(Rect, Choice, usize)>;
 
+fn preference_row((x, y): Point, index: usize, total: usize) -> Rect {
+    let split = total > 13;
+    let (step, width) = if split { (24, 255) } else { (34, 534) };
+    let left = x + (index / 13) as i32 * 268;
+    let top = y + 12 + (index % 13) as i32 * step;
+    rect(left, top, width, step.min(28))
+}
+
 fn rows_at(b: &mut Bar, p: &Player, at: Point, rest: Rows<'_>) -> OpenList {
-    let (x, y) = at;
     let prefs = &p.ui.preferences;
     let d = prefs.draft.as_ref()?;
-    let split = rest.len() > 13;
-    let width = if split { 255 } else { 534 };
     let mut list = None;
-    let step = if split { 24 } else { 34 };
     for (i, (name, action, on)) in rest.iter().enumerate() {
-        let left = x + (i / 13) as i32 * 268;
-        let top = y + 12 + (i % 13) as i32 * step;
-        let r = rect(left, top, width, step.min(28));
+        let r = preference_row(at, i, rest.len());
         let focus = i == prefs.focus && !prefs.searching;
-        b.labels.focused(b.buttons.len(), focus);
+        let group = matches!(action, Pref(Change::List(Choice::Scheme)));
+        let offset = if group { Choice::Scheme.index(d) } else { 0 };
+        b.labels.focused(b.buttons.len() + offset, focus);
         if let Pref(Change::List(choice)) = *action {
             let slot = field(b, r, (name, choice), (d, &p.ui.pills[4]));
             if let Some((open, cursor)) = prefs.listed
@@ -163,7 +174,7 @@ fn control(b: &mut Bar, r: Rect, (name, a, on): Item<'_>, focus: bool) {
             );
         }
         Pref(Button(_) | Card | SkipMissing | Recent | Recovery) => {
-            b.tick((r.x() + 4, r.y() + 2), (name, a, on));
+            b.tick_row(r, (name, a, on));
         }
         Pref(Reset | Clear(_)) => {
             b.button(rect(r.x(), r.y(), 206, 28), name, a, false);
@@ -182,6 +193,9 @@ fn field(
     (d, pill): (&Draft, &dials::Pill),
 ) -> Rect {
     let y = r.center().y;
+    if choice != Choice::Scheme && r.contains_point(b.mouse) {
+        fill(b.c, r, b.theme.hover);
+    }
     label(b.c, name, ((r.x(), y + 4), 122), (b.f, TEXT, b.theme.ink));
     let x = r.x() + 124;
     let labels = choice.labels();
@@ -197,7 +211,7 @@ fn field(
     let name = &labels[picked];
     label(b.c, name, ((x + inset, y + 4), 208), (b.f, TEXT, ink));
     b.theme.icon(b.c, Icon::Down, (at.right() - 14, y), ink);
-    b.buttons.push((at, Pref(Change::List(choice))));
+    b.buttons.push((r, Pref(Change::List(choice))));
     at
 }
 

@@ -12,6 +12,7 @@ pub(super) fn text_input(p: &mut Player, text: &str, active: bool) {
     }
     let focus = p.ui.focused_control();
     let field = matches!(focus, None | Some((_, Action::Field)));
+    let active = active || p.ui.menu == Some(Menu::Commands);
     if active && typing(p.ui.menu) && field {
         p.ui.insert(text);
     }
@@ -133,6 +134,9 @@ fn field_key(p: &mut Player, k: K, mods: Mod, ctx: &sdl2::Sdl) -> Handled {
         && !mods.intersects(Mod::LALTMOD | Mod::RALTMOD);
     let shift = mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     match k {
+        K::Up | K::Down if p.ui.menu == Some(Menu::Commands) => {
+            p.ui.move_command(k == K::Up);
+        }
         K::Return | K::KpEnter => return Ok(submit(p, ctrl)),
         K::Escape => return Ok(close_field(&mut p.ui)),
         K::C | K::X if ctrl => p.ui.copy_field(ctx, k == K::X)?,
@@ -150,6 +154,7 @@ pub(super) fn submit(p: &Player, ctrl: bool) -> Input {
     let action = match p.ui.menu {
         Some(Menu::Network) => Action::Connect(ctrl),
         Some(Menu::Search) => Action::Hide,
+        Some(Menu::Commands) => p.ui.commands.submit(),
         Some(Menu::Name) => Action::Store(false),
         Some(Menu::Bookmark) => Action::Store(true),
         _ => return select_match(p),

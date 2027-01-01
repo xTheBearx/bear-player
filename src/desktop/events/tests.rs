@@ -1,9 +1,11 @@
 //! Check text input ownership and click confirmation.
 use super::*;
+mod command_search;
 
 #[test]
 fn only_text_editors_request_sdl_input() {
     for menu in [
+        Menu::Commands,
         Menu::Network,
         Menu::Find,
         Menu::Align,
@@ -45,6 +47,7 @@ pub(in crate::desktop) fn dialog_actions(
     font: &Font,
 ) {
     access::exercise(p, c, font);
+    command_search::exercise(p, c, font);
     let ctx = c.window().subsystem().sdl();
     field_clicks(p, c, font);
     focus_controls(p, c, font);

@@ -12,7 +12,7 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
         M::Tabs => tabs(p, items),
         M::Library => library(&p.ui, items),
         M::Marks | M::Saved => saved(menu, &p.ui, items),
-        M::Recent => recent(&p.ui, items),
+        M::Recent => recent(&p.ui, items, true),
         M::Continue => history(&p.ui, items, true),
         M::Play => play_rows(p, items),
         M::Name | M::Search | M::AddTo | M::Bookmark => {
@@ -31,6 +31,10 @@ fn tabs(p: &Player, items: &mut Vec<Row>) {
         items.push((row, Tab(Some(i)), i == shown))
     }
     items.push((String::new(), Keep, false));
+    tab_commands(ui, items);
+}
+
+pub(super) fn tab_commands(ui: &Desktop, items: &mut Vec<Row>) {
     items.push(("New queue    Ctrl+T".into(), Tab(None), false));
     items.push(("Previous queue".into(), Navigate(false), false));
     items.push(("Next queue".into(), Navigate(true), false));
@@ -107,7 +111,7 @@ fn input(menu: M, items: &mut Vec<Row>) {
     }
 }
 
-fn recent(ui: &Desktop, items: &mut Vec<Row>) {
+pub(super) fn recent(ui: &Desktop, items: &mut Vec<Row>, files: bool) {
     if ui.history.file.is_some() {
         let on = ui.session.enabled();
         items.push(("Recover interrupted sessions".into(), Recovery, on));
@@ -122,7 +126,9 @@ fn recent(ui: &Desktop, items: &mut Vec<Row>) {
     let label = "Remember recently played files";
     items.push((label.into(), Remember(!keep), keep));
     if keep {
-        history(ui, items, false);
+        if files {
+            history(ui, items, false);
+        }
         let more = Beside(Side::List(M::Continue));
         items.push(("Continue watching    ›".into(), more, false));
         items.push(("Clear the list".into(), Forget, false))
