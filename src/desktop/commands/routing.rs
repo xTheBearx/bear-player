@@ -24,7 +24,12 @@ impl Player {
                 }
             }
             A::FinishSound(apply) => self.finish_sound(apply),
-            A::Preference(value) => self.preference(value),
+            A::Preference(value) => {
+                // Normal actions dismiss their menu. Preferences keeps its
+                // page and draft until Close or a successful OK.
+                self.ui.menu = previous.0;
+                self.preference(value);
+            }
             A::Manual(target) => self.read_manual(target, previous.0),
             A::Menu(m) => self.open_menu(m, previous.0),
             _ => return self.tools(a, c, previous),

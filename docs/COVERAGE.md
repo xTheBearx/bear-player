@@ -36,13 +36,14 @@ debug assertions enabled while reducing the cost of tracing decoder
 loops. The normal playback and repair deadlines still apply.
 
 Every run starts with the library and desktop unit tests. On Linux the
-default run adds all five workloads below. The other hosts run the last
+default run adds all seven workloads below. The other hosts run the last
 three by default. Each workload runs in a temporary directory.
 
 - `desktop` captures a hidden SDL window and checks the PNG signature.
   Seed 1 exercises menus and focus changes with generated videos and
   stand-ins for dialogs and network tools. A short stress test switches
-  among video, animation, still images and audio. The dummy drivers
+  among video, animation, still images and audio. The display test runs
+  at 720p, 1080p and 4K across six frame rates. The dummy drivers
   leave hardware acceleration and real window managers untested.
 - `worker` runs the six decoder process tests and switches decoder modes
   through the Video menu. The sandbox clears its launch environment
@@ -50,9 +51,19 @@ three by default. Each workload runs in a temporary directory.
   parent and its communication with a real, uninstrumented worker.
   The tool builds a regular player for this purpose unless `--worker`
   supplies an executable from the same revision.
-- `repair` runs six comparisons with generated recordings. These include
+- `partial` compares playback before and after indexing AVI, MKV,
+  MPEG-TS and WMV. It uses 96 × 64 pictures to reduce the cost of
+  instrumentation. Each clip retains the full 60-second timeline,
+  audio, seek sequence and delayed indexing checks. The separate
+  `tests/quick.py` run still uses full-size test fixtures.
+- `rtp` plays H.264 from four local senders on the loopback interface.
+  One uses UDP and three use RTSP with interleaved TCP. They exercise
+  packet loss, clock wrap and audio arriving before or after video.
+- `repair` runs 15 comparisons with generated recordings. These include
   AVC and HEVC with a supplied reference, AVC with a nearby or absent
-  reference, and recovery of disconnected pieces from MP4 and MPEG-TS.
+  reference, and recovery of disconnected pieces from MP4, MPEG-TS,
+  AVI, MKV, WebM, FLV, MPEG program streams, MP3 and raw H.264.
+  The AVI cases include a torn DivX 3 recording.
   Two cases run concurrently. To reduce contention when updating LLVM
   counters, each repair process defaults to three threads. An explicit
   `BEAR_THREADS` setting takes precedence. This default applies only to
@@ -66,7 +77,7 @@ three by default. Each workload runs in a temporary directory.
   Keep the regular release survey as a separate check.
 
 To diagnose a failure, repeat `--scenario` to select individual workloads.
-Pass `--unit-only` by itself to omit all five. Both modes keep the same
+Pass `--unit-only` by itself to omit all seven. Both modes keep the same
 thresholds. Use the full run for the local gate.
 
 ```sh
@@ -84,8 +95,11 @@ library, desktop and selected examples (`repair`, `rgb`, `seek` and
 The tool checks that selected ignored tests ran and that each workload
 produced nonempty profiles. LLVM uses a pool of four profile files per
 program for repair, VC-1 and survey comparisons to bound disk use.
-The tool merges the profiles, exports LCOV records from all measured
-executables and removes temporary files on exit.
+The library tests, desktop tests and examples have separate profile
+merges. This keeps functions built with different test configurations
+from sharing incompatible counters. The tool combines their LCOV
+records by source line and removes temporary files on exit. A reported
+profile write error fails a comparison even if the process exits zero.
 
 Each mapped Rust line under `src/` counts once. A hit from any executable
 covers that line. The overall target is 80%. The changed target is 85% of

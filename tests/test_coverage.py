@@ -101,6 +101,46 @@ class SurveyCoverageTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     coverage.run_tests(folder, programs)
 
+    def test_separate_profiles_for_distinct_rust_test_builds(self):
+        programs = {
+            "lib": "library", "bin": "player",
+            "repair": "repair", "rgb": "rgb", "seek": "seek",
+        }
+        cases = ["partial", "desktop", "rtp", "vc1", "repair"]
+        traces = [
+            "SF:src/lib.rs\nDA:1,0\nend_of_record",
+            "SF:src/main.rs\nDA:2,1\nend_of_record",
+            "SF:src/lib.rs\nDA:1,7\nend_of_record",
+        ]
+        root = Path("coverage")
+        with (
+            patch.object(coverage, "run_suite") as run,
+            patch.object(coverage, "export", side_effect=traces) as export,
+        ):
+            run.side_effect = lambda folder, name, paths: [name + ".profraw"]
+            profiles = coverage.run_tests(root, programs, cases)
+            hits = coverage.collect(root, root, programs, profiles)
+        self.assertEqual(hits, {
+            ("src/lib.rs", 1): True, ("src/main.rs", 2): True,
+        })
+        self.check_groups(export.call_args_list)
+
+    def check_groups(self, calls):
+        lib, bin_test, examples = calls
+        self.assertEqual(lib.args[2], {"lib": "library"})
+        self.assertEqual(lib.args[3], ["lib.profraw", "partial.profraw"])
+        self.assertEqual(bin_test.args[2], {"bin": "player"})
+        self.assertEqual(bin_test.args[3], [
+            "bin.profraw", "desktop.profraw", "rtp.profraw",
+        ])
+        self.assertEqual(set(examples.args[2]), {"repair", "rgb", "seek"})
+        self.assertEqual(examples.args[3], ["vc1.profraw", "repair.profraw"])
+
+    def test_empty_builds_and_profiles_cannot_be_combined(self):
+        for info in [({}, {"lib": ["data"]}), ({"bin": "test"}, {})]:
+            with self.assertRaisesRegex(ValueError, "Incomplete coverage"):
+                coverage.collect(Path("."), Path("."), *info)
+
     def test_export_uses_all_objects_and_preserves_profile_errors(self):
         programs = {"lib": "library", "bin": "player", "survey": "survey"}
         with (

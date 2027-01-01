@@ -134,11 +134,14 @@ def _programs():
 
 
 def _check(name, folder, subtitles, programs):
+    return compare_case((name, JOBS[name]), folder, subtitles, programs)
+
+
+def compare_case(case, folder, subtitles, programs):
+    name, options = case
     program, desktop, player = programs
     path = pathlib.Path(folder, name)
-    command = (
-        JOBS[name].replace("'", "").replace("TEXT", str(subtitles)).split()
-    )
+    command = options.replace("'", "").replace("TEXT", str(subtitles)).split()
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", *command, path], check=True
     )
@@ -157,6 +160,8 @@ def _check(name, folder, subtitles, programs):
         capture_output=True,
         text=True,
     )
+    if "LLVM Profile Error:" in run.stderr:
+        return name, False, run.stderr.strip()
     found = re.search(r".*panicked.*\n.*", run.stdout + run.stderr)
     good = run.returncode == 0 and " 1 passed" in run.stdout
     return name, good, found.group(0) if found else ""

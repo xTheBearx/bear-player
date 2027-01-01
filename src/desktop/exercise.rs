@@ -50,7 +50,7 @@ pub(crate) fn run(p: &mut Player, ctx: &sdl2::Sdl) {
     #[cfg(unix)]
     sparse::exercise(p, &dir);
     gallery::exercise(p, &mut c, &font, &dir);
-    preferences::exercise(p, &dir);
+    preferences::exercise(p, &mut c, &font, &dir);
     session::exercise(p, &dir);
     fs::remove_dir_all(dir).unwrap()
 }

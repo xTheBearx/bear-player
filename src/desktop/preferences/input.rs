@@ -64,14 +64,31 @@ impl Player {
         } else {
             self.ui.preferences.searching = true;
         }
-        self.ui.preferences.focus = 0;
+        self.ui.preferences.focus_row(0);
+    }
+
+    // Pointer and accessibility actions identify a choice, not its row.
+    // Use the same row order as the dialog and keyboard traversal.
+    pub(super) fn focus_preference(&mut self, change: Change) {
+        let Some(Menu::Preferences(page)) = self.ui.menu else {
+            return;
+        };
+        let target = match change {
+            Change::Pick(choice, _) => Change::List(choice),
+            _ => change,
+        };
+        let rows = self.preference_rows(page);
+        let mut controls = rows.iter().skip(1);
+        let index = controls.position(|r| matches!(r.1, Pref(c) if c == target));
+        if let Some(i) = index
+            && i != self.ui.preferences.focus
+        {
+            self.ui.preferences.focus_row(i);
+        }
     }
 
     fn focused_choice(&self, page: Page) -> Option<Choice> {
         let prefs = &self.ui.preferences;
-        if let Some((choice, _)) = prefs.listed {
-            return Some(choice);
-        }
         let rows = self.preference_rows(page);
         match rows.get(prefs.focus + 1)?.1 {
             Pref(Change::List(choice)) => Some(choice),
@@ -170,11 +187,18 @@ impl Player {
     }
 
     fn tab_to(&mut self, page: Page, count: usize, back: bool) {
-        let i = &mut self.ui.preferences.focus;
+        let prefs = &mut self.ui.preferences;
+        let i = prefs.focus;
         match back {
-            true if *i > 0 => *i -= 1,
-            false if *i + 1 < count => *i += 1,
-            _ => self.other_page(page, back),
+            true if i > 0 => prefs.focus_row(i - 1),
+            false if i + 1 < count => prefs.focus_row(i + 1),
+            _ => {
+                self.other_page(page, back);
+                if back && let Some(Menu::Preferences(page)) = self.ui.menu {
+                    let last = self.preference_rows(page).len().saturating_sub(2);
+                    self.ui.preferences.focus_row(last);
+                }
+            }
         }
     }
 
@@ -193,10 +217,10 @@ impl Player {
             K::Escape => self.preference(Change::Close),
             K::Tab => self.tab_to(page, count, shift),
             K::Left | K::Right => self.other_page(page, key == K::Left),
-            K::Up => self.ui.preferences.focus = at.saturating_sub(1),
-            K::Down => self.ui.preferences.focus = (at + 1).min(last),
-            K::Home => self.ui.preferences.focus = 0,
-            K::End => self.ui.preferences.focus = last,
+            K::Up => self.ui.preferences.focus_row(at.saturating_sub(1)),
+            K::Down => self.ui.preferences.focus_row((at + 1).min(last)),
+            K::Home => self.ui.preferences.focus_row(0),
+            K::End => self.ui.preferences.focus_row(last),
             K::Return | K::KpEnter | K::Space => {
                 self.activate(rows.get(at + 1));
             }

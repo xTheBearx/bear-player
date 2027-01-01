@@ -1101,6 +1101,9 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_codec_parity.py`](../tests/test_codec_parity.py) | Prove the old and new decoder comparison catches output and error changes. |
 | [`tests/test_codec_vectors.py`](../tests/test_codec_vectors.py) | Verify bit-level boundaries used by the independent codec fixtures. |
 | [`tests/test_coverage.py`](../tests/test_coverage.py) | Guard line counting, Git diff selection and missing coverage inputs. |
+| [`tests/test_coverage_errors.py`](../tests/test_coverage_errors.py) | Reject failed profile writes even after successful media comparisons. |
+| [`tests/test_coverage_partial.py`](../tests/test_coverage_partial.py) | Keep partial coverage tied to quick's real fixtures and parity verdict. |
+| [`tests/test_coverage_rtp.py`](../tests/test_coverage_rtp.py) | Verify the instrumented RTP workload without media or a live socket. |
 | [`tests/test_coverage_scenarios.py`](../tests/test_coverage_scenarios.py) | Keep non-interactive player coverage tied to real, successful workloads. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_diagnostics.py`](../tests/test_diagnostics.py) | Exercise CLI reports with no graphics device or physical display. |
@@ -1135,6 +1138,8 @@ changing an opening description. Edit the source for changes below.
 | [`tests/wma_corpus.py`](../tests/wma_corpus.py) | Replay original Windows encoder test signals from a local WaxFlow checkout. |
 | [`tools/code_map.py`](../tools/code_map.py) | Build the source index from opening descriptions and check its freshness. |
 | [`tools/coverage.py`](../tools/coverage.py) | Measure Rust line coverage from unit tests and real playback scenarios. |
+| [`tools/coverage_partial.py`](../tools/coverage_partial.py) | Compare partial and complete playback with the existing quick fixtures. |
+| [`tools/coverage_rtp.py`](../tools/coverage_rtp.py) | Measure the existing loopback RTP and RTSP video checks without a build. |
 | [`tools/coverage_scenarios.py`](../tools/coverage_scenarios.py) | Run isolated coverage workloads with prebuilt programs. |
 | [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and Clippy diagnostics across Cargo targets. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |

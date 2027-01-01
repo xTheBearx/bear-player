@@ -148,6 +148,8 @@ def repair(bad, good, out):
         )
     except subprocess.TimeoutExpired:
         return 1, "no result after 200 s", 200
+    if "LLVM Profile Error:" in r.stderr:
+        raise RuntimeError(r.stderr.strip())
     return (
         r.returncode,
         r.stdout.strip() + r.stderr.strip()[-300:],

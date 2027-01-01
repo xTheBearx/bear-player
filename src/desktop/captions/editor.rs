@@ -199,24 +199,37 @@ impl Captions {
         }
     }
 
-    pub fn style_key(&self, key: K) -> Option<Edit> {
+    fn traverse(&self, backwards: bool) -> Edit {
+        let rows = Field::ALL.len() + 3;
+        let i = self.editor.focus;
+        let next = if backwards {
+            (i.unwrap_or(0) + rows - 1) % rows
+        } else {
+            i.map_or(0, |v| (v + 1) % rows)
+        };
+        Edit::Focus(next)
+    }
+
+    pub fn style_key(&self, key: K, shift: bool) -> Option<Edit> {
+        // Leaving a list abandons the unconfirmed cursor as well as moving
+        // focus. The whole field is one Tab stop, open or closed.
+        if key == K::Tab {
+            return Some(self.traverse(shift));
+        }
         let fonts = self.fonts.len();
         if let Some(i) = self.editor.cursor {
             let field = self.focused_field()?;
             return list_key(key, i, field.count(fonts) - 1, field);
         }
-        let focus = self.editor.focus;
-        let i = focus.unwrap_or(0);
-        let rows = Field::ALL.len() + 3;
-        let next = focus.map_or(0, |v| (v + 1) % rows);
+        let i = self.editor.focus.unwrap_or(0);
         let list = self.focused_field().is_some_and(Field::dropdown);
         match key {
             K::Escape => Some(Edit::Cancel),
             K::Return | K::KpEnter if i >= Field::ALL.len() => activate(i),
             K::Return | K::KpEnter => Some(Edit::Apply),
             K::Up | K::Down if list => self.step_choice(key),
-            K::Up => Some(Edit::Focus((i + rows - 1) % rows)),
-            K::Down | K::Tab => Some(Edit::Focus(next)),
+            K::Up => Some(self.traverse(true)),
+            K::Down => Some(self.traverse(false)),
             K::Space => activate(i),
             _ => self.step_choice(key),
         }
@@ -250,7 +263,7 @@ fn activate(i: usize) -> Option<Edit> {
 
 fn list_key(key: K, i: usize, last: usize, field: Field) -> Option<Edit> {
     match key {
-        K::Escape | K::Tab => Some(Edit::DismissList),
+        K::Escape => Some(Edit::DismissList),
         K::Return | K::KpEnter | K::Space => Some(Edit::Pick(field, i)),
         K::Up => Some(Edit::Cursor(i.saturating_sub(1))),
         K::Down => Some(Edit::Cursor((i + 1).min(last))),

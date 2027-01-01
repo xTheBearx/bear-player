@@ -202,3 +202,46 @@ fn focus_controls(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     assert!(found.iter().all(|v| *v), "{found:?}");
     p.action(Action::Hide, c).unwrap();
 }
+
+impl Player {
+    /// Send a left click through the event dispatcher after a real draw.
+    pub(in crate::desktop) fn click_test_control(&mut self, c: &mut WindowCanvas, area: Rect) {
+        let ctx = c.window().subsystem().sdl();
+        let now = Instant::now();
+        let mut timing = Timing {
+            last: now,
+            activity: now,
+            checkpoint: now,
+        };
+        let events = left_click(c.window().id(), area);
+        for e in events {
+            if self.ui.input_owner != self.ui.menu {
+                // Dismissing a modal blocks stale releases until the next draw.
+                look::pointer(&e);
+            }
+            let outcome = timing.handle(self, c, e, (&ctx, false)).unwrap();
+            assert!(matches!(outcome, Outcome::Handled));
+        }
+    }
+}
+
+fn left_click(window_id: u32, area: Rect) -> [Event; 2] {
+    let point = area.center();
+    macro_rules! left_button {
+        ($phase:ident, $time:expr) => {
+            Event::$phase {
+                timestamp: $time,
+                window_id,
+                which: 0,
+                mouse_btn: MouseButton::Left,
+                clicks: 1,
+                x: point.x,
+                y: point.y,
+            }
+        };
+    }
+    [
+        left_button!(MouseButtonDown, 0),
+        left_button!(MouseButtonUp, 1),
+    ]
+}

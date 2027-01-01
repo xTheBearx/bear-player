@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess as sp
+import sys
 
 STEREO = ["-af", "aresample=rematrix_maxval=1", "-ac", "2"]
 
@@ -68,7 +69,18 @@ class Reference:
 
     def example(self, name, *files):
         exe = self.binary(name)
-        return sp.check_output([exe, *(self.root / path for path in files)])
+        command = [exe, *(self.root / path for path in files)]
+        if not os.environ.get("LLVM_PROFILE_FILE"):
+            return sp.check_output(command)
+        # Profiling can fail on exit even when the decoder succeeded.
+        # Keep binary sample bytes separate from the diagnostic stream.
+        result = sp.run(command, capture_output=True)
+        if result.stderr:
+            sys.stderr.write(result.stderr.decode(errors="replace"))
+        result.check_returncode()
+        if b"LLVM Profile Error:" in result.stderr:
+            raise RuntimeError(f"LLVM Profile Error: {name} coverage failed")
+        return result.stdout
 
     def check_modes(self, name, *expected):
         exe = self.binary("pcm")

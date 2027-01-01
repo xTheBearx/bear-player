@@ -40,7 +40,7 @@ fn prompt_key(p: &Player, k: K) -> Option<Input> {
 
 fn preview_key(p: &mut Player, k: K, shift: bool) -> Option<Input> {
     let action = match p.ui.menu? {
-        Menu::Style => p.ui.sub.style_key(k).map(Action::Edit),
+        Menu::Style => p.ui.sub.style_key(k, shift).map(Action::Edit),
         Menu::Sound => match k {
             K::Return | K::KpEnter => Some(Action::FinishSound(true)),
             K::Escape => Some(Action::FinishSound(false)),

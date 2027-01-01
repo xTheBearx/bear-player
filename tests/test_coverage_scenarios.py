@@ -35,7 +35,10 @@ class Options(unittest.TestCase):
         with patch.object(sys, "platform", "linux"):
             self.assertEqual(
                 arguments().scenarios,
-                ["desktop", "worker", "repair", "vc1", "survey"],
+                [
+                    "desktop", "worker", "partial", "rtp",
+                    "repair", "vc1", "survey",
+                ],
             )
         with patch.object(sys, "platform", "darwin"):
             self.assertEqual(arguments().scenarios, ["repair", "vc1", "survey"])
@@ -69,7 +72,9 @@ class Options(unittest.TestCase):
         ):
             targets.side_effect = [both, examples]
             paths = coverage.build(
-                Path(temp), scenarios=["desktop", "worker", "vc1", "repair"]
+                Path(temp), scenarios=[
+                    "desktop", "worker", "partial", "rtp", "repair", "vc1",
+                ]
             )
             self.assertEqual(list(paths), ["lib", "bin", *expected])
             self.assertEqual(
@@ -84,10 +89,26 @@ class Options(unittest.TestCase):
                     "seek",
                 ),
             )
-            self.assertEqual(
-                coverage.command("vc1", paths)[-2:],
-                [paths["rgb"], paths["seek"]],
-            )
+
+    def test_scenarios_choose_the_correct_instrumented_tests(self):
+        paths = {"lib": "library", "bin": "desktop", "rgb": "a", "seek": "b"}
+        self.assertEqual(coverage.command("vc1", paths)[-2:], ["a", "b"])
+        self.assertEqual(coverage.command("partial", paths)[-1], paths["lib"])
+        self.assertEqual(coverage.command("rtp", paths)[-1], paths["bin"])
+
+    def test_profile_errors_fail_even_when_unit_tests_passed(self):
+        error = b"LLVM Profile Error: cannot write counters"
+        result = subprocess.CompletedProcess([], 0, b"", error)
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            contextlib.redirect_stderr(io.StringIO()),
+            patch.object(subprocess, "run", return_value=result),
+        ):
+            folder = Path(temp)
+            for kind in ("lib", "bin"):
+                (folder / f"{kind}-1.profraw").write_bytes(b"old")
+                with self.assertRaisesRegex(ValueError, "Profile write"):
+                    coverage.run_suite(folder, kind, {kind: "tests"})
 
     def test_worker_binary_gets_no_coverage_wrapper_or_export_object(self):
         item = json.loads(artifact("bin"))
@@ -120,6 +141,7 @@ class Options(unittest.TestCase):
             patch.object(subprocess, "run") as run,
         ):
             folder = Path(temp)
+            run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
             paths = {"repair": "repair", "bin": "player"}
             for name in paths:
                 (folder / f"{name}-0.profraw").write_bytes(b"data")
@@ -132,7 +154,7 @@ class Options(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["env"]["BEAR_THREADS"], "2")
 
     def test_every_selected_suite_requires_its_own_nonempty_profile(self):
-        roles = ("bin", "worker", "repair", "rgb", "seek", "survey")
+        roles = ("lib", "bin", "worker", "repair", "rgb", "seek", "survey")
         paths = {role: role for role in roles}
         with (
             tempfile.TemporaryDirectory() as temp,
@@ -234,21 +256,29 @@ class Scenarios(unittest.TestCase):
             data = b"\x89PNG\r\n\x1a\n"
             jobs.desktop(self.home / "target", "tests")
             labels = [call.args[1] for call in run.call_args_list]
-            self.assertEqual(labels, [jobs.SNAPSHOT, jobs.FOCUS, jobs.MIXED])
+            self.assertEqual(
+                labels, [jobs.SNAPSHOT, jobs.FOCUS, jobs.MIXED, jobs.DISPLAY]
+            )
 
     def test_repair_requires_all_reference_comparisons(self):
         with (
             patch("repair_cases.media.TOOL", None),
-            patch("repair.exercise", return_value=5) as run,
+            patch("repair.exercise", return_value=14) as run,
         ):
             with self.assertRaisesRegex(RuntimeError, "Incomplete"):
                 jobs.repair(self.home, Path("repair"))
             cases = run.call_args.args[0]
-            self.assertEqual(len(set(cases)), 6)
+            self.assertEqual(len(set(cases)), 15)
+            self.assertEqual(len(cases), 15)
+            self.assertIn(("islands", "sound.mp3"), cases)
+            self.assertIn(("islands", "avc.h264"), cases)
+            self.assertIn(("islands", "divx3-torn.avi"), cases)
+            self.assertIn(("islands", "avc-aac.mkv"), cases)
+            self.assertIn(("islands", "vp9-opus.webm"), cases)
             self.assertIn(("given", "hevc-pcm.mov"), cases)
             self.assertIn(("given", "avc-aac.mp4"), cases)
             self.assertIn(("islands", "avc-aac.ts"), cases)
-            run.return_value = 6
+            run.return_value = len(cases)
             jobs.repair(self.home, Path("repair"))
 
 

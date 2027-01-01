@@ -67,7 +67,7 @@ fn position_respects_authored_alignment_and_keeps_tracks_apart() {
 }
 
 fn key(cc: &mut Captions, k: K) -> bool {
-    cc.edit(cc.style_key(k).unwrap())
+    cc.edit(cc.style_key(k, false).unwrap())
 }
 
 #[test]
@@ -214,4 +214,35 @@ fn numeric_size_and_named_colors_work_closed_or_in_a_list() {
     assert!(!Outline.dropdown() && !Background.dropdown());
     key(&mut cc, K::Escape);
     assert_eq!(cc.editor.draft, cc.applied);
+}
+
+#[test]
+fn reverse_tab_visits_each_caption_field_and_footer_button_once() {
+    let mut cc = Captions::default();
+    cc.begin_style();
+    let rows = Field::ALL.len() + 3;
+    for i in (0..rows).rev().chain([rows - 1]) {
+        assert!(!cc.edit(cc.style_key(K::Tab, true).unwrap()));
+        assert_eq!(cc.editor.focus, Some(i));
+    }
+    for i in 0..rows {
+        assert!(!key(&mut cc, K::Tab));
+        assert_eq!(cc.editor.focus, Some(i));
+    }
+    assert_eq!(cc.applied, Appearance::default());
+}
+
+#[test]
+fn tab_leaves_the_list_without_committing_an_unconfirmed_choice() {
+    for (shift, destination) in [(true, Size), (false, Outline)] {
+        let mut cc = Captions::default();
+        cc.begin_style();
+        cc.edit(Edit::Toggle(Color));
+        key(&mut cc, K::Down);
+        assert_eq!(cc.editor.cursor, Some(1));
+        cc.edit(cc.style_key(K::Tab, shift).unwrap());
+        assert_eq!(cc.editor.cursor, None);
+        assert_eq!(cc.focused_field(), Some(destination));
+        assert_eq!(cc.selected(Color), 0);
+    }
 }

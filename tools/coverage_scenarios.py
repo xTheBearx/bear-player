@@ -18,6 +18,7 @@ MENU = (
 PROCESS = "engine::isolated::process_tests::"
 SNAPSHOT = "desktop::exercise::snapshot::documentation_window"
 FOCUS = "desktop::restless::restless"
+DISPLAY = "desktop::soak::display_matrix"
 MIXED = "desktop::soak::mixed::mixed_media_stress"
 
 
@@ -84,6 +85,7 @@ def desktop(folder, binary):
     exercise(binary, FOCUS, folder, home)
     home["BEAR_MIXED_SECONDS"] = "4"
     exercise(binary, MIXED, folder, home)
+    exercise(binary, DISPLAY, folder, private_env(folder))
 
 
 def worker(folder, binary, player):
@@ -105,6 +107,15 @@ def repair(folder, executable):
         ("alone", "avc-aac.mp4"),
         ("islands", "avc-aac.mp4"),
         ("islands", "avc-aac.ts"),
+        ("islands", "jpeg-pcm.avi"),
+        ("islands", "xvid-mp3.avi"),
+        ("islands", "divx3-torn.avi"),
+        ("islands", "avc-aac.mkv"),
+        ("islands", "vp9-opus.webm"),
+        ("islands", "avc-aac.flv"),
+        ("islands", "mpeg2-mp2.mpg"),
+        ("islands", "sound.mp3"),
+        ("islands", "avc.h264"),
     ]
     if harness.exercise(jobs, folder, True) != len(jobs):
         raise RuntimeError("Incomplete or failed recovery comparisons")
@@ -130,7 +141,11 @@ def vc1(folder, rgb, seek):
 
 
 def main():
+    import coverage_partial
+    import coverage_rtp
+
     suites = {
+        "partial": coverage_partial.run, "rtp": coverage_rtp.run,
         "desktop": desktop, "worker": worker, "repair": repair, "vc1": vc1,
     }
     parser = argparse.ArgumentParser(description=__doc__)

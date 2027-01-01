@@ -17,11 +17,16 @@ LIMITS = {"overall": 80, "changed": 85}
 SCENARIOS = {
     "desktop": ("bin",),
     "worker": ("bin", "worker"),
+    "partial": ("lib",),
+    "rtp": ("bin",),
     "repair": ("repair",),
     "vc1": ("rgb", "seek"),
     "survey": ("survey",),
 }
-TIMEOUTS = {"desktop": 900, "worker": 600, "repair": 2400, "vc1": 7200}
+TIMEOUTS = {
+    "desktop": 900, "worker": 600, "partial": 1800, "rtp": 300,
+    "repair": 2400, "vc1": 7200,
+}
 WRAPPER = """#!/usr/bin/env python3
 import os
 import sys
@@ -170,7 +175,7 @@ def build(folder, unit_only=False, scenarios=("survey",)):
         return programs
     examples = sorted({
         target for suite in scenarios for target in SCENARIOS[suite]
-        if target not in ("worker", "bin")
+        if target not in ("worker", "bin", "lib")
     })
     if examples:
         flags = [arg for name in examples for arg in ("--example", name)]
@@ -207,6 +212,23 @@ def command(kind, paths):
     ]
 
 
+def execute_suite(kind, paths, env):
+    capture = subprocess.PIPE if kind in ("lib", "bin") else None
+    try:
+        run = subprocess.run(
+            command(kind, paths), cwd=ROOT, env=env, check=True,
+            timeout=TIMEOUTS.get(kind, 7200), stderr=capture,
+        )
+    except subprocess.CalledProcessError as exc:
+        if exc.stderr:
+            print(exc.stderr.decode(errors="replace"), file=sys.stderr)
+        raise
+    if capture and run.stderr:
+        print(run.stderr.decode(errors="replace"), file=sys.stderr)
+        if b"LLVM Profile Error:" in run.stderr:
+            raise ValueError(f"Profile write failed for {kind}")
+
+
 def run_suite(folder, kind, paths):
     env = dict(os.environ)
     env.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -223,10 +245,7 @@ def run_suite(folder, kind, paths):
         env.setdefault("JOBS", "4")
     env["LLVM_PROFILE_FILE"] = str(folder / pattern)
     print(f"Measuring {kind}", flush=True)
-    subprocess.run(
-        command(kind, paths), cwd=ROOT, env=env, check=True,
-        timeout=TIMEOUTS.get(kind, 7200),
-    )
+    execute_suite(kind, paths, env)
     files = sorted(folder.glob(f"{kind}-*.profraw"))
     if not files or not all(p.stat().st_size for p in files):
         raise ValueError(f"Missing {kind} coverage data")
@@ -239,13 +258,43 @@ def run_tests(folder, programs, scenarios=None, worker=None):
         scenarios = ["survey"] if "survey" in programs else []
     if "worker" in scenarios:
         paths["worker"] = worker_binary(worker)
-    inputs = []
-    for kind in ("lib", "bin"):
-        if kind in paths:
-            inputs.extend(run_suite(folder, kind, paths))
-    for kind in scenarios:
-        inputs.extend(run_suite(folder, kind, paths))
-    return inputs
+    units = [name for name in ("lib", "bin") if name in paths]
+    return {
+        name: run_suite(folder, name, paths) for name in [*units, *scenarios]
+    }
+
+
+def build_group(name):
+    role = SCENARIOS.get(name, (name,))[0]
+    return role if role in ("lib", "bin") else "examples"
+
+
+def inputs_for(group, programs, profiles):
+    files = []
+    for name, paths in profiles.items():
+        if build_group(name) == group:
+            files.extend(paths)
+    binaries = {
+        name: path for name, path in programs.items()
+        if build_group(name) == group
+    }
+    return binaries, files
+
+
+def collect(folder, tools, programs, profiles):
+    # The same name can map to different counters under cfg(test). Export
+    # each build separately, then count the union of source lines hit.
+    hits = {}
+    for group in ("lib", "bin", "examples"):
+        binaries, files = inputs_for(group, programs, profiles)
+        if not binaries and not files:
+            continue
+        if not binaries or not files:
+            raise ValueError(f"Incomplete coverage for {group}")
+        trace = export(folder, tools, binaries, files)
+        for line, hit in parse_lcov(trace).items():
+            hits[line] = hit or hits.get(line, False)
+    return hits
 
 
 def export(folder, tools, programs, profiles):
@@ -254,13 +303,11 @@ def export(folder, tools, programs, profiles):
         tools / "llvm-profdata", "merge", "-sparse", "-failure-mode=any",
         "-o", data, *profiles,
     ], cwd=ROOT, check=True)
-    objects = []
-    for role, path in programs.items():
-        if role != "lib":
-            objects.extend(["-object", path])
+    first, *others = programs.values()
+    objects = [arg for path in others for arg in ("-object", path)]
     return output(
         tools / "llvm-cov", "export", "-format=lcov", "-skip-functions",
-        f"-instr-profile={data}", programs["lib"], *objects,
+        f"-instr-profile={data}", first, *objects,
     )
 
 
@@ -391,7 +438,7 @@ def main():
         programs = build(folder, args.unit_only, args.scenarios)
         print("Coverage programs", ", ".join(programs), flush=True)
         profiles = run_tests(folder, programs, args.scenarios, args.worker)
-        hits = parse_lcov(export(folder, tools, programs, profiles))
+        hits = collect(folder, tools, programs, profiles)
     if resolve("HEAD") != head or snapshot(base)[1] != digest:
         raise ValueError("Sources changed during coverage measurement")
     report = measure(hits, changes)

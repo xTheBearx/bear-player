@@ -52,7 +52,7 @@ impl Page {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Change {
     Go(Page),
     Close,
@@ -99,6 +99,15 @@ pub(super) struct Preferences {
     typed: Option<Instant>,
 }
 
+impl Preferences {
+    fn focus_row(&mut self, index: usize) {
+        self.focus = index;
+        self.listed = None;
+        self.prefix.clear();
+        self.typed = None;
+    }
+}
+
 type Row = (String, Action, bool);
 
 fn row(label: impl Into<String>, change: Change, tick: bool) -> Row {
@@ -128,8 +137,7 @@ impl Player {
             hidden: prefs.hidden.clone(),
             aliases: self.ui.bindings.aliases.clone(),
         });
-        prefs.focus = 0;
-        prefs.listed = None;
+        prefs.focus_row(0);
         prefs.searching = false;
         prefs.query.clear();
         prefs.notice.clear();
@@ -164,10 +172,12 @@ impl Player {
 
     pub(super) fn preference(&mut self, change: Change) {
         use Change::*;
-        let prefs = &mut self.ui.preferences;
+        let prefs = &self.ui.preferences;
         if prefs.saving || prefs.draft.is_none() {
             return;
         }
+        self.focus_preference(change);
+        let prefs = &mut self.ui.preferences;
         prefs.searching = matches!(change, Search);
         prefs.prefix.clear();
         if !matches!(change, List(_)) {
@@ -181,7 +191,7 @@ impl Player {
             }
             Ok | Apply => self.submit_preferences(matches!(change, Ok)),
             Go(page) => {
-                prefs.focus = 0;
+                prefs.focus_row(0);
                 prefs.notice.clear();
                 self.ui.menu = Some(Menu::Preferences(page));
             }
