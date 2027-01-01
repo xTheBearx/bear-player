@@ -112,6 +112,25 @@ class Options(unittest.TestCase):
         with self.assertRaises(ValueError):
             coverage.worker_binary(Path("."))
 
+    def test_repair_threads_are_local_and_respect_user_settings(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(os.environ, clear=True),
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.object(subprocess, "run") as run,
+        ):
+            folder = Path(temp)
+            paths = {"repair": "repair", "bin": "player"}
+            for name in paths:
+                (folder / f"{name}-0.profraw").write_bytes(b"data")
+            coverage.run_suite(folder, "repair", paths)
+            self.assertEqual(run.call_args.kwargs["env"]["BEAR_THREADS"], "3")
+            coverage.run_suite(folder, "bin", paths)
+            self.assertNotIn("BEAR_THREADS", run.call_args.kwargs["env"])
+            os.environ["BEAR_THREADS"] = "2"
+            coverage.run_suite(folder, "repair", paths)
+            self.assertEqual(run.call_args.kwargs["env"]["BEAR_THREADS"], "2")
+
     def test_every_selected_suite_requires_its_own_nonempty_profile(self):
         roles = ("bin", "worker", "repair", "rgb", "seek", "survey")
         paths = {role: role for role in roles}

@@ -53,6 +53,10 @@ three by default. Each workload runs in a temporary directory.
 - `repair` runs six comparisons with generated recordings. These include
   AVC and HEVC with a supplied reference, AVC with a nearby or absent
   reference, and recovery of disconnected pieces from MP4 and MPEG-TS.
+  Two cases run concurrently. To reduce contention when updating LLVM
+  counters, each repair process defaults to three threads. An explicit
+  `BEAR_THREADS` setting takes precedence. This default applies only to
+  this workload. Each attempt still has its 200-second time limit.
 - `vc1` compares RGB output with FFmpeg and checks seeking across Simple,
   Main and Advanced profile material, including interlaced pictures.
 - `survey` runs every registered case with `tests/compat.py --program`.

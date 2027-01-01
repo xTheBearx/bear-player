@@ -8,19 +8,30 @@ describe a different revision.
 
 ## Compliance branch verification
 
-At the [source checkpoint][clean] the Bear Design checker scanned 1,041
-files with zero required findings, recommendations or advisories. It
-matched no baseline entries. Repeated lines accounted for 1.714% of the
-source. The project uses 100 columns for Rust and 80 for other languages.
-See [quality checks](QUALITY.md) to reproduce the check and
-[module dependencies](MODULES.md) for separate Rust graph findings.
+The [integrated Rust code][verified] uses the project limit of 100 columns for
+Rust and 80 for other languages. The Bear Design checker scanned 1,070
+files with no required findings, recommendations, advisories or baseline
+matches. Repeated lines accounted for 1.722% of the source. See
+[quality checks](QUALITY.md) for reproduction and [module
+dependencies](MODULES.md) for the separate Rust graph findings.
 
-At the [media checkpoint][media] all 100 repair cases passed with both
-extra encoders available. The comparison with the previous player matched
-128 results across 32 encodes. For each encode it checked the original,
+| Check on Linux x86-64 | Result |
+|---|---|
+| Clippy 0.1.101 on all targets | Zero diagnostics |
+| Python | 152 passed after adding a regression for repair thread selection |
+| Rust debug and release | 1,034 passed and 31 ignored in each build, including two passing documentation examples. |
+| Desktop | 282 regular tests passed. All seven worker tests passed separately in debug and release builds. |
+| Formatting, code map, Rustdoc, notices and icons | Passed |
+| Windows x64 | MinGW built the GUI executable and checked the test targets |
+| Linux ARM64 | The library cross-check passed |
+| Repair | 100 of 100 passed with OpenH264 and Kvazaar available |
+| Decoder comparison | 128 matches across 32 encodes |
+
+The earlier [media checkpoint][media] also passed all 100 repair cases.
+The comparison with the previous player checks the original encode,
 the header alone, a truncated file and a damaged file. Results include
-rejections, metadata, pixel bytes and audio samples. These checks were
-run on Linux x86-64. They do not exercise other desktop environments.
+rejections, metadata, pixel bytes and audio samples. Cargo starts a
+nested profile test. The totals count the parent test only once.
 
 Split, Cinema and Compact now form one option group. The [updated
 capture](images/player-dark.png) shows the same 12 px body text as Queue
@@ -35,11 +46,18 @@ and removing the focus updates made both pixel tests and the SDL
 playback test fail. Ctrl+2 left the keyboard on the previous layout.
 A click at a drawn edge missed the control at fractional zoom.
 
-The release candidate predates these changes. Its installer builds do
+The [instrumented media run][media] timed out while reconstructing a
+damaged MP4 without a reference. The release build passed this case.
+With three threads per instrumented process all six coverage repair
+cases passed, including that MP4 in 159.3 seconds. The coverage driver
+now defaults to three threads for this workload. It respects an explicit
+thread count. The regular repair tests and the deadline are unchanged.
+
+The v0.6.7-rc.2 prerelease predates these changes. Its installer builds do
 not validate this branch. The [native matrix](#native-verification-matrix)
 still requires physical desktop, accessibility and installer checks.
 
-[clean]: https://github.com/xTheBearx/bear-player/commit/2f0521ec37cfdaf56a2bb80c792483b95a16a982
+[verified]: https://github.com/xTheBearx/bear-player/commit/78012810e44fcd6680a153249fa245b560d5561c
 [focus]: https://github.com/xTheBearx/bear-player/commit/125d58b748075dff83f4ce049a4ee88321646a99
 [media]: https://github.com/xTheBearx/bear-player/commit/e53756fc505accf955e6f7753bdda19140a4a8f0
 
@@ -175,8 +193,8 @@ matrix](#native-verification-matrix) is still open.
 | ID | Change | Remaining evidence |
 |---|---|---|
 | 32 | Pin Bear Design, remove source and lint allowances and enforce raw results. | Recheck the exact merge tree. |
-| 33 | Split AC-3 block stages, HEVC shape search, DVD menu decoding and AV1 restoration. | Complexity and nesting passed at the source checkpoint. |
-| 34 | Group inputs and extract stages for desktop and codec operations. | Function length and parameter counts passed at the source checkpoint. |
+| 33 | Split AC-3 block stages, HEVC shape search, DVD menu decoding and AV1 restoration. | Complexity and nesting passed on the compliance branch. |
+| 34 | Group inputs and extract stages for desktop and codec operations. | Function length and parameter counts passed on the compliance branch. |
 | 35 | Separate rendering, input, playback, codec indexing, reconstruction and tests. | Review the [completed splits](LARGE-FILES.md) and their call sites. |
 | 36 | Shorten changed expressions and preserve generated license text. | The source checkpoint meets the 100-column Rust and 80-column non-Rust limits. |
 | 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Remove remaining Clippy warnings and local allowances. |

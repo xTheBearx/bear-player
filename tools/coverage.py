@@ -214,6 +214,10 @@ def run_suite(folder, kind, paths):
     pattern = f"{kind}-%m-%p.profraw"
     if kind in ("survey", "repair", "vc1"):
         pattern = f"{kind}-%4m.profraw"
+    if kind == "repair":
+        # Two repair jobs run together. Limit the number of threads that
+        # update the same coverage counters while scanning damaged media.
+        env.setdefault("BEAR_THREADS", "3")
     if kind == "survey":
         env["BEAR_SURVEY_PROGRESS"] = "1"
         env.setdefault("JOBS", "4")
