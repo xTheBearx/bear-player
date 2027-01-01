@@ -11,6 +11,7 @@ while you watch, save a clip or recover footage from a damaged recording.
 · [Repair a recording](#repair-a-recording)
 
 [download]: https://github.com/xTheBearx/bear-player/releases/latest
+[publisher]: https://github.com/xTheBearx/bear-player/blob/main/packaging/Bear-Windows.cer
 [protection]: #protection-against-harmful-media-files
 
 This guide covers Bear Player 0.6.7. To check your version, choose
@@ -38,6 +39,13 @@ in the installer. If verification fails, the player stays open.
 
 For a portable or unmanaged copy, choose **Open download page** and
 download the new version yourself.
+
+**Upgrading from 0.6.7 or earlier?** Starting with the first release after
+0.6.7, the Windows installer and the update list for both systems use a
+new signing key. Older players that check signatures will reject it. Install
+the new release once from the [official downloads][download] after checking
+the [publisher fingerprint](#safety-and-privacy). You can use **Check for
+updates** again after that.
 
 [Read about protections and their limits][protection]
 
@@ -514,9 +522,30 @@ Changes you make to default apps still apply.
 <details>
 <summary>Windows publisher warning and certificate fingerprint</summary>
 
-Bear Player uses a self-signed certificate, so Windows may show an unknown publisher warning. If you're checking the [release certificate](https://github.com/xTheBearx/bear-player/blob/main/packaging/Bear-Player.cer), compare its SHA-256 fingerprint with this value.
+Windows may show an unknown publisher warning for self-signed certificates.
+The new [public certificate][publisher] names `xTheBearx` as the publisher
+and is shared with Bear Torrent and Bear PDF. For releases after
+0.6.7, compare the SHA-256 fingerprint of the downloaded `Bear-Player.cer`
+with this value.
 
-`BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`
+`160C2F72951DE003913995F9FFCA72054886BE70D5067376BACDC0DE1D62304A`
+
+For [0.6.7](https://github.com/xTheBearx/bear-player/releases/tag/v0.6.7)
+the fingerprint is still
+`BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`.
+
+To check the signing certificate on the actual Windows installer, open
+PowerShell 7 in your downloads folder and run the commands below.
+
+```powershell
+$signature = Get-AuthenticodeSignature .\bear-player-setup.exe
+$signature.SignerCertificate.GetCertHashString('SHA256')
+```
+
+For the public certificate file, use `Get-FileHash .\Bear-Player.cer`
+in PowerShell or `sha256sum Bear-Player.cer` on Linux. A matching certificate
+file alone cannot verify an installer. You do not need to install the
+certificate.
 
 </details>
 

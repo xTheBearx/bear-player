@@ -1,6 +1,16 @@
 # Package and sign the Windows player and installer.
 param([switch]$SelfSign, [switch]$ReleaseSign)
 $ErrorActionPreference = "Stop"
+if ($ReleaseSign) {
+    # Keep the signing secrets out of Cargo and other child processes.
+    $encoded = $env:WINDOWS_CERTIFICATE
+    $passphrase = $env:WINDOWS_CERTIFICATE_PASSWORD
+    $env:WINDOWS_CERTIFICATE = $null
+    $env:WINDOWS_CERTIFICATE_PASSWORD = $null
+    if (!$encoded -or !$passphrase) {
+        throw 'Missing Windows signing certificate or password'
+    }
+}
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 $newCompiler = Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"
 if (Test-Path $newCompiler) { $compiler = $newCompiler }
@@ -39,7 +49,7 @@ function Assert-Signer($path, $expected) {
 if ($ReleaseSign -and ($SelfSign -or $env:GITHUB_ACTIONS -ne 'true' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_EVENT_NAME -ne 'release' -or
-    $env:GITHUB_REF -notin @("refs/tags/v$version","refs/tags/$version"))) {
+    $env:GITHUB_REF -cne "refs/tags/v$version")) {
     throw 'Signing requires a matching published release on a hosted runner'
 }
 $signing = $SelfSign -or $ReleaseSign
@@ -54,33 +64,30 @@ try {
                 Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
                 Select-Object -First 1 -ExpandProperty FullName
             if (!$tool) { throw 'Windows SDK signing tool missing' }
-            if (!$env:BEAR_PFX_BASE64 -or !$env:BEAR_PFX_PASSWORD -or
-                $env:BEAR_CERT_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
-                throw 'Missing signing credentials or certificate fingerprint'
-            }
             $timestamp = @('/tr','http://timestamp.digicert.com','/td','SHA256')
             $file = [guid]::NewGuid().ToString() + '.pfx'
             $pfxPath = Join-Path $env:RUNNER_TEMP $file
-            $password = ConvertTo-SecureString $env:BEAR_PFX_PASSWORD `
-                -AsPlainText -Force
-            [IO.File]::WriteAllBytes(
-                $pfxPath, [Convert]::FromBase64String($env:BEAR_PFX_BASE64)
-            )
-            Remove-Item -Path @('Env:BEAR_PFX_BASE64', 'Env:BEAR_PFX_PASSWORD')
-            $cert = Import-PfxCertificate -FilePath $pfxPath `
-                -Password $password `
-                -CertStoreLocation Cert:\CurrentUser\My
-            $keyPath = "Cert:\CurrentUser\My\$($cert.Thumbprint)"
-            Remove-Item $pfxPath -Force
-            $password.Dispose()
-            $pfxPath = $null
-            $sha = [Security.Cryptography.HashAlgorithmName]::SHA256
-            if (@($cert).Count -ne 1 -or !$cert.HasPrivateKey -or
-                $cert.NotAfter -le (Get-Date) -or
-                $cert.GetCertHashString($sha) -ne
-                $env:BEAR_CERT_SHA256) {
-                throw 'Incorrect or expired release signing certificate'
+            $password = ConvertTo-SecureString $passphrase -AsPlainText -Force
+            $passphrase = $null
+            try {
+                [IO.File]::WriteAllBytes(
+                    $pfxPath, [Convert]::FromBase64String($encoded)
+                )
+                $encoded = $null
+                $cert = Import-PfxCertificate -FilePath $pfxPath `
+                    -Password $password `
+                    -CertStoreLocation Cert:\CurrentUser\My
+                $keyPath = @($cert | Where-Object HasPrivateKey |
+                    ForEach-Object { "Cert:\CurrentUser\My\$($_.Thumbprint)" })
+            } finally {
+                $password.Dispose()
             }
+            Remove-Item $pfxPath -Force
+            $pfxPath = $null
+            if (@($cert).Count -ne 1) {
+                throw 'Expected one release certificate'
+            }
+            & "$PSScriptRoot/check-publisher.ps1" -Certificate $cert
         } else {
             $tool = (Get-Command signtool.exe -CommandType Application).Source
             $subject = 'CN=Bear Player (Self-Signed)'

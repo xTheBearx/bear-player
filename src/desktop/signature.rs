@@ -15,7 +15,7 @@
 use sha2::{Digest, Sha256};
 
 /// The certificate of the publisher. It holds the public key only.
-pub const PUBLISHER: &[u8] = include_bytes!("../../packaging/Bear-Player.cer");
+pub const PUBLISHER: &[u8] = include_bytes!("../../packaging/Bear-Windows.cer");
 /// The name of the list among the files of a release.
 pub const NAME: &str = "bear-player-update.txt";
 
@@ -219,6 +219,10 @@ mod tests {
     #[test]
     fn the_certificate_is_the_published_one() {
         let sum = format!("{:X}", Sha256::digest(PUBLISHER));
+        assert_eq!(
+            sum,
+            "160C2F72951DE003913995F9FFCA72054886BE70D5067376BACDC0DE1D62304A"
+        );
         assert!(include_str!("../../README.md").contains(&sum));
         // It is signed with its own key, which tests that key as well.
         let mut data = PUBLISHER;

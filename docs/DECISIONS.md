@@ -77,3 +77,12 @@ Use Cargo metadata for release and installer versions. This supersedes
 the independent Windows version fallback. Gate release assets on the
 checksum manifest and signed installer list. Keep portable updates manual.
 See the [release checklist](RELEASE.md).
+
+## 2027-01-01 · Shared Windows publisher
+
+Use Bear Torrent’s public DER certificate for Windows signing and for the
+updater on both platforms. Keep the download name `Bear-Player.cer`.
+A single pin in the source tree lets both the release tools and the player
+verify the same identity. Restrict access to the corresponding PFX in each
+repository’s `release` environment. An older player cannot verify a new key,
+so the [first upgrade](../README.md#installation-and-updates) is manual.

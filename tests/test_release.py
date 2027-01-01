@@ -95,6 +95,32 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.signed_update(self.folder, VERSION, hashes, cert)
 
+    @unittest.skipUnless(shutil.which("pwsh"), "Needs PowerShell")
+    @unittest.skipUnless(shutil.which("openssl"), "Needs OpenSSL")
+    def test_release_pin_and_update_signature_round_trip(self):
+        package = ROOT / "packaging"
+        self.assertEqual(release.PUBLISHER, package / "Bear-Windows.cer")
+        self.assertEqual(release.CERT, "Bear-Player.cer")
+        for name in ("update.ps1", "check-publisher.ps1"):
+            shutil.copy(package / name, self.folder)
+        for name in self.targets.values():
+            (self.folder / name).write_bytes(name.encode())
+        subprocess.run([
+            "pwsh", "-NoProfile", "-NonInteractive", "-File",
+            ROOT / "tests" / "sign-update.ps1", self.folder, VERSION,
+        ], check=True)
+        cert = self.folder / "Bear-Windows.cer"
+        shutil.copy(cert, self.folder / release.CERT)
+        sums = {
+            name: release.digest(self.folder / name)
+            for name in self.targets.values()
+        }
+        release.signed_update(self.folder, VERSION, sums, cert.read_bytes())
+        with self.assertRaisesRegex(ValueError, "certificate differs"):
+            release.signed_update(
+                self.folder, VERSION, sums, release.PUBLISHER.read_bytes()
+            )
+
     def test_reject_installers_that_the_client_cannot_download(self):
         self.public_files()
         path = self.folder / self.targets["windows-x64"]

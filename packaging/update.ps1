@@ -4,19 +4,13 @@ param(
     [Parameter(Mandatory)]
     [Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$Folder,
-    # The certificate that is built into the player.
-    [string]$Public = (Join-Path $PSScriptRoot 'Bear-Player.cer')
+    [Parameter(Mandatory)][string]$Folder
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') {
     throw 'Expected a version'
 }
-$publicPath = (Resolve-Path -LiteralPath $Public).Path
-$known = [Convert]::ToBase64String([IO.File]::ReadAllBytes($publicPath))
-if ([Convert]::ToBase64String($Certificate.RawData) -ne $known) {
-    throw 'Players would reject updates signed with this certificate'
-}
+& "$PSScriptRoot/check-publisher.ps1" -Certificate $Certificate
 $text = "Bear Player update $Version`n"
 $installers = @(
     'bear-player-setup.exe', "bear-player_${Version}_amd64.deb",

@@ -16,6 +16,7 @@ STABLE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 VERSION = re.compile(STABLE.pattern + r"(?:-rc\.[1-9][0-9]*)?")
 SIGNED = "bear-player-update.txt"
 CERT = "Bear-Player.cer"
+PUBLISHER = ROOT / "packaging" / "Bear-Windows.cer"
 SUMS = "SHA256SUMS"
 STEPS = ("install", "upgrade", "uninstall")
 
@@ -284,8 +285,7 @@ def main():
     if args.artifacts:
         folder = args.artifacts
         sums = hashes(folder, value)
-        public = (ROOT / "packaging" / CERT).read_bytes()
-        signed_update(folder, value, sums, public)
+        signed_update(folder, value, sums, PUBLISHER.read_bytes())
         check_debs(folder, value)
     if args.candidate:
         sums = candidate(args.candidate, value)

@@ -90,6 +90,10 @@ python3 tools/release.py --tag "$tag" --candidate target/candidate \
 
 Publishing a release starts the
 [Desktop workflow](../.github/workflows/build.yml).
+The [signing configuration](../DEVELOPMENT.md#signing-and-update-verification)
+uses the `release` environment and Bear Torrent’s public certificate.
+Before publishing, check the tag restrictions, both environment secrets and
+the one-time manual update note for users on 0.6.7 and earlier.
 The production signing environment signs the final builds. Candidate
 checks precede publication. Final artifact checks happen before uploading
 assets to the published release. These checks also run locally on a

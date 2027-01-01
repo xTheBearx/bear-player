@@ -12,6 +12,7 @@
 | Apply desktop design values | `data/design/tokens.json`, `src/desktop/look/tokens.rs`, `src/ui_type.rs` and `tools/quality.py` |
 | Preserve profiles and process storage replies | `src/desktop/files/profile.rs`, `src/desktop/storage.rs` and `src/desktop/storage/tests.rs` |
 | Resolve queue edits and deferred saves | `src/desktop/library/edits.rs`, `src/desktop/library/confirm.rs`, `src/desktop/library/lists.rs` and `src/desktop/picker.rs` |
+| Configure release signing and updates | `packaging/set-signing-key.ps1`, `packaging/check-publisher.ps1`, `packaging/update.ps1`, `src/desktop/signature.rs` and `tests/sign-update.ps1` |
 | Verify downloads and release files | `src/desktop/updates/delivery.rs`, `src/desktop/updates/manifest.rs`, `tools/release.py` and `tests/test_release.py` |
 | Observe UI stalls or recover a session | `src/desktop/health.rs`, `src/desktop/events/lifecycle.rs`, `src/desktop/session.rs` and `src/desktop/session/tests.rs` |
 | Configure keys, tools and preferences | `src/desktop/preferences.rs`, `src/desktop/preferences/keys.rs`, `src/desktop/view/toolbar.rs` and `src/desktop/bindings.rs` |
@@ -90,10 +91,13 @@ changing an opening description. Edit the source for changes below.
 | [`examples/sync.rs`](../examples/sync.rs) | Report decoded flash and click onsets on the indexed playback timeline. |
 | [`examples/trace.rs`](../examples/trace.rs) | Print everything that playback of a file delivers, one line a picture: digests of the pixels and of the inspector's data, the field order and the number of passed over packets. |
 | [`examples/tracks.rs`](../examples/tracks.rs) | Inspect audio and video track selection in a recording. |
+| [`packaging/check-publisher.ps1`](../packaging/check-publisher.ps1) | Require the signing key and certificate built into the player. |
 | [`packaging/icons.sh`](../packaging/icons.sh) | Rebuild the desktop and installer images from the registered Bear mark. |
 | [`packaging/linux-old.sh`](../packaging/linux-old.sh) | Build for the oldest supported Linux system in Docker. |
 | [`packaging/linux.py`](../packaging/linux.py) | Build and unpack-check a Debian package from a release binary. |
 | [`packaging/notices.py`](../packaging/notices.py) | Write THIRD-PARTY.txt: whose work Bear Player contains or refers to. |
+| [`packaging/set-signing-key.ps1`](../packaging/set-signing-key.ps1) | Configure GitHub release secrets using the original Bear Torrent PFX. |
+| [`packaging/test-signing-key.ps1`](../packaging/test-signing-key.ps1) | Exercise release provisioning offline with a temporary key and a fake CLI. |
 | [`packaging/update.ps1`](../packaging/update.ps1) | Write and sign the list of installers that the player checks before it installs an update. |
 | [`packaging/windows.ps1`](../packaging/windows.ps1) | Package and sign the Windows player and installer. |
 | [`src/aac/block.rs`](../src/aac/block.rs) | Read AAC block elements, apply coupling and mix their channels. |
@@ -1100,6 +1104,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/restless.py`](../tests/restless.py) | Open menus at random, move over others, choose, and switch to other programs and back, and see whether the window always answers and the film goes on. |
 | [`tests/robustness.rs`](../tests/robustness.rs) | Small deterministic corpus for decoder regression tests. |
 | [`tests/rtp_video.py`](../tests/rtp_video.py) | Serve H.264 on loopback over RTP/UDP or RTSP interleaved TCP. |
+| [`tests/sign-update.ps1`](../tests/sign-update.ps1) | Exercise both signing gates with disposable certificates and no PFX. |
 | [`tests/soak.py`](../tests/soak.py) | Generate a dense 4 GiB AVC I_PCM + AAC movie with NumPy and FFmpeg. |
 | [`tests/stream.rs`](../tests/stream.rs) | Check sample and frame accuracy across stream seeks. |
 | [`tests/stumble.py`](../tests/stumble.py) | Play difficult Matroska files on a player that stumbles, and see whether it ever stands still. |

@@ -568,15 +568,64 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 
 ### Signing and update verification
 
-After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
+Bear Player, Bear PDF and Bear Torrent use the same RSA signing certificate.
+Only the public DER file, [Bear-Windows.cer](packaging/Bear-Windows.cer),
+belongs in Git. Its SHA-256 fingerprint is the [published
+fingerprint](README.md#safety-and-privacy) of Bear Torrent’s certificate.
+Each repository uses its own GitHub `release` environment. Restrict it to
+`v*` tags and limit tag creation and workflow edits to trusted maintainers.
+Compromise of any signing job could expose the shared key for all three apps.
 
-The job checks the fingerprint, signs the player, installer and uninstaller with SHA-256 and requests RFC 3161 timestamps. It temporarily trusts the public certificate only on the disposable runner. It removes the private key before testing installation. Signing or verification failure stops publication of the assets. End-user trust settings stay unchanged. The same job signs the list of installers for the updater with `packaging/update.ps1`, and the publishing job verifies that list with OpenSSL before it uploads anything.
+With PowerShell 7 and the GitHub CLI authenticated as a maintainer,
+run the following from the checkout root on a trusted computer.
 
-Compare the [published SHA-256 fingerprint](README.md#safety-and-privacy) with the output of `Get-FileHash .\Bear-Player.cer -Algorithm SHA256`. The downloadable certificate contains only the public key. GitHub secrets cannot be read back through the settings page. Keep a backup of the PFX and its password in a safe place that is not on GitHub. Players accept updates only from the certificate they were built with. If it has to change, put the new one into `packaging/Bear-Player.cer`. Users of older versions then have to install that release by hand once.
+```powershell
+.\packaging\set-signing-key.ps1 -Pfx 'C:\path\Bear.pfx'
+```
 
-The updater uses curl and needs public HTTPS access to GitHub. Every release has a list of its installers, `bear-player-update.txt`, with their SHA-256 and the version. It is signed with the key of the [certificate](packaging/Bear-Player.cer) that is built into the player. Without a valid signature for exactly that version and installer nothing is installed, on Windows and Linux alike. This stops installers that were exchanged on the release page and old ones under a new number. The key is a secret of this repository's `release-signing` environment, so it does not stop someone who controls the whole GitHub account and runs the signing job. Versions before 0.6.0 check the SHA-256 from GitHub only. No account tokens are needed. Downloading an update leaves a `bear-update-*` folder in the system temporary directory for the external installer. It can be removed after installation.
+The script prompts for the password locally, checks the PFX against the
+pin and verifies the tag restrictions. It sets two environment secrets for
+this repository. Add `-All` to provision all three repositories. Keep a
+protected backup of the PFX and password away from GitHub. The public
+certificate cannot supply the private key.
 
-After changing the certificate, update the README fingerprint and run `cargo test --locked --bin bear-player the_certificate_is_the_published_one`.
+| Environment secret | Contents |
+|---|---|
+| `WINDOWS_CERTIFICATE` | Base64 of the password-protected PFX |
+| `WINDOWS_CERTIFICATE_PASSWORD` | The PFX password |
+
+After the build and tests, a separate hosted Windows runner receives the
+secrets only for signing. It requires the exact pinned certificate, a current
+validity period and a private key. No fingerprint variable is needed.
+It signs the player, installer and uninstaller using SHA-256 and RFC 3161
+timestamps. It temporarily trusts the public certificate on that runner
+and removes the private key before testing installation. End-user trust
+settings stay unchanged.
+
+The same job signs `bear-player-update.txt` with `packaging/update.ps1`.
+This list contains the version and SHA-256 digest of each Windows and Linux
+installer. The publisher compares the downloadable `Bear-Player.cer` with the
+pin, then verifies the list using OpenSSL before uploading any artifacts.
+Signing or verification failure stops publication.
+
+Bear Player uses curl to reach GitHub over HTTPS without an account token.
+The updater requires a signed match for the exact version and installer
+on Windows and Linux. Versions before 0.6.0 check only GitHub’s SHA-256.
+After installation, the external installer’s temporary `bear-update-*`
+folder can be removed.
+
+**Key rotation.** Versions 0.6.0 through 0.6.7 still require the previous
+key, so explain the one-time manual install in release notes. Keep the old
+and new fingerprints clearly labelled while both releases are in use.
+For future changes, coordinate all three projects, replace the DER pin,
+update the README and the expected SHA-256 in `src/desktop/signature.rs`,
+then provision the corresponding secrets. Run the checks below with
+PowerShell 7 and OpenSSL installed. These tests use disposable signing keys.
+
+```sh
+python3 -m unittest discover -s tests -p 'test*release*.py'
+cargo test --locked --bin bear-player desktop::signature::tests
+```
 
 ## Technical reference
 
