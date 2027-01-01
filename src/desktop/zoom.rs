@@ -1,8 +1,7 @@
 // The size of the interface. All places are counted in units, and a unit is a
 // pixel at 100%. What draws turns them into pixels, so that text and lines
 // are as sharp as the screen allows. A picture is not measured in units.
-use super::*;
-use sdl2::rect::Rect;
+use sdl2::{event::Event, rect::Rect, render::WindowCanvas};
 use std::cell::Cell;
 thread_local! {
     /// Pixels of a unit.
@@ -42,17 +41,6 @@ pub(super) fn units(r: Rect) -> Rect {
     let (x, y) = (back(r.x()), back(r.y()));
     let (right, bottom) = (back(r.right()), back(r.bottom()));
     Rect::new(x, y, (right - x).max(1) as u32, (bottom - y).max(1) as u32)
-}
-/// How far a letter moves the pen, in pixels.
-pub(crate) fn advance(m: &bear_player::font::Metrics) -> i32 {
-    m.advance_width.round() as i32
-}
-/// Width of a text in units.
-pub(crate) fn width(f: &Font, s: impl Iterator<Item = char>, size: f32) -> i32 {
-    let pixels: i32 = s
-        .map(|ch| advance(&crate::ui_type::for_letter(f, ch).metrics(ch, size * get())))
-        .sum();
-    (pixels as f32 / get()).ceil() as i32
 }
 /// Size of the window in units. The last ones may be cut off.
 pub(super) fn size(c: &WindowCanvas) -> Result<(i32, i32), String> {
@@ -193,21 +181,29 @@ impl Fit {
 pub(super) fn mini() -> (u32, u32) {
     window((400, 225))
 }
+// Match the rounded edges in area(). At fractional zoom the first pixel
+// of a new control may lie before the unrounded start of that control.
+fn hit_unit(point: i32) -> i32 {
+    let pixel = (point as f32 * DENSITY.get()).floor() as i32;
+    let unit = (pixel as f32 / get()).floor() as i32;
+    let next = unit.saturating_add(1);
+    if at(next) <= pixel { next } else { unit }
+}
+
 /// An event with its place in units.
 pub(super) fn event(mut e: Event) -> Event {
-    let scale = DENSITY.get() / get();
     if let Event::MouseMotion { x, y, .. }
     | Event::MouseButtonDown { x, y, .. }
     | Event::MouseButtonUp { x, y, .. } = &mut e
     {
         for v in [x, y] {
-            *v = (*v as f32 * scale).floor() as i32
+            *v = hit_unit(*v);
         }
     }
     e
 }
 #[cfg(test)]
-pub(super) fn with<T>(zoom: f32, run: impl FnOnce() -> T) -> T {
+pub(crate) fn with<T>(zoom: f32, run: impl FnOnce() -> T) -> T {
     let old = ZOOM.replace(zoom);
     let result = run();
     ZOOM.set(old);
@@ -231,6 +227,19 @@ mod tests {
         }
     }
     #[test]
+    fn every_pixel_of_the_layout_strip_hits_its_drawn_unit() {
+        for percent in SIZES {
+            with(percent as f32 / 100., || {
+                for unit in -30..350 {
+                    for pixel in at(unit)..at(unit + 1) {
+                        assert_eq!(hit_unit(pixel), unit, "{percent}% at {pixel}");
+                    }
+                }
+            })
+        }
+    }
+
+    #[test]
     fn clicks_hit_what_is_drawn() {
         for percent in SIZES {
             with(percent as f32 / 100., || {
@@ -250,12 +259,7 @@ mod tests {
                         let Event::MouseButtonUp { x: u, y: v, .. } = e else {
                             panic!()
                         };
-                        // Half a pixel may belong to either side.
-                        if shown.left() < x && x < shown.right() - 1 {
-                            assert!((36..=68).contains(&u) && (52..=70).contains(&v), "{x} {u}");
-                        }
-                        let far = x < shown.left() - 1 || x > shown.right();
-                        assert!(!far || !button.contains_point((u, 55)), "{x} {u}");
+                        assert_eq!(button.contains_point((u, v)), shown.contains_point((x, y)));
                     }
                 }
             })

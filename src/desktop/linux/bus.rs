@@ -1,5 +1,19 @@
 //! Drive MPRIS notifications and track changes of desktop tray ownership.
-use super::*;
+use super::super::protocol::State;
+use super::desk::{Shared, changes};
+use std::{future::poll_fn, pin::Pin, task::Poll};
+use zbus::{
+    Connection, MatchRule, MessageStream,
+    export::futures_core::Stream,
+    message::{Flags, Message, Type},
+};
+
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+pub(super) const PATH: &str = "/org/mpris/MediaPlayer2";
+pub(super) const ITEM: &str = "/StatusNotifierItem";
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const BUS: &str = "org.freedesktop.DBus";
+
 /// What the thread of the bus wakes up for.
 enum Task {
     Tell(Option<i64>, Option<State>),
@@ -41,21 +55,6 @@ async fn register(bus: &Connection, host: &str) -> zbus::Result<()> {
     bus.send(&call).await
 }
 
-async fn connect(shared: &Shared) -> zbus::Result<Connection> {
-    let bus = Builder::session()
-        // In the order in which they were made.
-        .serve_calls_sequentially(true)
-        .serve_at(PATH, Root(shared.clone()))
-        .serve_at(PATH, Transport(shared.clone()))
-        .serve_at(ITEM, Tray(shared.clone()))
-        .build()
-        .await?;
-    // A second player waits for the name until the first one ends.
-    bus.request_name_with_flags(NAME, RequestNameFlags::empty())
-        .await?;
-
-    Ok(bus)
-}
 async fn watch_tray(bus: &Connection) -> zbus::Result<(MessageStream, String)> {
     // The tray may start later than the player, or anew. Each one is told once.
     let rule = MatchRule::builder()
@@ -101,8 +100,7 @@ async fn notify(bus: &Connection, seeked: Option<i64>, changed: Option<State>) -
 
     Ok(())
 }
-pub(super) async fn serve(shared: &Shared) -> zbus::Result<()> {
-    let bus = connect(shared).await?;
+pub(super) async fn serve(bus: Connection, shared: &Shared) -> zbus::Result<()> {
     let (mut hosts, mut host) = watch_tray(&bus).await?;
     loop {
         match task(shared, &mut hosts).await {

@@ -1,5 +1,16 @@
 // Keep the selected track's HEVC decision with both Matroska writers.
-use super::*;
+use super::{
+    headers::{Front, shows},
+    input::Stretch,
+    target::{Target, target},
+};
+use crate::{
+    containers::{self, element},
+    demux::{Codec, raw},
+    repair::{Job, NOTHING, depth, hevc, matroska, scan::Shape},
+};
+use std::path::Path;
+
 use depth::verify::Expected;
 use std::cell::Cell;
 use tempfile::NamedTempFile;
@@ -141,6 +152,13 @@ fn alternate(entry: &[u8], record: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        demux::Track,
+        repair::{
+            boxes,
+            wrap::formats::{Form, record},
+        },
+    };
 
     #[test]
     fn depth_belongs_only_to_the_selected_header_and_track() {

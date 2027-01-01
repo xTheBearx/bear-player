@@ -1,7 +1,18 @@
 //! Exercise the image timer and ordinary seeking in a mixed queue.
 
-use super::*;
-use std::path::Path;
+use super::input::press;
+use crate::{
+    Player,
+    desktop::{Action, Menu, dials, integration, picture, view},
+    engine,
+};
+use bear_player::{font::Font, text::extension};
+use sdl2::{keyboard::Keycode as K, render::WindowCanvas};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 pub fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
     let image = fs::read_dir(dir)

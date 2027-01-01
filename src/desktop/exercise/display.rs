@@ -1,5 +1,14 @@
 //! Check layouts, fullscreen controls, menu hit targets and overlays.
-use super::*;
+use super::input::press;
+use crate::{
+    LOUDEST, Player,
+    desktop::{
+        Action, Layout, Menu, associations, cascade, decoder, dials, keys, look::Look, sound, view,
+        zoom,
+    },
+};
+use bear_player::font::Font;
+use sdl2::{keyboard::Keycode as K, pixels::PixelFormatEnum, rect::Rect, render::WindowCanvas};
 
 pub(super) fn exercise(
     p: &mut Player,
@@ -11,6 +20,7 @@ pub(super) fn exercise(
 
     let mut screen = Screen { font, surface };
     screen.layouts(p, c);
+    screen.layout_shortcut(p, c);
     screen.fullscreen(p, c);
     screen.file_types(p, c);
     screen.volume(p, c);
@@ -68,6 +78,32 @@ impl Screen<'_, '_> {
                 assert_eq!(p.pos, 6.);
             }
         }
+    }
+
+    fn layout_shortcut(&mut self, p: &mut Player, c: &mut WindowCanvas) {
+        use Action::View;
+        use Layout::{Cinema, Compact, Split};
+        use sdl2::keyboard::Mod;
+
+        self.present(p, c);
+        let saved = p.ui.active_index();
+        let split = p.ui.buttons.iter().position(|b| matches!(b.1, View(Split)));
+        p.ui.set_cursor(Some(split.unwrap()));
+        let shortcut = p.key_binding(K::Num2, Mod::LCTRLMOD).unwrap();
+        p.action(shortcut, c).unwrap();
+        // Key events can arrive before the next draw.
+        for key in [K::Return, K::Space] {
+            assert!(matches!(p.focus_key(key, false), Some(View(Cinema))));
+        }
+        let next = p.focus_key(K::Right, false).unwrap();
+        assert!(matches!(next, View(Compact)));
+        p.action(next, c).unwrap();
+        self.present(p, c);
+        assert!(matches!(p.ui.focused_control(), Some((_, View(Compact)))));
+        assert!(matches!(p.focus_key(K::Tab, false), Some(Action::Keep)));
+        p.action(View(Split), c).unwrap();
+        assert!(matches!(p.ui.focused_control(), Some((_, Action::Details))));
+        p.ui.set_cursor(saved);
     }
 
     fn panel_pixel(&mut self, p: &mut Player, c: &mut WindowCanvas) -> Vec<u8> {

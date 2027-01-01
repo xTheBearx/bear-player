@@ -275,7 +275,7 @@ impl Text<'_> {
     fn paint(&self, c: &mut WindowCanvas, s: &str, area: Rect, align: usize) {
         let w = area.width() as i32;
         let chars = s.chars().take(300);
-        let width = zoom::width(self.font, chars, self.size).min(w - 30);
+        let width = crate::ui_type::width(self.font, chars, self.size).min(w - 30);
         if width <= 0 {
             return;
         }
@@ -356,7 +356,7 @@ impl Captions {
         };
         let line = Rect::new(area.x(), y, area.width(), text.height() as u32);
         let sample = "The last boat leaves at dusk.";
-        let len = zoom::width(text.font, sample.chars(), text.size);
+        let len = crate::ui_type::width(text.font, sample.chars(), text.size);
         let words = if len + 30 <= area.width() as i32 {
             sample
         } else {

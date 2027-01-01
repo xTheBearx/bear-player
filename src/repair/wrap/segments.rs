@@ -1,5 +1,66 @@
 //! Split damaged timelines, verify picture settings and rebase tracks in each clip.
-use super::*;
+use super::{formats::volume, headers::shows};
+use crate::{
+    demux::{Codec, Input, Layout, Packet, Track, frames},
+    index,
+    mpeg4::Flavour,
+    repair::{clips, sample, scan::Shape, units},
+};
+pub(super) struct Clip {
+    /// Packets of every track with their times in the clip.
+    pub(super) lists: Vec<Vec<Packet>>,
+    pub(super) length: f64,
+    /// Size of the pictures.
+    pub(super) size: [usize; 2],
+}
+/// Sound of other files can have the same times. Rows that overlap longer ones
+/// are left out.
+fn single(list: Vec<Packet>) -> Vec<Packet> {
+    let mut rows: Vec<Vec<Packet>> = vec![];
+    for p in list {
+        match rows.last_mut().and_then(|r| Some((r.last()?.time, r))) {
+            Some((t, r)) if p.time > t && p.time < t + 0.5 => r.push(p),
+            _ => rows.push(vec![p]),
+        }
+    }
+    let ends = |r: &[Packet]| (r[0].time, r[r.len() - 1].time);
+    rows.sort_by(|a, b| {
+        let long = |r: &[Packet]| ends(r).1 - ends(r).0;
+        long(b).total_cmp(&long(a))
+    });
+    let mut out: Vec<Vec<Packet>> = vec![];
+    for r in rows.into_iter().take(1000) {
+        let (a, b) = ends(&r);
+        if out.iter().map(|o| ends(o)).all(|o| b < o.0 || a > o.1) {
+            out.push(r)
+        }
+    }
+    out.sort_by(|a, b| a[0].time.total_cmp(&b[0].time));
+    out.concat()
+}
+/// Move pictures together that have a gap between them, which comes from a
+/// clock of other data in front.
+fn close(list: &mut [Packet], step: f64) {
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by(|&a, &b| list[a].time.total_cmp(&list[b].time));
+    let mut start = 0;
+    for k in 1..order.len() {
+        let gap = list[order[k]].time - list[order[k - 1]].time - step;
+        if gap > 0.5 {
+            // The longer side keeps its times.
+            let (moved, by) = if k - start < order.len() - k {
+                (&order[..k], gap)
+            } else {
+                (&order[k..], -gap)
+            };
+            for &i in moved {
+                list[i].time += by
+            }
+            start = k
+        }
+    }
+}
+
 /// Size of pictures and the unit that has it.
 type Look = ([usize; 2], Vec<u8>);
 fn describe_sets(t: &mut Track, look: &Option<Look>) {
@@ -217,4 +278,25 @@ pub(super) fn cut(input: &mut Input, l: &Layout, shape: Shape, last: bool) -> Op
         out.extend(window.clip(input, t, &part, look));
     }
     Some(out)
+}
+
+#[test]
+fn sound_of_another_file_is_left_out() {
+    let row = |start: f64, count: usize| {
+        (0..count).map(move |i| Packet::new(0, 10, start + i as f64 * 0.02))
+    };
+    let list: Vec<Packet> = row(3., 20).chain(row(1., 200)).chain(row(9., 30)).collect();
+    let kept = single(list);
+    assert_eq!(kept.len(), 230);
+    assert!(kept.windows(2).all(|w| w[0].time < w[1].time));
+}
+#[test]
+fn foreign_clocks_do_not_leave_gaps() {
+    let times = (0..5)
+        .map(|i| i as f64 * 0.04)
+        .chain((0..50).map(|i| 90. + i as f64 * 0.04));
+    let mut list: Vec<Packet> = times.map(|t| Packet::new(0, 10, t)).collect();
+    close(&mut list, 0.04);
+    assert!((list[0].time - 89.8).abs() < 1e-6, "{}", list[0].time);
+    assert!((list[54].time - 91.96).abs() < 1e-6);
 }

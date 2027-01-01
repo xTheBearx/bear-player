@@ -1,5 +1,18 @@
 // Reconstruct video descriptions for packets that lost their container header.
-use super::*;
+use super::{
+    formats::{part_2, record, split},
+    headers::{Front, shows},
+    input::Stretch,
+    segments::Clip,
+    streams::Lost,
+};
+use crate::{
+    demux::{Codec, Input, Track, frames, number},
+    repair::{
+        Job, clips, depth, guess,
+        sample::{self, Sample},
+    },
+};
 
 fn lengths(codec: &Codec, b: &[u8]) -> bool {
     let mut at = 0;

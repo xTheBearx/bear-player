@@ -2,244 +2,28 @@
 // program streams, Matroska, AVI and Flash files, and bare streams. Every
 // stretch is read as a file of its own behind a header that fits. The parts
 // that can be shown go to a new Matroska file.
-use super::{
-    Done, Job, NOTHING, STOP, boxes, clips, depth, guess, hevc, matroska, near,
-    sample::{self, Sample},
-    scan::Shape,
-    sound, units,
-};
-use crate::{
-    aac,
-    binary::le,
-    binary::short,
-    containers::{self, element},
-    demux::{Codec, Input, Layout, Packet, Track, avi, flv, frames, mkv, number, raw, ts},
-    index,
-    mpeg4::{Flavour, Scan},
-};
-use std::{
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    ops::Range,
-    path::Path,
-};
+use super::{Done, Job, NOTHING, STOP, scan::Shape};
+use crate::{demux::Codec, index};
+use std::{ops::Range, path::Path};
 mod assemble;
 mod bare;
+mod formats;
+mod headers;
+mod input;
 mod invent;
+mod matching;
 mod output;
 mod pictures;
 mod preview;
 mod segments;
+mod selection;
 mod streams;
-use invent::invent;
+mod target;
+use headers::{Front, healthy};
+use input::Stretch;
+use matching::name;
 pub(super) use preview::sample as preview_sample;
-use segments::cut;
-use streams::streams;
-
-/// Bytes in memory followed by a stretch of a file.
-struct Joint {
-    front: Vec<u8>,
-    file: File,
-    range: Range<u64>,
-    pos: u64,
-}
-impl Joint {
-    fn open(path: &Path, front: &[u8], range: Range<u64>) -> Option<Input> {
-        let file = File::open(path).ok()?;
-        Input::new(Box::new(Self {
-            front: front.to_vec(),
-            file,
-            range,
-            pos: 0,
-        }))
-    }
-}
-impl Read for Joint {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let first = self.front.len() as u64;
-        let n = if self.pos < first {
-            (&self.front[self.pos as usize..]).read(out)?
-        } else {
-            let at = self.range.start + self.pos - first;
-            let left = self.range.end.saturating_sub(at).min(out.len() as u64);
-            self.file.seek(SeekFrom::Start(at))?;
-            self.file.read(&mut out[..left as usize])?
-        };
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-impl Seek for Joint {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let len = self.front.len() as u64 + self.range.end - self.range.start;
-        self.pos = match to {
-            SeekFrom::Start(v) => v,
-            SeekFrom::End(v) => len.saturating_add_signed(v),
-            SeekFrom::Current(v) => self.pos.saturating_add_signed(v),
-        };
-        Ok(self.pos)
-    }
-}
-/// What stands before the packets of a file.
-#[derive(Clone, Default)]
-struct Front {
-    bytes: Vec<u8>,
-    /// The descriptions of the tracks as they are in the file, with the number
-    /// of each in a Matroska file.
-    raw: Vec<(usize, Vec<u8>)>,
-    /// Pictures per second of the streams of an AVI file.
-    rates: Vec<f64>,
-    /// Some streams have no description.
-    partial: bool,
-    /// Guesses belong to one proposed header and one stream within it.
-    inferred: Vec<(usize, depth::State)>,
-}
-mod headers;
-use headers::{FLASH, avi_header, front, healthy, parse, shows};
-/// A stretch that was read, and the pictures and sound to take from it.
-struct Stretch {
-    input: Input,
-    layout: Layout,
-    clips: Vec<Clip>,
-}
-struct Clip {
-    /// Packets of every track with their times in the clip.
-    lists: Vec<Vec<Packet>>,
-    length: f64,
-    /// Size of the pictures.
-    size: [usize; 2],
-}
-/// Sound of other files can have the same times. Rows that overlap longer ones
-/// are left out.
-fn single(list: Vec<Packet>) -> Vec<Packet> {
-    let mut rows: Vec<Vec<Packet>> = vec![];
-    for p in list {
-        match rows.last_mut().and_then(|r| Some((r.last()?.time, r))) {
-            Some((t, r)) if p.time > t && p.time < t + 0.5 => r.push(p),
-            _ => rows.push(vec![p]),
-        }
-    }
-    let ends = |r: &[Packet]| (r[0].time, r[r.len() - 1].time);
-    rows.sort_by(|a, b| {
-        let long = |r: &[Packet]| ends(r).1 - ends(r).0;
-        long(b).total_cmp(&long(a))
-    });
-    let mut out: Vec<Vec<Packet>> = vec![];
-    for r in rows.into_iter().take(1000) {
-        let (a, b) = ends(&r);
-        if out.iter().map(|o| ends(o)).all(|o| b < o.0 || a > o.1) {
-            out.push(r)
-        }
-    }
-    out.sort_by(|a, b| a[0].time.total_cmp(&b[0].time));
-    out.concat()
-}
-/// Move pictures together that have a gap between them, which comes from a
-/// clock of other data in front.
-fn close(list: &mut [Packet], step: f64) {
-    let mut order: Vec<usize> = (0..list.len()).collect();
-    order.sort_by(|&a, &b| list[a].time.total_cmp(&list[b].time));
-    let mut start = 0;
-    for k in 1..order.len() {
-        let gap = list[order[k]].time - list[order[k - 1]].time - step;
-        if gap > 0.5 {
-            // The longer side keeps its times.
-            let (moved, by) = if k - start < order.len() - k {
-                (&order[..k], gap)
-            } else {
-                (&order[k..], -gap)
-            };
-            for &i in moved {
-                list[i].time += by
-            }
-            start = k
-        }
-    }
-}
-/// The packets of a stream without a description.
-struct Lost {
-    id: usize,
-    list: Vec<Range<u64>>,
-    /// Times of the first and the last packet, if the file has any.
-    times: [f64; 2],
-    track: Track,
-    /// How long the packets last, if they tell.
-    seconds: f64,
-    /// The description from a damaged header.
-    form: Vec<u8>,
-}
-mod formats;
-use formats::{Form, PICTURE, part_2, record, split, volume};
-struct Target {
-    entry: Vec<u8>,
-    form: Form,
-    codec: Codec,
-}
-fn key_sets(input: &mut Input, source: &Track, keys: &[Packet]) -> Option<Vec<Vec<u8>>> {
-    let codec = source.codec.clone();
-    let mut sets = raw::sets(&codec, &source.private);
-    for p in keys {
-        let data = source.data(input, p)?;
-        for u in split(&data, 0) {
-            if sample::role(&codec, &u) == sample::Role::Set && !sets.contains(&u) {
-                sets.push(u)
-            }
-        }
-    }
-    Some(sets)
-}
-fn packet_form(
-    t: &mut Track,
-    first: &[u8],
-    keys: &[Packet],
-    source: (&Track, &mut Input),
-) -> Option<Form> {
-    let (source, input) = source;
-    let codec = t.codec.clone();
-    if matches!(codec, Codec::Avc | Codec::Hevc) && frames::nal_size(t) == 0 {
-        let sets = key_sets(input, source, keys)?;
-        t.private = record(&codec, &sets)?;
-        return Some(Form::Lengths);
-    }
-    if codec == Codec::Aac && *first.first()? == 255 && first.get(1)? >> 1 & 0x7b == 0x78 {
-        let rate = (first.get(2)? >> 2 & 15) as usize;
-        let channels = (first[2] as usize & 1) << 2 | (*first.get(3)? >> 6) as usize;
-        t.private = boxes::aac(rate, channels);
-        return Some(Form::Bare);
-    }
-    Some(Form::Plain)
-}
-/// The track as it will be described in the new file.
-fn target(s: &mut Stretch, i: usize, header: (&Front, Shape), size: [usize; 2]) -> Option<Target> {
-    let (front, shape) = header;
-    let (input, t) = (&mut s.input, &s.layout.tracks[i]);
-    let raw = front.raw.get(i).map(|r| &r.1[..]).filter(|r| !r.is_empty());
-    let codec = t.codec.clone();
-    if let (Shape::Matroska, Some(raw)) = (shape, raw) {
-        return Some(Target {
-            entry: raw.to_vec(),
-            form: Form::Raw,
-            codec,
-        });
-    }
-    let list = s.clips.iter().flat_map(|c| &c.lists[i]);
-    let keys: Vec<Packet> = list.filter(|p| p.key).take(8).copied().collect();
-    let first = t.data(input, keys.first()?)?;
-    let mut t = Track {
-        packets: vec![],
-        joined: None,
-        ..t.clone()
-    };
-    if shows(&t) {
-        t.size = size
-    }
-    let form = packet_form(&mut t, &first, &keys, (&s.layout.tracks[i], input))?;
-    Some(Target {
-        entry: matroska::entry(&t, &first, raw)?,
-        form,
-        codec,
-    })
-}
+use target::Target;
 fn keep_primary(all: &mut Vec<(Range<u64>, Stretch)>) -> Result<[usize; 2], String> {
     // Pieces of other files look different and are shorter.
     let mut sums: Vec<((String, [usize; 2]), f64)> = vec![];
@@ -261,20 +45,7 @@ fn keep_primary(all: &mut Vec<(Range<u64>, Stretch)>) -> Result<[usize; 2], Stri
     });
     Ok(own.1)
 }
-mod matching;
-mod selection;
-use matching::{data, name, pairs, partners, second};
 impl Job<'_> {
-    fn stretch(&self, range: &Range<u64>, front: &Front, shape: Shape) -> Option<Stretch> {
-        let mut input = Joint::open(self.path, &front.bytes, range.clone())?;
-        let layout = parse(&mut input, shape)?;
-        let clips = cut(&mut input, &layout, shape, range.end >= self.map.len)?;
-        Some(Stretch {
-            input,
-            layout,
-            clips,
-        })
-    }
     /// Find a header with which the packets can be used.
     fn header(
         &mut self,
@@ -406,24 +177,4 @@ impl Job<'_> {
         self.finish_audio(file, &out, &total, packets)?;
         Ok((out, self.describe(&total, "")))
     }
-}
-#[test]
-fn sound_of_another_file_is_left_out() {
-    let row = |start: f64, count: usize| {
-        (0..count).map(move |i| Packet::new(0, 10, start + i as f64 * 0.02))
-    };
-    let list: Vec<Packet> = row(3., 20).chain(row(1., 200)).chain(row(9., 30)).collect();
-    let kept = single(list);
-    assert_eq!(kept.len(), 230);
-    assert!(kept.windows(2).all(|w| w[0].time < w[1].time));
-}
-#[test]
-fn foreign_clocks_do_not_leave_gaps() {
-    let times = (0..5)
-        .map(|i| i as f64 * 0.04)
-        .chain((0..50).map(|i| 90. + i as f64 * 0.04));
-    let mut list: Vec<Packet> = times.map(|t| Packet::new(0, 10, t)).collect();
-    close(&mut list, 0.04);
-    assert!((list[0].time - 89.8).abs() < 1e-6, "{}", list[0].time);
-    assert!((list[54].time - 91.96).abs() < 1e-6);
 }

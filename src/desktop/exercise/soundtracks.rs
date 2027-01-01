@@ -1,5 +1,15 @@
 //! Exercise audio delay, pause, crossfades and live track changes.
-use super::*;
+use crate::{
+    Player,
+    desktop::{Action, view},
+};
+use bear_player::font::Font;
+use sdl2::{keyboard::Keycode as K, render::WindowCanvas};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 pub(super) fn run(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
     let wave = song(dir);

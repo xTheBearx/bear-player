@@ -132,8 +132,8 @@ fn switch_hit_areas_and_pill_interpolate_unequal_widths() {
 fn layout_labels_share_the_side_panel_baseline_and_balance_the_icon() {
     let font = crate::ui_type::regular().unwrap();
     assert_eq!(TEXT, 12.);
-    for scale in [1., 1.25, 1.5, 2.] {
-        zoom::with(scale, || {
+    for percent in zoom::SIZES {
+        zoom::with(percent as f32 / 100., || {
             for name in ["Split", "Cinema", "Compact"] {
                 let n = measure(&font, name, TEXT);
                 let width = content_width(n, true) + 2 * PADDING;

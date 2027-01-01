@@ -1,53 +1,18 @@
 //! Reserve at most two pending surface leases for local hardware playback.
 
-use super::*;
+use super::slots::{Slot, Slots};
+use super::{Playback, Wish};
+use bear_player::Card;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
-const CAPACITY: usize = 2;
 const WAIT: Duration = if cfg!(windows) {
     Duration::from_millis(100)
 } else {
     Duration::ZERO
 };
-
-/// Only the decoder receives. Dropping a queued picture returns its token
-/// without needing the decoder lock, even during cancellation or shutdown.
-pub(super) struct Slots {
-    free: Mutex<Receiver<()>>,
-    back: SyncSender<()>,
-}
-
-impl Default for Slots {
-    fn default() -> Self {
-        let (back, free) = mpsc::sync_channel(CAPACITY);
-        for _ in 0..CAPACITY {
-            back.try_send(()).unwrap();
-        }
-        Self {
-            free: Mutex::new(free),
-            back,
-        }
-    }
-}
-
-pub(super) struct Slot(SyncSender<()>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let _ = self.0.try_send(());
-    }
-}
-
-impl Slots {
-    fn take(&self, timeout: Duration) -> Option<Slot> {
-        let free = self.free.lock().unwrap();
-        if timeout.is_zero() {
-            free.try_recv().ok()?;
-        } else {
-            free.recv_timeout(timeout).ok()?;
-        }
-        Some(Slot(self.back.clone()))
-    }
-}
 
 impl Wish {
     fn pool(&self, live: bool) -> Option<Arc<Slots>> {
@@ -95,6 +60,9 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{Description, Image};
+    use bear_player::Media;
+    use std::sync::mpsc;
 
     #[test]
     fn sharing_is_local_opt_in_and_import_failure_survives_seek() {

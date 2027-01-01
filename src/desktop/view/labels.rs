@@ -1,5 +1,5 @@
 //! Menu row data and text layout shared by menu builders and views.
-use crate::desktop::{Action, Menu, zoom};
+use crate::desktop::{Action, Menu};
 use bear_player::font::Font;
 
 pub(super) type Row = (String, Action, bool);
@@ -23,13 +23,13 @@ pub(super) fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut used = 0;
     for word in s.split_inclusive(' ').take(2000) {
-        let n = zoom::width(f, word.chars(), px);
+        let n = crate::ui_type::width(f, word.chars(), px);
         if used > 0 && used + n > width {
             lines.push(String::new());
             used = 0
         }
         for ch in word.chars() {
-            let n = zoom::width(f, std::iter::once(ch), px);
+            let n = crate::ui_type::width(f, std::iter::once(ch), px);
             if used + n > width {
                 lines.push(String::new());
                 used = 0

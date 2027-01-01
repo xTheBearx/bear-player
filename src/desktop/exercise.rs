@@ -1,9 +1,24 @@
 //! Exercise interactive desktop controls under the dummy SDL drivers.
 
-use super::*;
-use std::path::Path;
+use super::{
+    Action, Desktop, Layout, Menu, awake, bindings, captions, choices, filename, files, gallery,
+    integration, library, mend, modal, picture, playlist as queue, preferences, session, sidecars,
+    storage, view,
+};
+use crate::Player;
+use bear_player::{
+    font::Font,
+    text::{extension, playlist},
+};
+use sdl2::{keyboard::Keycode as K, render::WindowCanvas};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 mod display;
+mod input;
 mod slides;
 mod snapshot;
 mod soundtracks;
@@ -109,13 +124,6 @@ fn playback(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &Path) {
     storage::tests::exercise(p, c);
     sidecars::exercise(p, dir, c);
     mend::exercise(p, c, font);
-}
-
-fn press(p: &mut Player, c: &mut WindowCanvas, test: &dyn Fn(&Action) -> bool) {
-    let area = p.ui.buttons.iter().rev().find(|b| test(&b.1)).unwrap().0;
-    let action = p.hit(area.center().x, area.center().y).unwrap();
-    assert!(test(&action));
-    p.action(action, c).unwrap()
 }
 
 fn double_speed(dir: &Path, mut faster: Vec<u8>) -> PathBuf {
@@ -303,7 +311,7 @@ fn slideshow(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &Path) {
     slides::exercise(p, c, font, dir);
     let films = ["a", "b", "c"].map(|n| dir.join(format!("{n}.y4m")));
     library::exercise(p, c, font, films.to_vec());
-    playlist::exercise(p, c, font, dir);
+    queue::exercise(p, c, font, dir);
     p.clear();
     p.ui = Desktop::default();
 }

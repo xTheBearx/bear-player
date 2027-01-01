@@ -122,23 +122,6 @@ pub(crate) fn active() -> Option<()> {
         (!flag.as_ref().is_some_and(|v| v.load(Ordering::Relaxed))).then_some(())
     })
 }
-/// Open a playback source with a zero-based audio track and a shared
-/// cancellation flag. Setting the flag requests cancellation at the next
-/// checkpoint. Open, decoding and cancellation failures return a message.
-pub fn open_interruptible(
-    path: &Path,
-    track: usize,
-    cancel: Arc<AtomicBool>,
-) -> Result<crate::Media, String> {
-    interruptible(cancel, || {
-        if !crate::network::remote(path) {
-            // A title of a disc seems to lie in the file of its tables.
-            let table = path.parent().filter(|p| p.is_file());
-            crate::system::open(table.unwrap_or(path)).map_err(|e| e.to_string())?;
-        }
-        crate::Media::playback_soon(path, track)
-    })
-}
 pub(crate) fn interruptible<T>(
     cancel: Arc<AtomicBool>,
     run: impl FnOnce() -> Result<T, String>,
@@ -250,12 +233,4 @@ fn first_success_wins() {
     let r = race(3, 4, || (), |_, i| Err::<(), _>(i));
     assert_eq!(r, Err(vec![Some(0), Some(1), Some(2)]));
     assert_eq!(share(5, 2, || 1, |s, i| *s + i), Some(vec![1, 2, 3, 4, 5]));
-}
-#[test]
-fn cancellation_is_scoped() {
-    let err = open_interruptible(Path::new("missing"), 0, Arc::new(AtomicBool::new(true)))
-        .err()
-        .unwrap();
-    assert_eq!(err, "Open cancelled");
-    assert!(active().is_some());
 }

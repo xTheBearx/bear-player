@@ -1,6 +1,11 @@
 // Check the staged bytes of repairs without a container before publishing.
-use super::*;
-use crate::repair::{RepairStats, Total};
+use crate::{
+    demux::{Codec, Input, frames},
+    index,
+    repair::{Job, RepairStats, STOP, Total, depth, scan::Shape},
+};
+use std::{io, ops::Range, path::Path};
+
 use std::fmt::Display;
 use tempfile::NamedTempFile as Staged;
 

@@ -9,8 +9,10 @@ mod engine;
 mod isolation;
 mod output;
 mod playback_failure;
+mod texture;
 mod transition;
 mod ui_type;
+use texture::upload;
 use ui_type::label;
 #[path = "main/shortcuts.rs"]
 mod shortcuts;
@@ -324,16 +326,6 @@ impl Player {
 fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
     c.set_draw_color(col);
     let _ = c.fill_rect(desktop::zoom::area(r));
-}
-/// Give a whole picture to the graphics card. SDL reads as much as the size of
-/// the texture says, so the data must not be shorter.
-fn upload(tex: &mut sdl2::render::Texture, data: &[u8], line: usize) -> Result<(), String> {
-    let q = tex.query();
-    let bytes = q.width as usize * q.format.byte_size_per_pixel();
-    if line < bytes || data.len() < line * q.height as usize {
-        return Err("The picture does not have its size".into());
-    }
-    tex.update(None, data, line).map_err(|e| e.to_string())
 }
 fn clock(t: f64) -> String {
     let n = t as usize;

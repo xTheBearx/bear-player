@@ -9,10 +9,13 @@ mod pictures;
 mod playback;
 mod producer;
 mod slides;
+#[cfg(any(windows, target_os = "linux"))]
+mod slots;
 mod startup;
 #[cfg(test)]
 #[path = "../tests/photos/mod.rs"]
 pub(crate) mod test_photos;
+mod validation;
 pub use slides::SLIDE_SECONDS;
 pub(crate) use startup::{Ahead, Loader};
 #[cfg(test)]
@@ -25,7 +28,6 @@ use bear_player::{
 };
 use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
 pub(crate) use metadata::{for_export, for_preview};
-use producer::planes;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
     Arc, Mutex,
@@ -37,6 +39,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+use validation::planes;
 type OpenResult = Result<Playback, String>;
 struct Request {
     /// An explicit foreground grant, never inherited by auxiliary readers.
@@ -58,7 +61,7 @@ struct Wish {
     #[cfg(any(windows, target_os = "linux"))]
     direct: bool,
     #[cfg(any(windows, target_os = "linux"))]
-    slots: Option<Arc<direct::Slots>>,
+    slots: Option<Arc<slots::Slots>>,
     /// The one that decodes.
     device: Option<String>,
 }
@@ -68,7 +71,7 @@ struct Image {
     direct: Option<bear_player::DirectFrame>,
     // Released when the image leaves the queue or the seek is cancelled.
     #[cfg(any(windows, target_os = "linux"))]
-    _slot: Option<direct::Slot>,
+    _slot: Option<slots::Slot>,
     info: Option<Arc<bear_player::FrameInfo>>,
     index: usize,
     field: Option<usize>,

@@ -1,8 +1,13 @@
 //! Embedded desktop faces, glyph fallback, measurement and line fitting.
 
-use super::*;
-use desktop::zoom;
-use std::{borrow::Cow, sync::OnceLock};
+use crate::{desktop::zoom, texture::upload};
+use bear_player::font::Font;
+use sdl2::{
+    pixels::{Color, PixelFormatEnum},
+    rect::Rect,
+    render::WindowCanvas,
+};
+use std::{borrow::Cow, fs, sync::OnceLock};
 
 const BODY: &[u8] = include_bytes!("../data/fonts/Inter-400.ttf");
 const EMPHASIS: &[u8] = include_bytes!("../data/fonts/Inter-600.ttf");
@@ -57,7 +62,7 @@ pub(crate) fn prepare() {
     FALLBACK.get_or_init(alternatives);
 }
 
-pub(crate) fn for_letter(f: &Font, ch: char) -> &Font {
+fn for_letter(f: &Font, ch: char) -> &Font {
     if f.has_glyph(ch) {
         return f;
     }
@@ -65,6 +70,18 @@ pub(crate) fn for_letter(f: &Font, ch: char) -> &Font {
         .get()
         .and_then(|faces| faces.iter().find(|g| g.has_glyph(ch)))
         .unwrap_or(f)
+}
+
+/// How far a letter moves the pen, in pixels.
+pub(crate) fn advance(m: &bear_player::font::Metrics) -> i32 {
+    m.advance_width.round() as i32
+}
+/// Width of a text in units.
+pub(crate) fn width(f: &Font, s: impl Iterator<Item = char>, size: f32) -> i32 {
+    let pixels: i32 = s
+        .map(|ch| advance(&for_letter(f, ch).metrics(ch, size * zoom::get())))
+        .sum();
+    (pixels as f32 / zoom::get()).ceil() as i32
 }
 
 struct Line<'a> {
@@ -76,7 +93,7 @@ struct Line<'a> {
 impl Line<'_> {
     fn advance(&self, ch: char) -> i32 {
         let f = for_letter(self.font, ch);
-        zoom::advance(&f.metrics(ch, self.size))
+        advance(&f.metrics(ch, self.size))
     }
 
     fn fit<'s>(&self, text: &'s str) -> Cow<'s, str> {
@@ -167,7 +184,7 @@ impl TextMask {
                 break;
             }
             self.glyph(pen, m, mask, col);
-            pen += zoom::advance(m);
+            pen += advance(m);
         }
     }
     fn copy(&self, c: &mut WindowCanvas, x: i32, y: i32) {
@@ -230,6 +247,25 @@ mod tests {
                 m.metrics(ch, 12.).advance_width,
                 m.metrics('0', 12.).advance_width
             );
+        }
+    }
+
+    #[test]
+    fn measured_units_fit_the_same_glyphs_at_fractional_zoom() {
+        let font = regular().unwrap();
+        let text = "Audio · Ω…";
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            zoom::with(scale, || {
+                let units = width(&font, text.chars(), 13.);
+                let line = Line {
+                    font: &font,
+                    size: 13. * scale,
+                    width: zoom::at(units),
+                };
+                assert_eq!(line.fit(text), text);
+                let pixels: i32 = text.chars().map(|ch| line.advance(ch)).sum();
+                assert_eq!(units, (pixels as f32 / scale).ceil() as i32);
+            });
         }
     }
 

@@ -1,6 +1,15 @@
 //! Match streams by packet layout and identify paired audio.
 
-use super::*;
+use super::{
+    formats::{Form, PICTURE, split},
+    headers::shows,
+    input::Stretch,
+    target::Target,
+};
+use crate::{
+    demux::{Codec, Packet},
+    mpeg4::Flavour,
+};
 
 pub(super) fn data(s: &mut Stretch, i: usize, p: &Packet, form: &Form) -> Option<Vec<u8>> {
     if let Form::Raw = form {

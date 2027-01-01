@@ -106,8 +106,8 @@ coefficient banks are under `src/generated/`. Their [calibration scripts
 and verification](WMA-TABLES.md) stay in scope.
 
 The [adoption measurements](MEASUREMENTS.md) compare the original source
-with the integrated change. They include the remaining Rust routines and
-their limits by location. The initial debug test run on Linux had 323 passes
+with the early integration. Their counts describe those older revisions.
+The initial debug test run on Linux had 323 passes
 and 22 ignored tests. Check ignored cases individually with the appropriate
 drivers in [DEVELOPMENT.md](../DEVELOPMENT.md). A passing baseline comparison
 does not certify coverage. The goals are 85% of changed code and 80% overall.
@@ -134,7 +134,7 @@ the ordinary unit run because an absent external input cannot prove a pass.
   files count every line over 80 columns. Shorten expressions and
   separate responsibilities as code changes. Preserve user messages, notices and reference tables.
 - Review files above 500 lines for ownership. The [large-file review][large]
-  records the reason and next split for every file above 1,000 lines.
+  records the original ownership decisions and later splits.
   Separate independent changes first. Keep related implementation blocks
   together where they maintain the same decoder state.
 - Keep established reader, transform and recovery routines in bitstream

@@ -30,6 +30,11 @@ SDL's dummy drivers.
 
 ## Workloads
 
+The wrapper instruments the player crate and the selected example
+programs with LLVM coverage and Rust optimization level 1. This keeps
+debug assertions enabled while reducing the cost of tracing decoder
+loops. The normal playback and repair deadlines still apply.
+
 Every run starts with the library and desktop unit tests. On Linux the
 default run adds all five workloads below. The other hosts run the last
 three by default. Each workload runs in a temporary directory.

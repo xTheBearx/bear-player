@@ -13,7 +13,7 @@ checker for current sizes. An entry here grants no exemption.
 - MPEG separates the slice, indexed reader and tests in `src/mpeg/`.
 - DVD menu composition lives in `src/dvd/buttons.rs`.
 - Opus splits framing, SILK parameters and hybrid resampling under
-  `src/opus/`. CELT remains a separate large module.
+  `src/opus/`. The later CELT split is described below.
 - VC-1 separates plane handling, picture syntax, field interpolation,
   reconstruction and frame handling under `src/vc1/`.
 

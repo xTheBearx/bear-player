@@ -229,6 +229,7 @@ impl Player {
         match a {
             Action::View(v) => {
                 self.ui.layout = v;
+                self.ui.follow_layout();
                 self.ui.facts &= v != Layout::Cinema;
                 self.ui.collapsed = v == Layout::Cinema
             }

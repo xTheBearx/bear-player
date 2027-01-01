@@ -3,16 +3,6 @@
 use super::*;
 use bear_player::Photo;
 
-/// The colours of a picture, unless it is RGB. What follows relies on the size
-/// of the picture, and the graphics card reads it without looking.
-pub(super) fn planes(pixels: &[u8], (w, h): (usize, usize)) -> Result<Option<Planes>, String> {
-    let planes = Planes::read(pixels, w, h);
-    if planes.is_none() && pixels.len() != w * h * 3 {
-        return Err("A picture does not have the size of the video".into());
-    }
-    Ok(planes)
-}
-
 const CHUNK_SAMPLES: usize = 4096;
 
 /// One seek within a file or within the current segment of a live stream.
@@ -68,7 +58,7 @@ impl Segment {
         media: &mut Media,
         frame: usize,
         wish: &Mutex<Wish>,
-        slot: direct::Slot,
+        slot: slots::Slot,
     ) -> Result<Image, String> {
         let direct = media.prepare_direct(frame)?;
         wish.lock().unwrap().device = media.decoding_device();

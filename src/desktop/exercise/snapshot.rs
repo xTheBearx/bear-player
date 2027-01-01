@@ -1,7 +1,14 @@
 //! Render the documentation screenshot through SDL using a chosen sample.
 
-use super::*;
-use std::path::Path;
+use crate::{
+    Player,
+    desktop::{look::Look, view, zoom},
+};
+use sdl2::{pixels::PixelFormatEnum, render::WindowCanvas};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn sample(p: &mut Player, path: PathBuf) {
     p.ui.history.look = Look::Dark;

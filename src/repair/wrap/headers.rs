@@ -1,6 +1,27 @@
 //! Read and validate container headers and identify truncated tracks.
 
-use super::*;
+use crate::{
+    binary::le,
+    containers::element,
+    demux::{Codec, Input, Layout, Track, avi, flv, mkv, number, raw, ts},
+    index,
+    repair::{depth, matroska, scan::Shape},
+};
+use std::path::Path;
+/// What stands before the packets of a file.
+#[derive(Clone, Default)]
+pub(super) struct Front {
+    pub(super) bytes: Vec<u8>,
+    /// The descriptions of the tracks as they are in the file, with the number
+    /// of each in a Matroska file.
+    pub(super) raw: Vec<(usize, Vec<u8>)>,
+    /// Pictures per second of the streams of an AVI file.
+    pub(super) rates: Vec<f64>,
+    /// Some streams have no description.
+    pub(super) partial: bool,
+    /// Guesses belong to one proposed header and one stream within it.
+    pub(super) inferred: Vec<(usize, depth::State)>,
+}
 
 fn track_list(list: &[u8], web: bool, info: &[u8]) -> Option<Front> {
     let raw: Vec<_> = mkv::entries(list)

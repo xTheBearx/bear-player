@@ -1,5 +1,23 @@
 //! Infer missing track descriptions and rebuild the corresponding container headers.
-use super::*;
+use super::{
+    headers::{FLASH, Front, avi_header},
+    pictures, preview,
+    streams::{Lost, streams},
+};
+use crate::{
+    aac,
+    binary::{le, short},
+    demux::{Codec, Input, Track, avi, frames, mkv},
+    index,
+    mpeg4::Flavour,
+    repair::{
+        Job, boxes, clips, depth, guess, matroska,
+        sample::{self, Sample},
+        scan::Shape,
+        sound,
+    },
+};
+
 /// Recognise a stream by its packets.
 fn describe(
     input: &mut Input,

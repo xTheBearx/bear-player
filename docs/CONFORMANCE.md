@@ -6,6 +6,37 @@ what changed from the evidence needed to sign it off. Every outstanding
 finding still counts. The [original adoption measurements](MEASUREMENTS.md)
 describe a different revision.
 
+## Compliance branch verification
+
+At the [source checkpoint][clean] the Bear Design checker scanned 1,041
+files with zero required findings, recommendations or advisories. It
+matched no baseline entries. Repeated lines accounted for 1.714% of the
+source. The project uses 100 columns for Rust and 80 for other languages.
+See [quality checks](QUALITY.md) to reproduce the check and
+[module dependencies](MODULES.md) for separate Rust graph findings.
+
+At the [media checkpoint][media] all 100 repair cases passed with both
+extra encoders available. The comparison with the previous player matched
+128 results across 32 encodes. For each encode it checked the original,
+the header alone, a truncated file and a damaged file. Results include
+rejections, metadata, pixel bytes and audio samples. These checks were
+run on Linux x86-64. They do not exercise other desktop environments.
+
+Split, Cinema and Compact now form one option group. The [updated
+capture](images/player-dark.png) shows the same 12 px body text as Queue
+and Details. The tests check the combined width of each icon and label,
+the text baseline and the selected indicator at different widths.
+All seven zoom settings have boundary tests. A dummy SDL playback test
+switches from Split to Cinema using Ctrl+2, checks Enter and Space
+before repaint, moves to Compact with Right and tabs to Details.
+
+The release candidate predates these changes. Its installer builds do
+not validate this branch. The [native matrix](#native-verification-matrix)
+still requires physical desktop, accessibility and installer checks.
+
+[clean]: https://github.com/xTheBearx/bear-player/commit/2f0521ec37cfdaf56a2bb80c792483b95a16a982
+[media]: https://github.com/xTheBearx/bear-player/commit/e53756fc505accf955e6f7753bdda19140a4a8f0
+
 ## Initial design branch verification
 
 The [combined branch][tested] includes [the upstream license update][base].
@@ -78,8 +109,8 @@ These measurements cover the library and desktop test binaries only.
 [coverage]: COVERAGE.md
 [measured]: https://github.com/xTheBearx/bear-player/commit/68ce6741e1b643abb32b7a275893cd7b61669924
 
-FFmpeg lacked the OpenH264 and Kvazaar encoders. Two cases for each
-remain outstanding. The private D-Bus socket was denied. Docker was
+FFmpeg lacked the OpenH264 and Kvazaar encoders in this run. All four
+cases passed at the later media checkpoint. The private D-Bus socket was denied. Docker was
 unavailable for the old Linux package and distribution checks, and Wine
 was unavailable for the two Windows execution checks. The [native
 matrix](#native-verification-matrix) is still open.
@@ -138,15 +169,15 @@ matrix](#native-verification-matrix) is still open.
 | ID | Change | Remaining evidence |
 |---|---|---|
 | 32 | Pin Bear Design, remove source and lint allowances and enforce raw results. | Recheck the exact merge tree. |
-| 33 | Split AC-3 block stages, HEVC shape search, DVD menu decoding and AV1 restoration. | Complexity and nesting still exceed limits elsewhere. |
-| 34 | Group inputs and extract stages for desktop and codec operations. | More long functions and parameter lists remain. |
-| 35 | Separate rendering, input, playback, codec indexing, reconstruction and tests. | Complete remaining [module splits](LARGE-FILES.md). |
-| 36 | Shorten changed expressions and preserve generated license text. | Many lines still exceed 80 columns. |
+| 33 | Split AC-3 block stages, HEVC shape search, DVD menu decoding and AV1 restoration. | Complexity and nesting passed at the source checkpoint. |
+| 34 | Group inputs and extract stages for desktop and codec operations. | Function length and parameter counts passed at the source checkpoint. |
+| 35 | Separate rendering, input, playback, codec indexing, reconstruction and tests. | Review the [completed splits](LARGE-FILES.md) and their call sites. |
+| 36 | Shorten changed expressions and preserve generated license text. | The source checkpoint meets the 100-column Rust and 80-column non-Rust limits. |
 | 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Remove remaining Clippy warnings and local allowances. |
 | 38 | Document library exports and add executable examples. | Rustdoc passed with missing documentation denied. Two executable examples passed. |
 | 39 | Separate desktop event, storage, presentation and update responsibilities. | Review [cyclic module groups](MODULES.md) and controller coupling. |
 | 40 | Apply the registered white mark on rounded orange and preserve transparent corners. | Check the installed shortcuts and taskbar at multiple sizes. |
-| 41 | Add a dark SDL capture and link the current guide and limits. | Retake after visible changes and verify links. |
+| 41 | Add a dark SDL capture and link the current guide and limits. | Retaken with the centered layout selector. |
 | 42 | Move long references and measurements. Add decisions, templates and release fragments. | Review the generated [map](CODE-MAP.md). |
 | 43 | Specify checkout rules and verify generated files. | Compare native Windows and Linux worktrees. |
 | 44 | Keep changes on topic branches with a documented local gate. | Complete independent review and compare the combined tree before merging. |

@@ -1,5 +1,16 @@
 //! Prefer a usable original header, then a matching nearby file, then inferred settings.
-use super::*;
+use super::{
+    headers::{Front, front, healthy},
+    input::Joint,
+    invent::invent,
+    pictures,
+};
+use crate::{
+    index,
+    repair::{Job, near, scan::Shape},
+};
+use std::{ops::Range, path::Path};
+
 pub(super) struct Search<'a> {
     shape: Shape,
     list: &'a [Range<u64>],

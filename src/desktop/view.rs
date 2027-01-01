@@ -199,7 +199,7 @@ impl<'a> Surface<'a> {
     }
 }
 fn measure(f: &Font, s: &str, px: f32) -> i32 {
-    zoom::width(f, s.chars().take(300), px)
+    crate::ui_type::width(f, s.chars().take(300), px)
 }
 fn playback_diagnostics(p: &Player, m: &Playback) -> String {
     format!(

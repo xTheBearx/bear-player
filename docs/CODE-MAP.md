@@ -358,6 +358,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
 | [`src/desktop/exercise/display.rs`](../src/desktop/exercise/display.rs) | Check layouts, fullscreen controls, menu hit targets and overlays. |
+| [`src/desktop/exercise/input.rs`](../src/desktop/exercise/input.rs) | Activate a drawn control through the same hit test used for clicks. |
 | [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
 | [`src/desktop/exercise/snapshot.rs`](../src/desktop/exercise/snapshot.rs) | Render the documentation screenshot through SDL using a chosen sample. |
 | [`src/desktop/exercise/soundtracks.rs`](../src/desktop/exercise/soundtracks.rs) | Exercise audio delay, pause, crossfades and live track changes. |
@@ -383,6 +384,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/library/queue_tests.rs`](../src/desktop/library/queue_tests.rs) | Exercise queue tabs, side menus, bookmark history and unsaved exits. |
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
 | [`src/desktop/linux/bus.rs`](../src/desktop/linux/bus.rs) | Drive MPRIS notifications and track changes of desktop tray ownership. |
+| [`src/desktop/linux/desk.rs`](../src/desktop/linux/desk.rs) | Share playback state and queued commands between the SDL and D-Bus threads. |
 | [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
 | [`src/desktop/look/icons/geometry.rs`](../src/desktop/look/icons/geometry.rs) | Logical paths shared by icon painting and stroke coverage tests. |
 | [`src/desktop/look/icons/stroke.rs`](../src/desktop/look/icons/stroke.rs) | Cache pixel coverage, leaving theme and pressed-state ink to draw time. |
@@ -548,8 +550,10 @@ changing an opening description. Edit the source for changes below.
 | [`src/engine/playback.rs`](../src/engine/playback.rs) | Set up playback and run the local decoder on a single worker thread. |
 | [`src/engine/producer.rs`](../src/engine/producer.rs) | Produce pictures and PCM for local playback and worker requests. |
 | [`src/engine/slides.rs`](../src/engine/slides.rs) | Keep still-image timing independent of the decoder and video speed. |
+| [`src/engine/slots.rs`](../src/engine/slots.rs) | Recycle bounded hardware surface leases independently of the decoder lock. |
 | [`src/engine/startup.rs`](../src/engine/startup.rs) | Coalesce foreground opens and prepare adjacent stills off the SDL thread. |
 | [`src/engine/tests.rs`](../src/engine/tests.rs) | Exercise seeking, stalled playback and live streams. |
+| [`src/engine/validation.rs`](../src/engine/validation.rs) | Validate decoded picture storage before either playback path presents it. |
 | [`src/engine.rs`](../src/engine.rs) | SDL stays on the main thread. |
 | [`src/ffv1/setup.rs`](../src/ffv1/setup.rs) | FFV1 setup headers and adaptive quantization tables. |
 | [`src/ffv1/slice.rs`](../src/ffv1/slice.rs) | Decode the entropy-coded rows and reconstruct each independent FFV1 slice. |
@@ -808,6 +812,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/wrap/bare.rs`](../src/repair/wrap/bare.rs) | Check the staged bytes of repairs without a container before publishing. |
 | [`src/repair/wrap/formats.rs`](../src/repair/wrap/formats.rs) | Read MPEG-4 Part 2 and packet format descriptions. |
 | [`src/repair/wrap/headers.rs`](../src/repair/wrap/headers.rs) | Read and validate container headers and identify truncated tracks. |
+| [`src/repair/wrap/input.rs`](../src/repair/wrap/input.rs) | Read a recovered range behind its proposed header. |
 | [`src/repair/wrap/invent.rs`](../src/repair/wrap/invent.rs) | Infer missing track descriptions and rebuild the corresponding container headers. |
 | [`src/repair/wrap/matching.rs`](../src/repair/wrap/matching.rs) | Match streams by packet layout and identify paired audio. |
 | [`src/repair/wrap/output.rs`](../src/repair/wrap/output.rs) | Keep the selected track's HEVC decision with both Matroska writers. |
@@ -816,6 +821,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/wrap/segments.rs`](../src/repair/wrap/segments.rs) | Split damaged timelines, verify picture settings and rebase tracks in each clip. |
 | [`src/repair/wrap/selection.rs`](../src/repair/wrap/selection.rs) | Prefer a usable original header, then a matching nearby file, then inferred settings. |
 | [`src/repair/wrap/streams.rs`](../src/repair/wrap/streams.rs) | Collect packet locations and timestamps when original stream headers are absent. |
+| [`src/repair/wrap/target.rs`](../src/repair/wrap/target.rs) | Describe the selected tracks for the recovered Matroska file. |
 | [`src/repair/wrap.rs`](../src/repair/wrap.rs) | Collect what is left of files that mark their packets: transport and program streams, Matroska, AVI and Flash files, and bare streams. |
 | [`src/repair.rs`](../src/repair.rs) | Give a movie file whose index was never written a new one, and collect what is left of a file that was damaged in other ways. |
 | [`src/rtcp.rs`](../src/rtcp.rs) | RFC 3550 sections 6.4 and 6.5. |
@@ -841,6 +847,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/surround.rs`](../src/surround.rs) | Decoded sound: a stereo mix, and next to it the channels of the file where it has more than two. |
 | [`src/system.rs`](../src/system.rs) | What a file from a stranger must not reach: programs and libraries that lie beside it, other computers, devices, and all of the memory. |
 | [`src/text.rs`](../src/text.rs) | Parse subtitle cues, styles and local or remote playlist entries. |
+| [`src/texture.rs`](../src/texture.rs) | Validate the source pitch and buffer before uploading an SDL texture. |
 | [`src/theora/coefficients.rs`](../src/theora/coefficients.rs) | Coefficient run decoding and DC prediction. |
 | [`src/theora/motion.rs`](../src/theora/motion.rs) | Macroblock layout, motion modes and vector reconstruction. |
 | [`src/theora/rebuild.rs`](../src/theora/rebuild.rs) | Motion compensation, inverse transform and filtering. |

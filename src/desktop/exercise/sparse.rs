@@ -1,5 +1,11 @@
 //! Seek across the four GiB boundary in sparse audio and video files.
-use super::*;
+use crate::Player;
+use sdl2::keyboard::Keycode as K;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use std::io::{Seek, SeekFrom, Write};
 

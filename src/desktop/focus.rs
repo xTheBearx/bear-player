@@ -114,10 +114,24 @@ impl Desktop {
         self.buttons.get(self.active_index()?).copied()
     }
 
+    // A shortcut may change the selection before the next frame. Keep the
+    // group's single Tab stop in sync without taking focus from other controls.
+    pub(super) fn follow_layout(&mut self) {
+        if self.menu.is_some() || !matches!(self.focused_control(), Some((_, A::View(_)))) {
+            return;
+        }
+        self.keyboard.main = self
+            .buttons
+            .iter()
+            .position(|(_, a)| matches!(a, A::View(layout) if *layout == self.layout));
+    }
+
     pub(super) fn refresh_focus(&mut self) {
         if self.keyboard.owner == self.menu {
             return;
         }
+        // When a menu closes, the toolbar is available again.
+        self.follow_layout();
         self.keyboard.owner = self.menu;
         self.keyboard.consent = None;
         let start = match self.menu {
@@ -276,4 +290,54 @@ fn decoder_starts_on_cancel_and_moves_both_ways() {
     }
     ui.buttons.pop();
     assert_eq!(ui.choose_index(&ui.stops(), false), Some(0));
+}
+
+#[cfg(test)]
+fn layout_toolbar() -> Desktop {
+    let area = Rect::new(0, 0, 90, 23);
+    Desktop {
+        buttons: vec![
+            (area, A::Menu(Menu::View)),
+            (area, A::View(Layout::Split)),
+            (area, A::View(Layout::Cinema)),
+            (area, A::View(Layout::Compact)),
+            (area, A::Details),
+        ],
+        ..Desktop::default()
+    }
+}
+
+#[test]
+fn layout_shortcut_keeps_the_selected_tab_stop_and_arrow_origin() {
+    let mut ui = layout_toolbar();
+    ui.set_cursor(Some(1));
+    ui.layout = Layout::Cinema;
+    ui.follow_layout();
+    assert_eq!(ui.active_index(), Some(2));
+    assert_eq!(ui.stops(), [0, 2, 4]);
+    assert_eq!(ui.choose_index(&ui.stops(), false), Some(4));
+    assert_eq!(ui.choose_index(&ui.stops(), true), Some(0));
+    let next = ui.change_group(A::View(ui.layout), false);
+    assert!(matches!(next, Some(A::View(Layout::Compact))));
+}
+
+#[test]
+fn layout_shortcut_preserves_unrelated_focus_and_resumes_after_menus() {
+    let mut ui = layout_toolbar();
+    for cursor in [None, Some(0)] {
+        ui.set_cursor(cursor);
+        ui.follow_layout();
+        assert_eq!(ui.active_index(), cursor);
+    }
+    ui.set_cursor(Some(1));
+    ui.menu = Some(Menu::View);
+    ui.input_owner = ui.menu;
+    ui.refresh_focus();
+    ui.layout = Layout::Compact;
+    ui.menu = None;
+    ui.follow_layout();
+    assert_eq!(ui.active_index(), None);
+    ui.input_owner = None;
+    ui.refresh_focus();
+    assert_eq!(ui.active_index(), Some(3));
 }

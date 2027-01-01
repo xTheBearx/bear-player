@@ -1,5 +1,25 @@
 //! Collect packet locations and timestamps when original stream headers are absent.
-use super::*;
+use crate::{
+    binary::le,
+    containers,
+    demux::{Codec, Input, Track, mkv, number},
+    index,
+    repair::scan::Shape,
+};
+use std::ops::Range;
+/// The packets of a stream without a description.
+pub(super) struct Lost {
+    pub(super) id: usize,
+    pub(super) list: Vec<Range<u64>>,
+    /// Times of the first and the last packet, if the file has any.
+    pub(super) times: [f64; 2],
+    pub(super) track: Track,
+    /// How long the packets last, if they tell.
+    pub(super) seconds: f64,
+    /// The description from a damaged header.
+    pub(super) form: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Collection {
     out: Vec<Lost>,

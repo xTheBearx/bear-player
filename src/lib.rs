@@ -72,7 +72,7 @@ mod vp6;
 mod vp8;
 mod vp9;
 mod vvc;
-pub use index::{open_interruptible, set_index_directory};
+pub use index::set_index_directory;
 mod mc;
 mod mdct;
 mod mix;
@@ -143,6 +143,36 @@ mod wmv;
 pub use timing::Timeline;
 mod inspection;
 pub use inspection::{BlockInfo, FrameInfo};
+
+/// Open a playback source with a zero-based audio track and a shared
+/// cancellation flag. Setting the flag requests cancellation at the next
+/// checkpoint. Open, decoding and cancellation failures return a message.
+pub fn open_interruptible(
+    path: &std::path::Path,
+    track: usize,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Media, String> {
+    index::interruptible(cancel, || {
+        if !network::remote(path) {
+            // A title of a disc seems to lie in the file of its tables.
+            let table = path.parent().filter(|p| p.is_file());
+            system::open(table.unwrap_or(path)).map_err(|e| e.to_string())?;
+        }
+        Media::playback_soon(path, track)
+    })
+}
+
+#[test]
+fn cancellation_is_scoped() {
+    use std::path::Path;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let err = open_interruptible(Path::new("missing"), 0, Arc::new(AtomicBool::new(true)))
+        .err()
+        .unwrap();
+    assert_eq!(err, "Open cancelled");
+    assert!(index::active().is_some());
+}
+
 /// Decoded media and its playback state. Streaming sources can retain open
 /// files and decoders. Use the playback methods to load data beyond the
 /// buffered frames and samples.

@@ -53,7 +53,7 @@ impl Bar<'_> {
         (x, room): (i32, i32),
         stops: &mut Vec<(i32, usize)>,
     ) -> &'a str {
-        let width = |c| zoom::advance(&self.f.metrics(c, TEXT * zoom::get()));
+        let width = |c| crate::ui_type::advance(&self.f.metrics(c, TEXT * zoom::get()));
         let room = zoom::at(room);
         let first = begin(&s[..caret], room, width);
         stops.clear();
