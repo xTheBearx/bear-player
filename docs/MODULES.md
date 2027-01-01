@@ -19,10 +19,10 @@ Cycles remain review findings. Inspect `coverage` for omissions.
 
 ## Compliance branch findings
 
-The latest scan followed 20,856 references in 947 Rust files. It found
-1,014 logical modules and 2,923 distinct directed edges. Every visited
+The latest scan followed 21,244 references in 954 Rust files. It found
+1,021 logical modules and 2,947 distinct directed edges. Every visited
 file parsed. Two groups still contain cycles, involving 289 library and
-104 desktop modules. Dropping wildcard imports and paths inferred from
+107 desktop modules. Dropping wildcard imports and paths inferred from
 them leaves one group of 164 library modules. Both results are useful
 for review. The full graph counts against the standard.
 
@@ -115,5 +115,5 @@ player mutation on the event thread when moving work between modules.
   expand macros. Missing edges and apparent cycles are both possible.
 - At the reviewed revision, every visited file parsed. The three generated
   WMA tables loaded by `include!` are listed as unvisited. The report groups
-  15,383 external or unresolved paths by their first segment. These include
+  15,720 external or unresolved paths by their first segment. These include
   standard-library names and associated functions on types.

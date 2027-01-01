@@ -9,9 +9,9 @@ describe a different revision.
 ## Compliance branch verification
 
 The compliance branch uses the project limit of 100 columns for
-Rust and 80 for other languages. The Bear Design checker scanned 1,075
+Rust and 80 for other languages. The Bear Design checker scanned 1,082
 files with no required findings, recommendations, advisories or baseline
-matches. Repeated lines accounted for 1.725% of the source. See
+matches. Repeated lines accounted for 1.714% of the source. See
 [quality checks](QUALITY.md) for reproduction and [module
 dependencies](MODULES.md) for the separate Rust graph findings.
 
@@ -19,8 +19,8 @@ dependencies](MODULES.md) for the separate Rust graph findings.
 |---|---|
 | Clippy 0.1.101 on all targets | Zero diagnostics |
 | Python | 166 passed, including coverage and workload checks |
-| Rust debug and release | 1,034 passed and 31 ignored in each build, including two passing documentation examples. |
-| Desktop | 282 regular tests passed. All seven worker tests passed separately in debug and release builds. |
+| Rust debug and release | 1,057 passed and 31 ignored in each build, including two passing documentation examples. |
+| Desktop | 305 regular tests passed. All seven worker tests passed separately in debug and release builds. |
 | Formatting, code map, Rustdoc, notices and icons | Passed |
 | Windows x64 | MinGW built the GUI executable and checked the test targets |
 | Linux ARM64 | The library cross-check passed |
@@ -28,6 +28,13 @@ dependencies](MODULES.md) for the separate Rust graph findings.
 | Decoder comparison | 128 matches across 32 encodes |
 | Menu stress with dummy drivers | Eight runs with 100 extra focus changes per run passed |
 | Display with dummy drivers | All 18 combinations of resolution and frame rate passed |
+
+The [current desktop build][desktop] includes the selector and command
+search fixes. A fresh SDL capture matched the published documentation
+image byte for byte. Windows test targets compiled and the linked
+executable uses the GUI subsystem. Windows execution is still open.
+
+[desktop]: https://github.com/xTheBearx/bear-player/commit/a8b30a29f06ff431dd0993cc34986409d698ce41
 
 The [first integrated Rust build][verified] and the earlier
 [media checkpoint][media] both passed all 100 repair cases.
@@ -58,6 +65,22 @@ both Shift keys, two to four font choices, a five-choice dropdown,
 scrollbar movement, full font labels and accessible selection. All 27
 focused tests passed. Screen readers still need native verification.
 
+The December 31 [guide update][guide] adds command search and refines
+list selection, dialog scrolling and Help. Ctrl+K is available under
+View, keeping the four Help commands in order. The search uses menu
+names and shortcuts. It ignores disabled results and rechecks the chosen
+command when the list changes. The SDL tests use both keyboard input
+and the right edge of a row. They also verify that Escape takes the
+reader back to the same Help topic. AccessKit tests check the focused
+field, highlighted result and topic selection. Before the focus fix,
+asking for the second topic left the first one selected.
+
+At 300% text zoom, tests check that Help wraps its title and article
+and keeps the last line visible. Other tests scroll through a batch of
+10,000 filenames without moving the dialog buttons or starting repairs.
+
+[guide]: https://github.com/xTheBearx/bear-design/blob/c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564/DESIGN.md#610-command-search
+
 The first [instrumented media run][media] timed out while reconstructing a
 damaged MP4 without a reference. The release build passed this case.
 With three threads per instrumented process all six original coverage repair
@@ -65,7 +88,24 @@ cases passed, including that MP4 in 159.3 seconds. The coverage driver
 now defaults to three threads for this workload. It respects an explicit
 thread count. The regular repair tests and the deadline are unchanged.
 
-A staged run at the [media checkpoint][media] against `e65810e` covered
+A staged LLVM run against [main at e65810e][base] measured the
+[current desktop build][desktop]. Overall coverage reached 122,572 of
+142,444 mapped lines (86.05%). Coverage of changed lines reached 74,435
+of 85,897 (86.66%). The targets are 80% and 85%. Forty files had no
+host mapping, including Windows implementations and data tables.
+
+The desktop tests, worker, display, menu stress and loopback workloads
+ran again after the last changes. The unchanged library and media
+workloads used matching executable hashes from the [previous desktop
+revision][prior]. All 353 survey comparisons and 284 VC-1 encodes
+finished in one run. All four partial-playback and 15 repair cases
+passed. The instrumented MP4 recovery had previously timed out under
+load. It now runs after the other 14 cases with the same 200-second
+limit per attempt.
+
+[prior]: https://github.com/xTheBearx/bear-player/commit/ee6f06bc3a411e36c02e37b78920686fd07f6a5e
+
+An earlier run at the [media checkpoint][media] against `e65810e` covered
 118,212 of 138,519 mapped lines overall (85.34%) and 66,326 of 77,276
 changed lines (85.83%). This included all 353 survey comparisons,
 284 VC-1 encodes, four partial playback comparisons, four loopback
@@ -185,12 +225,12 @@ matrix](#native-verification-matrix) is still open.
 | 09 | Route keyboard focus through the active surface with a visible focus indicator. | Forward and reverse traversal, hidden controls and filtered choices |
 | 10 | Publish AccessKit controls, states and actions. | Tree and action tests. Native screen reader validation remains open. |
 | 11 | Derive foreground colors from selection and hover. | Palette tests and gallery selection. Inspect high contrast on both desktops. |
-| 12 | Connect shortcuts, menu commands and Help to the command catalog. | Check dispatch, aliases and context actions. Audit remaining hand-authored menu labels. |
+| 12 | Connect shortcuts, menu commands and Help to the command catalog. | Check dispatch, aliases and context actions. Search the same menu actions with Ctrl+K. Audit remaining hand-authored labels. |
 | 13 | Scope filtering and Escape to the active search or menu. | Search terms, empty results, focus and dismissal |
 | 14 | Separate queue selection and playback, with range selection and scrolling. | Modifier keys, filtered lists and scroll bounds |
 | 15 | Handle slider steps, pointer input and reset separately from seeking. | Test endpoints, image timing and transport gestures |
 | 16 | Keep four ordered Help commands and move statistics and reports to View. | Command order, F1, F3 and About version |
-| 17 | Embed searchable [offline Help](HELP.md). | Topic order, search, scrolling and the shortcut list |
+| 17 | Embed searchable [offline Help](HELP.md). | Topic order, search, independent zoom, scrolling and the shortcut list |
 | 18 | Write two bounded diagnostic logs with private mode suppression. | Rotation, redaction, unavailable directory and missing file manager |
 | 19 | Distinguish installed and portable copies and verify release checksums. | Fixture manifests, signature and package metadata. Fresh signed upgrades remain open. |
 
@@ -229,7 +269,7 @@ matrix](#native-verification-matrix) is still open.
 | 43 | Specify checkout rules and verify generated files. | Compare native Windows and Linux worktrees. |
 | 44 | Keep changes on topic branches with a documented local gate. | Complete independent review and compare the combined tree before merging. |
 | 45 | Derive installer metadata from Cargo and check version, notes and signed artifacts. | Follow [release verification](RELEASE.md) before tagging. |
-| 46 | Track survey cases, reject missing tools and [measure coverage](COVERAGE.md). | Meet both thresholds and investigate any missing or intermittent cases. |
+| 46 | Track survey cases, reject missing tools and [measure coverage](COVERAGE.md). | Both coverage targets passed. Investigate any missing or intermittent cases on each run. |
 | 47 | Exercise SDL, the native adapters and installer inputs separately. | Complete the physical matrix below. |
 
 ## Native verification matrix

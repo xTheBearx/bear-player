@@ -44,6 +44,25 @@ Search and keyboard focus remain scoped to the active editor. AccessKit
 projects the desktop control tree into native accessibility APIs.
 Test the platform adapter independently of the headless model.
 
+## 2026-12-31 · Layout selection and command search
+
+Split, Cinema and Compact change how the current media and queue are
+shown. Keep three visible options and one Tab stop. This follows the
+[option group rule][options]. The player uses the 12 px control style in
+its 25 px strip. The 15 px semibold view title belongs in a separate
+navigation bar. Center the whole icon and label, with both aligned to
+the controls on the same strip. Check keyboard focus after Ctrl+1,
+Ctrl+2 and Ctrl+3 even before the next repaint.
+
+Put [command search][search] in View. The four standard Help entries
+keep their positions. Ctrl+K opens the same dialog from playback and
+the Help tab. The menu owns each action, its name and its shortcut.
+Check live availability before dispatch. Exclude transient file names,
+devices and confirmation actions from the command index.
+
+[options]: https://github.com/xTheBearx/bear-design/blob/c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564/DESIGN.md#63-options-and-toggles
+[search]: https://github.com/xTheBearx/bear-design/blob/c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564/DESIGN.md#610-command-search
+
 ## 2026-12-31 · Visual identity
 
 Bear Design assigned the white mark on a rounded orange ground to
