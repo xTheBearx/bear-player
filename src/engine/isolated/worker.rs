@@ -1,5 +1,27 @@
 //! Serve the read-only file supplied by the parent, one request at a time.
-use super::*;
+use super::{
+    frames::{Part, Told, send_part, write_times},
+    wire::{
+        Answer, MAX_HEADER, MAX_INFO, MAX_PIXELS, Opened, Pull, ResultIo, Start, bad, read_json,
+        validate, write_bytes, write_json,
+    },
+};
+use crate::engine::{
+    metadata::{embedded_cover, read_cover, slide_time},
+    producer,
+    state::{Description, Span, Wish},
+};
+use bear_player::{Details, Facts, Media};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, TryRecvError},
+    },
+};
+
 /// The next request for a part. Questions about the rest of the file are
 /// answered in between, as a paused player asks for nothing else.
 fn wanted(

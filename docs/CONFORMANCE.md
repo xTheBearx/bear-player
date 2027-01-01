@@ -29,12 +29,18 @@ the text baseline and the selected indicator at different widths.
 All seven zoom settings have boundary tests. A dummy SDL playback test
 switches from Split to Cinema using Ctrl+2, checks Enter and Space
 before repaint, moves to Compact with Right and tabs to Details.
+At the [focus checkpoint][focus], all 18 focused tests passed. In a
+separate checkout, restoring the old pointer coordinate calculation
+and removing the focus updates made both pixel tests and the SDL
+playback test fail. Ctrl+2 left the keyboard on the previous layout.
+A click at a drawn edge missed the control at fractional zoom.
 
 The release candidate predates these changes. Its installer builds do
 not validate this branch. The [native matrix](#native-verification-matrix)
 still requires physical desktop, accessibility and installer checks.
 
 [clean]: https://github.com/xTheBearx/bear-player/commit/2f0521ec37cfdaf56a2bb80c792483b95a16a982
+[focus]: https://github.com/xTheBearx/bear-player/commit/125d58b748075dff83f4ce049a4ee88321646a99
 [media]: https://github.com/xTheBearx/bear-player/commit/e53756fc505accf955e6f7753bdda19140a4a8f0
 
 ## Initial design branch verification

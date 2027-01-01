@@ -1,7 +1,19 @@
 //! Load covers, slides and sidecar metadata for playback and previews.
 
-use super::*;
+use super::state::{Art, Extras, OpenResult, Playback, Request};
+use bear_player::{Media, font::Font, text::extension};
 use std::sync::OnceLock;
+#[cfg(test)]
+use std::time::Instant;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Sender, SyncSender, TryRecvError},
+    },
+};
 
 /// Recognize stills from the decoded image, even without an extension.
 pub(super) fn slide_time(m: &mut Media, path: &std::path::Path, seconds: f64) -> bool {
@@ -51,34 +63,6 @@ fn fallback() -> Option<Arc<Font>> {
             None
         })
         .clone()
-}
-
-/// Track late metadata from the decoder and the independent sidecar reader.
-#[derive(Default)]
-pub(super) struct Pending {
-    pub isolated: bool,
-    pub facts: Option<Receiver<Facts>>,
-    pub learned: bool,
-    pub brought: usize,
-    #[cfg(test)]
-    pub streamed: bool,
-    extras: Option<Receiver<Extras>>,
-}
-
-impl Pending {
-    pub fn new(brought: usize, _streamed: bool) -> Self {
-        Self {
-            brought,
-            #[cfg(test)]
-            streamed: _streamed,
-            ..Default::default()
-        }
-    }
-}
-
-struct Extras {
-    font: Option<Arc<Font>>,
-    chapters: Vec<(f64, String)>,
 }
 
 fn load_extras(path: &std::path::Path) -> Extras {
@@ -177,22 +161,6 @@ impl Request {
             reply: mpsc::channel().0,
         }
     }
-}
-pub(crate) fn for_preview(path: &std::path::Path) -> OpenResult {
-    isolated::load(&Request::preview(path), &Mutex::default(), false)
-}
-/// Apply the playback scanner and decoder restrictions to clip exports.
-pub(crate) fn for_export(
-    path: &std::path::Path,
-    track: usize,
-    cancel: Arc<AtomicBool>,
-) -> OpenResult {
-    let job = Request {
-        track,
-        cancel,
-        ..Request::preview(path)
-    };
-    isolated::load(&job, &Mutex::default(), false)
 }
 pub(super) fn read_cover(file: fs::File) -> Option<Art> {
     use std::io::Read;

@@ -12,7 +12,7 @@ impl Playback {
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
         let state = Self {
-            metadata: metadata::Pending::new(fonts.len(), m.streamed),
+            metadata: Pending::new(fonts.len(), m.streamed),
             fresh: false,
             _stop: Stop(stop.clone()),
             tx,

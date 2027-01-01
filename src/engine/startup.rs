@@ -1,7 +1,24 @@
 //! Coalesce foreground opens and prepare adjacent stills off the SDL thread.
 
-use super::*;
+use super::{
+    isolated,
+    metadata::prepare,
+    slides::{self, SLIDE_SECONDS},
+    state::{OpenResult, Playback, Request, Stop},
+};
+use bear_player::{Details, Media};
+#[cfg(test)]
+use std::fs;
 use std::path::Path;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
+    time::{Duration, Instant},
+};
 
 type Report = Mutex<Option<Arc<Details>>>;
 

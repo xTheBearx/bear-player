@@ -1,6 +1,14 @@
 //! Check partial worker playback while the index grows.
 
-use super::*;
+use super::{enabled, load};
+use crate::engine::state::{Playback, Request};
+use bear_player::{Facts, Media, surround::front};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
 // Another process begins with a part of the film, and tells the rest even
 // when no picture is wanted.
 #[test]

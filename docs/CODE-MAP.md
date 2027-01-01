@@ -540,9 +540,11 @@ changing an opening description. Edit the source for changes below.
 | [`src/engine/isolated/parent.rs`](../src/engine/isolated/parent.rs) | Relay desktop commands to one decoder and keep its downloaded input alive. |
 | [`src/engine/isolated/part_tests.rs`](../src/engine/isolated/part_tests.rs) | Check partial worker playback while the index grows. |
 | [`src/engine/isolated/photo.rs`](../src/engine/isolated/photo.rs) | Carry opacity and original high-depth samples with each RGB picture. |
+| [`src/engine/isolated/pixels.rs`](../src/engine/isolated/pixels.rs) | Validate pixel storage and exchange fixed-width block inspection data. |
 | [`src/engine/isolated/process_tests.rs`](../src/engine/isolated/process_tests.rs) | Compare isolated playback with the local decoder on Linux. |
 | [`src/engine/isolated/speed_tests.rs`](../src/engine/isolated/speed_tests.rs) | Measure frame throughput in process and across the worker boundary. |
 | [`src/engine/isolated/tests.rs`](../src/engine/isolated/tests.rs) | Verify decoder message limits, validation and round trips. |
+| [`src/engine/isolated/wire.rs`](../src/engine/isolated/wire.rs) | Bounded message framing, decoder requests and stream properties. |
 | [`src/engine/isolated/worker.rs`](../src/engine/isolated/worker.rs) | Serve the read-only file supplied by the parent, one request at a time. |
 | [`src/engine/isolated.rs`](../src/engine/isolated.rs) | Local file playback. |
 | [`src/engine/metadata.rs`](../src/engine/metadata.rs) | Load covers, slides and sidecar metadata for playback and previews. |
@@ -552,6 +554,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/engine/slides.rs`](../src/engine/slides.rs) | Keep still-image timing independent of the decoder and video speed. |
 | [`src/engine/slots.rs`](../src/engine/slots.rs) | Recycle bounded hardware surface leases independently of the decoder lock. |
 | [`src/engine/startup.rs`](../src/engine/startup.rs) | Coalesce foreground opens and prepare adjacent stills off the SDL thread. |
+| [`src/engine/state.rs`](../src/engine/state.rs) | State shared by playback, opening and decode workers. |
 | [`src/engine/tests.rs`](../src/engine/tests.rs) | Exercise seeking, stalled playback and live streams. |
 | [`src/engine/validation.rs`](../src/engine/validation.rs) | Validate decoded picture storage before either playback path presents it. |
 | [`src/engine.rs`](../src/engine.rs) | SDL stays on the main thread. |

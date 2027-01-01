@@ -1,6 +1,14 @@
 //! Compare isolated playback with the local decoder on Linux.
 
-use super::*;
+use super::{enabled, fixtures, load};
+use crate::engine::state::{Playback, Request};
+use crate::isolation::Session;
+use bear_player::{Card, Media};
+use std::{
+    fs,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 const COMPRESSED: [&str; 5] = [
     "progressive.jpg",
@@ -213,7 +221,7 @@ fn images_keep_precision_alpha_and_animation_in_the_worker() {
         let path = dir.path().join(name);
         fs::write(&path, photos::fixture(name)).unwrap();
         let reference = Media::open(&path).unwrap();
-        let playback = for_preview(&path);
+        let playback = super::super::for_preview(&path);
         let mut worker = playback.unwrap_or_else(|e| panic!("{name}: {e}"));
         let count = reference.frames.len();
         assert_eq!(worker.source.still, count == 1, "{name}");
@@ -239,7 +247,7 @@ fn worker_seeks_a_streamed_animation_and_opens_an_icon_entry() {
     gif[8..10].copy_from_slice(&700u16.to_le_bytes());
     fs::write(&path, gif).unwrap();
     let reference = Media::open(&path).unwrap();
-    let mut worker = for_preview(&path).unwrap();
+    let mut worker = super::super::for_preview(&path).unwrap();
     assert!(!worker.source.still);
     assert!(worker.is_streaming());
     for i in [0, 2, 1, 0] {

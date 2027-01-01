@@ -1,80 +1,57 @@
 //! Bounded picture, timeline and PCM messages shared by both processes.
-use super::*;
+use super::photo::{self, Layout};
+#[cfg(test)]
+use super::pixels::read_blocks;
+use super::pixels::{ImageHeader, Inspector};
+use super::wire::{
+    FPS, MAX_CAPTIONS, MAX_HEADER, MAX_INFO, MAX_PICTURES, ResultIo, bad, bytes, read_json,
+    write_bytes, write_json,
+};
+use crate::engine::state::{Chunk, Known, Output};
+use bear_player::{
+    Card,
+    surround::{Pcm, front},
+    text::Cue,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    time::Duration,
+};
+
+/// Comes before a timeline and, if there are new ones, the captions.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Inspector {
-    kind: String,
-    bytes: usize,
-    depth: usize,
-    cols: usize,
-    crop: [usize; 2],
-    count: usize,
+pub(super) struct News {
+    pub(super) fps: f64,
+    pub(super) end: f64,
+    pub(super) moved: isize,
+    pub(super) captions: bool,
 }
-impl Inspector {
-    fn describe(i: &bear_player::FrameInfo) -> Self {
-        Self {
-            kind: i.kind.to_owned(),
-            bytes: i.bytes,
-            depth: i.depth,
-            cols: i.cols,
-            crop: i.crop,
-            count: i.blocks.len(),
+#[derive(Serialize, Deserialize)]
+pub(super) struct Part {
+    recovered: u64,
+    last: bool,
+    micros: u64,
+    news: Option<News>,
+    image: Option<ImageHeader>,
+}
+
+/// Leaves out a timeline that the parent has already.
+#[derive(Default)]
+pub(super) struct Told(Option<(usize, u64, u64, u64)>);
+impl Told {
+    pub(super) fn check(&mut self, chunk: &mut Chunk) {
+        let Some(k) = &chunk.known else { return };
+        let (starts, end) = k.timeline.display_times();
+        let first = starts.first().map_or(0, |t| t.to_bits());
+        let now = Some((starts.len(), first, end.to_bits(), k.fps.to_bits()));
+        if self.0 == now && k.moved == 0 && k.captions.is_none() {
+            chunk.known = None
         }
-    }
-    pub(super) fn read(self, src: &mut dyn Read) -> ResultIo<Arc<bear_player::FrameInfo>> {
-        if !(1..=1024).contains(&self.cols)
-            || self.count > self.cols * 1024
-            || self.depth > 16
-            || self.crop.iter().any(|n| *n > 16384)
-        {
-            return Err(bad());
-        }
-        let kind = match self.kind.as_str() {
-            "IDR" => "IDR",
-            "B" => "B",
-            "P" => "P",
-            "I" => "I",
-            _ => return Err(bad()),
-        };
-
-        let blocks = read_blocks(src, self.count)?;
-        Ok(Arc::new(bear_player::FrameInfo {
-            kind,
-            bytes: self.bytes,
-            depth: self.depth,
-            cols: self.cols,
-            crop: self.crop,
-            blocks,
-        }))
+        self.0 = now
     }
 }
 
-fn read_blocks(src: &mut dyn Read, count: usize) -> ResultIo<Vec<bear_player::BlockInfo>> {
-    let mut blocks = Vec::with_capacity(count);
-    let raw = bytes(src, count * 20)?;
-    if raw.len() != count * 20 {
-        return Err(bad());
-    }
-    for row in raw.as_chunks::<20>().0 {
-        let qp = i16::from_le_bytes([row[0], row[1]]);
-        let motion = std::array::from_fn(|i| {
-            if row[3] & (1 << i) == 0 {
-                return None;
-            }
-            Some(std::array::from_fn(|j| {
-                let begin = 4 + 8 * i + 4 * j;
-                i32::from_le_bytes(row[begin..begin + 4].try_into().unwrap())
-                    .clamp(-1_000_000, 1_000_000)
-            }))
-        });
-        blocks.push(bear_player::BlockInfo {
-            qp,
-            large: row[2] != 0,
-            motion,
-        });
-    }
-
-    Ok(blocks)
-}
 pub(super) fn write_times(out: &mut dyn Write, starts: &[f64]) -> ResultIo<()> {
     let times: Vec<u8> = starts.iter().flat_map(|t| t.to_le_bytes()).collect();
     write_bytes(out, &times, 8 * MAX_PICTURES)
@@ -164,20 +141,6 @@ fn send_pcm(out: &mut dyn Write, pcm: &Pcm) -> ResultIo<()> {
         .collect::<Vec<_>>();
     write_bytes(out, &raw(full.as_flattened()), 4096 * 32)?;
     out.flush()
-}
-/// Read a picture. It is RGB or has colours that this card converts, and its
-/// length is that of the video.
-pub(super) fn read_picture(
-    src: &mut dyn Read,
-    size: (usize, usize),
-    card: Card,
-) -> ResultIo<(Vec<u8>, Option<Planes>)> {
-    let pixels = bytes(src, largest(size.0 * size.1))?;
-    let planes = planes(&pixels, size).map_err(|_| bad())?;
-    if planes.is_some_and(|p| !p.fits(card)) {
-        return Err(bad());
-    }
-    Ok((pixels, planes))
 }
 /// Every part uses the layout declared when opening the file.
 pub(super) fn part(r: &mut dyn Read, pic: Option<Layout>, card: Card) -> ResultIo<Output> {

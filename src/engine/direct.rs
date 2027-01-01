@@ -1,7 +1,7 @@
 //! Reserve at most two pending surface leases for local hardware playback.
 
 use super::slots::{Slot, Slots};
-use super::{Playback, Wish};
+use super::state::{Playback, Wish};
 use bear_player::Card;
 use std::{
     sync::{Arc, Mutex},
@@ -60,7 +60,7 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Description, Image};
+    use crate::engine::state::{Description, Image};
     use bear_player::Media;
     use std::sync::mpsc;
 

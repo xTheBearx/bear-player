@@ -1,6 +1,14 @@
 //! Measure frame throughput in process and across the worker boundary.
 
-use super::*;
+use super::load;
+use crate::engine::state::{Playback, Request};
+use bear_player::{Card, Media};
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
 /// Pictures per second from the start of a film, with the colours that a
 /// kind of card converts, here and by the worker.
 #[test]

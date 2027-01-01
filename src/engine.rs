@@ -18,247 +18,48 @@ pub(crate) mod test_photos;
 mod validation;
 pub use slides::SLIDE_SECONDS;
 pub(crate) use startup::{Ahead, Loader};
+mod state;
 #[cfg(test)]
 pub(crate) mod tests;
 use bear_player::{
-    Card, Details, Facts, Media, Planes,
+    Card, Facts, Media,
     font::Font,
     surround::{Full, Pcm, front},
-    text::{Cue, extension},
+    text::Cue,
 };
-use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
-pub(crate) use metadata::{for_export, for_preview};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+#[cfg(test)]
+use metadata::slide_time;
+use state::{
+    Chunk, Image, Known, OpenResult, Pending, PlaybackChannel, Request, Seek, Span, Stop, Wish,
 };
+pub use state::{Description, Playback, PlaybackOutput, PlaybackStats, Working, settle};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::{
     collections::VecDeque,
-    fs,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 use validation::planes;
-type OpenResult = Result<Playback, String>;
-struct Request {
-    /// An explicit foreground grant, never inherited by auxiliary readers.
-    hardware: bool,
-    page: Option<usize>,
-    region: Option<[usize; 4]>,
-    slide: f64,
-    cancel: Arc<AtomicBool>,
-    path: PathBuf,
+
+pub(crate) fn for_preview(path: &std::path::Path) -> OpenResult {
+    isolated::load(&Request::preview(path), &Mutex::default(), false)
+}
+/// Apply the playback scanner and decoder restrictions to clip exports.
+pub(crate) fn for_export(
+    path: &std::path::Path,
     track: usize,
-    reply: Sender<OpenResult>,
-}
-/// What a player wants of the graphics card, and what it got.
-#[derive(Default)]
-struct Wish {
-    /// The colours that it converts.
-    card: Card,
-    decode: bool,
-    #[cfg(any(windows, target_os = "linux"))]
-    direct: bool,
-    #[cfg(any(windows, target_os = "linux"))]
-    slots: Option<Arc<slots::Slots>>,
-    /// The one that decodes.
-    device: Option<String>,
-}
-#[derive(Default)]
-struct Image {
-    #[cfg(any(windows, target_os = "linux"))]
-    direct: Option<bear_player::DirectFrame>,
-    // Released when the image leaves the queue or the seek is cancelled.
-    #[cfg(any(windows, target_os = "linux"))]
-    _slot: Option<slots::Slot>,
-    info: Option<Arc<bear_player::FrameInfo>>,
-    index: usize,
-    field: Option<usize>,
-    /// The colours, unless the pixels are RGB.
-    planes: Option<Planes>,
-    photo: Option<bear_player::Photo>,
-    pixels: Vec<u8>,
-}
-/// What the decoder knows of the file from a chunk on, which may be more than
-/// before.
-struct Known {
-    timeline: bear_player::Timeline,
-    fps: f64,
-    /// How many places the pictures before have moved on the timeline.
-    moved: isize,
-    captions: Option<Vec<Vec<Cue>>>,
-}
-impl Known {
-    fn new(media: &mut Media, moved: isize) -> Self {
-        Self {
-            timeline: media.timeline.clone(),
-            fps: media.fps,
-            moved,
-            captions: media.fresh_captions(),
-        }
-    }
-}
-/// How long the film is, and whether it was opened by a part, so that this
-/// and the timeline may change.
-struct Span {
-    duration: f64,
-    soon: bool,
-}
-struct Chunk {
-    known: Option<Known>,
-    recovered: u64,
-    image: Option<Image>,
-    pcm: Pcm,
-    elapsed: Duration,
-    last: bool,
-}
-type Output = Result<Chunk, Failure>;
-struct Seek {
-    delay: i64,
-    time: f64,
-    output: SyncSender<Output>,
-}
-struct Stop(Arc<AtomicBool>);
-static WORKERS: AtomicUsize = AtomicUsize::new(0);
-/// Counts the decoding threads that still hold a file.
-pub struct Working;
-impl Working {
-    pub fn new() -> Self {
-        WORKERS.fetch_add(1, Ordering::SeqCst);
-        Self
-    }
-}
-impl Drop for Working {
-    fn drop(&mut self) {
-        WORKERS.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-/// Give the threads time to remove temporary files before the program ends.
-pub fn settle() {
-    let start = Instant::now();
-    while WORKERS.load(Ordering::SeqCst) > 0 && start.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(2))
-    }
-}
-impl Drop for Stop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed)
-    }
-}
-/// Player handle, decoder command queue and cancellation signal.
-type PlaybackChannel = (Playback, Receiver<Seek>, Arc<AtomicBool>);
-
-pub struct Playback {
-    // Rust drops fields in declaration order. Signal the decoder before
-    // releasing decoded frames, graphics resources and subtitle tracks.
-    _stop: Stop,
-    /// Stream properties and metadata that may be refined while playing.
-    pub source: Description,
-    pub output: PlaybackOutput,
-    pub stats: PlaybackStats,
-    tx: Sender<Seek>,
-    rx: Receiver<Output>,
-    queue: VecDeque<Image>,
-    capacity: usize,
-    origin: usize,
-    end: bool,
-    failure: Option<Failure>,
-    pub replay: f32,
-    pub delay: i32,
-    pub timeline: bear_player::Timeline,
-    pub fonts: Vec<Arc<Font>>,
-    wish: Arc<Mutex<Wish>>,
-    pub waiting: bool,
-    metadata: metadata::Pending,
-    /// The captions have changed since the player took them.
-    pub fresh: bool,
+    cancel: Arc<AtomicBool>,
+) -> OpenResult {
+    let job = Request {
+        track,
+        cancel,
+        ..Request::preview(path)
+    };
+    isolated::load(&job, &Mutex::default(), false)
 }
 
-#[derive(Default)]
-pub struct PlaybackOutput {
-    pub art: Option<Art>,
-    pub shown: Option<usize>,
-    pub info: Option<Arc<bear_player::FrameInfo>>,
-    /// Per-frame source precision and optional opacity.
-    pub photo: Option<bear_player::Photo>,
-    pub first_field: Option<usize>,
-    pub frames: Vec<Vec<u8>>,
-    /// A GPU picture leaves the display byte slot empty.
-    #[cfg(any(windows, target_os = "linux"))]
-    pub direct: Option<bear_player::DirectFrame>,
-    /// The colours of the picture, unless it is RGB.
-    pub planes: Option<Planes>,
-    pub samples: Pcm,
-    /// Whether the sound has more than two channels.
-    pub wide: bool,
-}
-
-#[derive(Default)]
-pub struct PlaybackStats {
-    pub dropped: u64,
-    pub recovered: u64,
-    pub decode_ms: f64,
-    pub stalls: u64,
-}
-/// Only data needed by the presentation side. No decoder state crosses IPC.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct Description {
-    pub w: usize,
-    pub h: usize,
-    pub rate: u32,
-    pub fps: f64,
-    duration: f64,
-    tracks: usize,
-    pub live: bool,
-    pub audio: bool,
-    pub video: bool,
-    pub still: bool,
-    photo_depth: Option<u8>,
-    pub photo_info: Vec<String>,
-    pub pages: (usize, usize),
-    pub photo_source: Option<(usize, usize)>,
-    streamed: bool,
-    pub chapters: Vec<(f64, String)>,
-    pub languages: Vec<String>,
-    captions: Vec<Vec<Cue>>,
-    /// Stretches of time without data in the file.
-    pub missing: Vec<(f64, f64)>,
-    pub notice: Option<String>,
-    /// Quarter turns to the right that the file asks for.
-    pub turns: usize,
-    /// Width of a pixel over its height.
-    pub pixel: f64,
-}
-impl Description {
-    fn new(m: &Media, still: bool) -> Self {
-        let live = m.is_radio() || m.is_hls_live();
-        Self {
-            w: m.w,
-            h: m.h,
-            rate: m.rate,
-            fps: m.fps,
-            duration: if live { u32::MAX as f64 } else { m.duration() },
-            tracks: m.audio_tracks(),
-            live,
-            audio: !m.samples.is_empty() || m.has_rtp_audio(),
-            video: !m.frames.is_empty(),
-            still,
-            photo_depth: m.photo.as_ref().map(|p| p.depth),
-            photo_info: m.photo_info().to_vec(),
-            pages: m.photo_pages(),
-            photo_source: m.photo_source(),
-            streamed: m.is_streaming(),
-            chapters: m.chapters().to_vec(),
-            languages: m.languages().to_vec(),
-            captions: m.subtitle_tracks().to_vec(),
-            missing: m.missing().to_vec(),
-            notice: m.notice().map(String::from),
-            turns: m.turns(),
-            pixel: m.pixel(),
-        }
-    }
-}
 impl Playback {
     pub fn duration(&self) -> f64 {
         self.source.duration
@@ -486,9 +287,4 @@ impl Playback {
             }
         }
     }
-}
-pub struct Art {
-    pub data: Vec<u8>,
-    pub w: usize,
-    pub h: usize,
 }

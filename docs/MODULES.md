@@ -17,6 +17,33 @@ location and occurrence count for each reference kind. `modules` maps
 logical names to files. A successful run means the inventory completed.
 Cycles remain review findings. Inspect `coverage` for omissions.
 
+## Compliance branch findings
+
+The latest scan followed 20,746 references in 947 Rust files. It found
+1,014 logical modules and 2,923 distinct directed edges. Every visited
+file parsed. Two groups still contain cycles, involving 289 library and
+104 desktop modules. Dropping wildcard imports and paths inferred from
+them leaves one group of 164 library modules. Both results are useful
+for review. The full graph counts against the standard.
+
+- The library still passes `Media` into decoders while owning the concrete
+  movie, network and stream implementations. Decoding should eventually
+  accept a smaller output interface that only exposes frames, samples,
+  timing and format information. Keep the public `Media` entry points
+  stable and use the [decoder comparisons](QUALITY.md) on each change.
+- The desktop player owns the active layout and playback state. Input
+  handlers and presentation modules also implement methods on `Player`.
+  Separate queue and transport decisions from rendering before replacing
+  the remaining wildcard imports. SDL and audio device work must stay
+  on the desktop thread. Check focus, pending seeks, restarts and queue
+  transitions together.
+
+The decoder worker, Linux bus adapter, texture uploads, text measurement,
+repair output, recovered packet readers and interruptible indexing now
+have separate owners outside both cyclic groups. Tests pin decoder
+request and end-of-stream message bytes across the refactor. The check
+does not execute platform-specific code.
+
 ## Decoder and launcher follow-up
 
 The scan after the decoder split found 781 Rust files, 844 logical
@@ -29,8 +56,8 @@ runtime dependencies.
 
 The executable now owns dispatch to the decoder worker. Isolation and
 the engine both use `playback_failure` for failure reporting. Keep the
-startup callback one-way. The library root and AAC still share header
-and limit definitions. The three generated WMA tables use `include!`
+startup callback one-way. The library root and AAC shared header and
+limit definitions at this stage. The three generated WMA tables use `include!`
 and still need the [calibration checks](WMA-TABLES.md).
 
 ## Earlier desktop and import review
@@ -88,5 +115,5 @@ player mutation on the event thread when moving work between modules.
   expand macros. Missing edges and apparent cycles are both possible.
 - At the reviewed revision, every visited file parsed. The three generated
   WMA tables loaded by `include!` are listed as unvisited. The report groups
-  13,539 external or unresolved paths by their first segment. These include
+  15,276 external or unresolved paths by their first segment. These include
   standard-library names and associated functions on types.

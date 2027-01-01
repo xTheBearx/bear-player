@@ -1,6 +1,34 @@
 //! Relay desktop commands to one decoder and keep its downloaded input alive.
-use super::*;
+use super::{
+    frames::{part, read_timeline},
+    photo::{self, Layout},
+    wire::{
+        Answer, LENGTH, MAX_HEADER, Opened, Pull, ResultIo, Start, bad, bytes, read_json, too_many,
+        valid_size, validate, write_json,
+    },
+};
+use crate::engine::{
+    metadata::{cover_files, extras, prepare},
+    state::{Art, OpenResult, Output, Playback, PlaybackChannel, Request, Seek, Wish, Working},
+};
+use crate::isolation::{OPEN, STEP, Session};
+use crate::playback_failure::Failure;
 use bear_player::network::{self, Source, Temp};
+use bear_player::{Details, Facts, Media, text::extension};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::AtomicBool,
+        mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    },
+    time::{Duration, Instant},
+};
+
+/// How often the parent asks whether all of the file has been read.
+const ASK: Duration = Duration::from_millis(250);
+
 /// Where to tell what becomes known of a file once all of it has been read.
 struct Rest {
     tell: Option<Sender<Facts>>,
@@ -264,4 +292,41 @@ impl Opening<'_> {
         state.output.art = open.art.map(|size| read_art(r, size)).transpose()?;
         Ok(Ok((state, commands, stop)))
     }
+}
+
+fn read_art(input: &mut dyn Read, (w, h): (usize, usize)) -> ResultIo<Art> {
+    if !valid_size(w, h) {
+        return Err(bad());
+    }
+    let data = bytes(input, w * h * 3)?;
+    if data.len() != w * h * 3 {
+        return Err(bad());
+    }
+    Ok(Art { w, h, data })
+}
+// A sibling image receives its own file handle and isolated decoder.
+// It is optional, so a missing or unreadable cover never stops the music.
+fn sibling_cover(job: &Request) -> Option<Art> {
+    cover_files(&job.path).find_map(|path| {
+        let file = crate::antivirus::checked_file(&path, &job.cancel).ok()?;
+        let mut session = Session::start(&file).ok()?;
+        session
+            .request(STEP, &job.cancel, |w, r| {
+                write_json(w, &Start::Cover, 4096)?;
+                w.flush()?;
+                let size: Option<(usize, usize)> = read_json(r, 128)?;
+                size.map(|size| read_art(r, size)).transpose()
+            })
+            .ok()
+            .flatten()
+    })
+}
+fn is_dvd(path: &Path) -> bool {
+    // Disc titles span multiple VOBs. Live transports own sockets and
+    // cannot be represented by a single read-only file.
+    extension(path) == "ifo"
+        || (extension(path) == "dvd"
+            && path
+                .parent()
+                .is_some_and(|p| extension(p) == "ifo" && p.is_file()))
 }

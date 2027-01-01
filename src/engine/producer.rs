@@ -1,7 +1,12 @@
 //! Produce pictures and PCM for local playback and worker requests.
 
-use super::*;
+use super::state::{Chunk, Image, Known, Span, Wish};
+use super::validation::planes;
+#[cfg(any(windows, target_os = "linux"))]
+use super::{direct, slots};
 use bear_player::Photo;
+use bear_player::{Media, surround::Pcm};
+use std::{sync::Mutex, time::Instant};
 
 const CHUNK_SAMPLES: usize = 4096;
 
