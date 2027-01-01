@@ -37,17 +37,7 @@ impl Media {
         chroma: color::Chroma,
         signal: color::Signal,
     ) -> Option<()> {
-        self.picture_sized(data.into(), depth, chroma, signal, (self.w, self.h))
-    }
-    /// The same for a picture that need not be copied.
-    pub(super) fn picture_owned(
-        &mut self,
-        data: Vec<u8>,
-        depth: usize,
-        chroma: color::Chroma,
-        signal: color::Signal,
-    ) -> Option<()> {
-        self.picture_sized(data.into(), depth, chroma, signal, (self.w, self.h))
+        self.picture_sized(data.into(), (depth, chroma), signal, (self.w, self.h))
     }
     /// Leave pictures unconverted that this card can convert. `Planes::read`
     /// tells how they are stored.
@@ -67,8 +57,7 @@ impl Media {
     pub(super) fn picture_sized(
         &mut self,
         mut data: std::borrow::Cow<[u8]>,
-        depth: usize,
-        chroma: color::Chroma,
+        (depth, chroma): (usize, color::Chroma),
         signal: color::Signal,
         (w, h): (usize, usize),
     ) -> Option<()> {
@@ -87,7 +76,7 @@ impl Media {
             self.frames.push(data.into_owned());
             return Some(());
         }
-        let mut rgb = signal.convert(&data, w, h, depth, chroma)?;
+        let mut rgb = signal.convert(&data, (w, h), depth, chroma)?;
         if (w, h) != (self.w, self.h) {
             rgb = color::resize(&rgb, (w, h), (self.w, self.h))
         }
@@ -100,8 +89,7 @@ impl Media {
         &mut self,
         data: &[u8],
         (w, h): (usize, usize),
-        depth: usize,
-        chroma: color::Chroma,
+        (depth, chroma): (usize, color::Chroma),
         signal: color::Signal,
     ) -> Option<()> {
         self.native = Some((depth, chroma, signal));
@@ -110,7 +98,7 @@ impl Media {
             return self.picture(data, depth, chroma, signal);
         }
         self.room()?;
-        let rgb = signal.convert(data, w, h, depth, chroma)?;
+        let rgb = signal.convert(data, (w, h), depth, chroma)?;
         let mut out = Vec::with_capacity(width * height * 3);
         for y in 0..height {
             let line = &rgb[y * h / height * w * 3..][..w * 3];
@@ -135,6 +123,22 @@ impl Media {
             Some((std::str::from_utf8(&b[..n]).ok()?, &b[n + 1..]))
         }
         let (header, mut rest) = line(b)?;
+        let color = self.y4m_header(header)?;
+        while !rest.is_empty() {
+            let (tag, data) = line(rest)?;
+            if tag.split_whitespace().next()? != "FRAME" {
+                return None;
+            }
+            // The last picture may be cut off.
+            let Some(n) = self.yuv(data, color.as_bytes()) else {
+                break;
+            };
+            rest = data.get(n..).unwrap_or(&[])
+        }
+        // A header alone describes the pictures of a stream.
+        (!self.frames.is_empty() || b.len() == header.len() + 1).then_some(())
+    }
+    fn y4m_header<'a>(&mut self, header: &'a str) -> Option<&'a str> {
         let mut fields = header.split_ascii_whitespace();
         if fields.next()? != "YUV4MPEG2" {
             return None;
@@ -152,20 +156,7 @@ impl Media {
             _ => None,
         };
         self.signal.full = fields.clone().any(|s| s == "XCOLORRANGE=FULL");
-        let color = field('C').unwrap_or("420");
-        while !rest.is_empty() {
-            let (tag, data) = line(rest)?;
-            if tag.split_whitespace().next()? != "FRAME" {
-                return None;
-            }
-            // The last picture may be cut off.
-            let Some(n) = self.yuv(data, color.as_bytes()) else {
-                break;
-            };
-            rest = data.get(n..).unwrap_or(&[])
-        }
-        // A header alone describes the pictures of a stream.
-        (!self.frames.is_empty() || b.len() == header.len() + 1).then_some(())
+        Some(field('C').unwrap_or("420"))
     }
 }
 pub(super) fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -232,34 +223,54 @@ pub(super) fn layout(format: &[u8]) -> Option<(color::Chroma, usize)> {
     };
     (8..=16).contains(&depth).then_some((chroma, depth))
 }
-#[test]
-fn planes_stay_only_where_they_can_be_drawn() {
+
+#[cfg(test)]
+mod tests {
+    use super::*;
     use color::{Basic, Card, Chroma, Planes, Signal};
-    let signal = |matrix, full, transfer| Signal {
-        matrix,
-        full,
-        transfer,
-        ..Signal::default()
-    };
-    let cases = [
-        (8, Chroma::C420, signal(6, false, 6), Some(Basic::Standard)),
-        (8, Chroma::C420, signal(2, false, 2), Some(Basic::Standard)),
-        (8, Chroma::C420, signal(1, false, 1), Some(Basic::High)),
-        (8, Chroma::C420, signal(5, true, 1), Some(Basic::Full)),
-        (8, Chroma::C420, signal(1, true, 1), None),
-        (8, Chroma::C420, signal(1, false, 16), None),
-        // These are as long as RGB without the tag.
-        (8, Chroma::C444, signal(1, false, 1), None),
-        (10, Chroma::C420, signal(9, false, 16), None),
-        (10, Chroma::Mono, signal(9, false, 18), None),
-        (12, Chroma::C422, signal(1, false, 1), None),
-        (16, Chroma::Rgb, signal(0, true, 1), None),
-    ];
-    let sizes = [(6, 4), (5, 4), (6, 3), (5, 3)];
-    let all = sizes
-        .iter()
-        .flat_map(|s| cases.iter().map(move |c| (*s, *c)));
-    for ((w, h), (depth, chroma, signal, basic)) in all {
+    type Case = (usize, Chroma, Signal, Option<Basic>);
+    #[test]
+    fn planes_stay_only_where_they_can_be_drawn() {
+        let signal = |matrix, full, transfer| Signal {
+            matrix,
+            full,
+            transfer,
+            ..Signal::default()
+        };
+        let cases = [
+            (8, Chroma::C420, signal(6, false, 6), Some(Basic::Standard)),
+            (8, Chroma::C420, signal(2, false, 2), Some(Basic::Standard)),
+            (8, Chroma::C420, signal(1, false, 1), Some(Basic::High)),
+            (8, Chroma::C420, signal(5, true, 1), Some(Basic::Full)),
+            (8, Chroma::C420, signal(1, true, 1), None),
+            (8, Chroma::C420, signal(1, false, 16), None),
+            // These are as long as RGB without the tag.
+            (8, Chroma::C444, signal(1, false, 1), None),
+            (10, Chroma::C420, signal(9, false, 16), None),
+            (10, Chroma::Mono, signal(9, false, 18), None),
+            (12, Chroma::C422, signal(1, false, 1), None),
+            (16, Chroma::Rgb, signal(0, true, 1), None),
+        ];
+        let sizes = [(6, 4), (5, 4), (6, 3), (5, 3)];
+        let all = sizes
+            .iter()
+            .flat_map(|s| cases.iter().map(move |c| (*s, *c)));
+        for (size, case) in all {
+            check(size, case);
+        }
+    }
+    fn samples(depth: usize, n: usize) -> Vec<u8> {
+        (0..n * if depth == 8 { 1 } else { 2 })
+            .map(|i| {
+                if depth == 8 || i % 2 == 0 {
+                    40 + (3 * i % 150) as u8
+                } else {
+                    i as u8 % 3
+                }
+            })
+            .collect()
+    }
+    fn check((w, h): (usize, usize), (depth, chroma, signal, basic): Case) {
         // SDL has no odd sizes.
         let basic = basic.filter(|_| (w, h) == (6, 4));
         let mut m = Media {
@@ -268,16 +279,8 @@ fn planes_stay_only_where_they_can_be_drawn() {
             ..Media::default()
         };
         let n = chroma.samples(w, h);
-        let data: Vec<u8> = (0..n * if depth == 8 { 1 } else { 2 })
-            .map(|i| {
-                if depth == 8 || i % 2 == 0 {
-                    40 + (3 * i % 150) as u8
-                } else {
-                    i as u8 % 3
-                }
-            })
-            .collect();
-        let rgb = signal.convert(&data, w, h, depth, chroma).unwrap();
+        let data = samples(depth, n);
+        let rgb = signal.convert(&data, (w, h), depth, chroma).unwrap();
         for card in [Card::Nothing, Card::Fixed, Card::Any] {
             m.frames.clear();
             m.keep_planes(card);
@@ -286,38 +289,49 @@ fn planes_stay_only_where_they_can_be_drawn() {
             let kept = card == Card::Any || card == Card::Fixed && basic.is_some();
             assert_eq!(planes.is_some(), kept, "{signal:?}");
             let shown = planes.map_or(m.frames[0].clone(), |p| {
-                assert_eq!(
-                    (p.basic(), p),
-                    (basic, Planes::new(depth, chroma, signal, (w, h)))
-                );
+                let expected = Planes::new(depth, chroma, signal, (w, h));
+                assert_eq!((p.basic(), p), (basic, expected));
                 p.rgb(&m.frames[0], w, h).unwrap()
             });
             assert_eq!(shown, rgb);
             let Some(p) = planes.filter(|_| signal.transfer < 16) else {
                 continue;
             };
-            // The numbers for a program give the same.
-            let recipe = p.recipe();
-            let list = p.list(w, h);
-            for i in 0..w * h {
-                let s: Vec<f32> = (0..3)
-                    .map(|k| {
-                        let (at, line, _) = *list.get(k).unwrap_or(&list[0]);
-                        let (x, y) = if k == 0 { (1, 1) } else { p.factors() };
-                        let at = at + (i / w / y * line + i % w / x) * p.sample();
-                        if depth == 8 {
-                            data[at] as f32 / 255.
-                        } else {
-                            u16::from_le_bytes([data[at], data[at + 1]]) as f32 / 65535.
-                        }
-                    })
-                    .collect();
-                for (k, r) in recipe.rows.iter().enumerate() {
-                    let v = r[0] * s[0] + r[1] * s[1] + r[2] * s[2] + r[3];
-                    let v = v.clamp(0., 1.) * 255.;
-                    assert!((v - rgb[3 * i + k] as f32).abs() < 1.6, "{p:?} {i} {k} {v}")
-                }
+            verify_recipe((w, h), p, &data, &rgb);
+        }
+    }
+    fn verify_recipe((w, h): (usize, usize), p: Planes, data: &[u8], rgb: &[u8]) {
+        // The numbers for a program give the same.
+        let recipe = p.recipe();
+        let list = p.list(w, h);
+        for i in 0..w * h {
+            let s: Vec<f32> = (0..3)
+                .map(|k| {
+                    let (at, line, _) = *list.get(k).unwrap_or(&list[0]);
+                    let (x, y) = if k == 0 { (1, 1) } else { p.factors() };
+                    let at = at + (i / w / y * line + i % w / x) * p.sample();
+                    if p.sample() == 1 {
+                        data[at] as f32 / 255.
+                    } else {
+                        u16::from_le_bytes([data[at], data[at + 1]]) as f32 / 65535.
+                    }
+                })
+                .collect();
+            for (k, r) in recipe.rows.iter().enumerate() {
+                let v = r[0] * s[0] + r[1] * s[1] + r[2] * s[2] + r[3];
+                let v = v.clamp(0., 1.) * 255.;
+                assert!((v - rgb[3 * i + k] as f32).abs() < 1.6, "{p:?} {i} {k} {v}")
             }
         }
+    }
+
+    #[test]
+    fn y4m_keeps_field_order_and_accepts_a_header_without_frames() {
+        let mut m = Media::default();
+        m.y4m(b"YUV4MPEG2 W3 H2 F50:1 Ib C420 XCOLORRANGE=FULL\n")
+            .unwrap();
+        assert_eq!((m.w, m.h, m.fps, m.first_field), (3, 2, 50., Some(1)));
+        assert!(m.signal.full && m.frames.is_empty());
+        assert!(m.y4m(b"YUV4MPEG2 W3 H2 F0:1 Ib C420\n").is_none());
     }
 }

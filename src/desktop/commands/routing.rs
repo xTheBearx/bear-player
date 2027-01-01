@@ -1,8 +1,10 @@
 //! Route desktop commands and keep popup selection in sync.
 use super::*;
 use Action as A;
-use Action::{Audio, Browse, Channels, Connect, Device};
-use Action::{Beside, Keep, Line, Playlist, Scan, Slide};
+use Action::{AddAddress, Audio, Back, Browse, Channels, Connect, Device, Sound};
+use Action::{ApplyDefaults, CheckUpdate, ReleasePage, ResetSelection};
+use Action::{Beside, Field, Keep, Line, Playlist, Scan, Slide};
+use Action::{DownloadUpdate, InstallUpdate};
 
 type Output = Result<(), String>;
 type Previous = (Option<Menu>, usize);
@@ -22,7 +24,13 @@ impl Player {
                 }
             }
             A::FinishSound(apply) => self.finish_sound(apply),
-            A::Preference(value) => self.preference(value),
+            A::Preference(value) => {
+                // Normal actions dismiss their menu. Preferences keeps its
+                // page and draft until Close or a successful OK.
+                self.ui.menu = previous.0;
+                self.preference(value);
+            }
+            A::Manual(target) => self.read_manual(target, previous.0),
             A::Menu(m) => self.open_menu(m, previous.0),
             _ => return self.tools(a, c, previous),
         }
@@ -31,29 +39,61 @@ impl Player {
 
     fn tools(&mut self, a: A, c: &mut WindowCanvas, old: Previous) -> Output {
         match a {
+            A::Quit => {
+                if self.confirm_exit(false) {
+                    self.ui.lib.exit = true;
+                }
+            }
+            A::PasteAddress => self.paste_url(c, old.0),
+            A::CloseCurrent => {
+                self.action(A::CloseTab(self.ui.lib.place()), c)?;
+            }
+            A::Navigate(next) => self.navigate_queue(next),
+            A::SelectAll => self.select_all(),
+            A::CycleAudio => self.next_audio(c)?,
+            _ => return self.extras(a, c, old),
+        }
+        Ok(())
+    }
+
+    fn paste_url(&mut self, c: &WindowCanvas, old: Option<Menu>) {
+        let clipboard = c.window().subsystem().clipboard();
+        if let Ok(text) = clipboard.clipboard_text()
+            && text.len() <= 8192
+            && text.contains("://")
+        {
+            self.ui.url = text.trim().to_owned();
+        }
+        self.open_menu(Menu::Network, old);
+    }
+
+    fn extras(&mut self, a: A, c: &mut WindowCanvas, old: Previous) -> Output {
+        match a {
+            A::PhotoZoom(k) => {
+                self.zoom_key(k);
+            }
             A::Gallery(value) => self.gallery_action(value),
             A::Pixels => self.actual_pixels(),
             A::Page(n) => self.photo_page(n),
             A::Segment => self.segment_export(),
             A::Analyze(value) => self.analysis_change(value),
+            A::OpenDiagnostics => self.open_diagnostics(),
             A::Report => self.export_report(c)?,
             A::Consent(id, session) => self.allow_decoder(id, session),
-            _ => return self.route_controls(a, c, old),
+            _ => return self.route(a, c, old),
         }
         Ok(())
     }
 
-    fn route_controls(
-        &mut self,
-        a: Action,
-        c: &mut WindowCanvas,
-        (old, page): Previous,
-    ) -> Result<(), String> {
+    fn route(&mut self, a: A, c: &mut WindowCanvas, prior: Previous) -> Output {
+        let (old, page) = prior;
         match a {
-            Playlist(_) | Scan | Keep | Slide(_) | Line | Beside(_) => {
+            Playlist(_) | Scan | Field | Keep | Slide(_) | Line | Beside(_) => {
                 self.menu_action(a, old, page)
             }
-            A::Tab(_)
+            A::Revision(_)
+            | A::ReopenTab
+            | A::Tab(_)
             | A::CloseTab(_)
             | A::Sort(_)
             | A::Watch
@@ -62,10 +102,10 @@ impl Player {
             | A::Store(_)
             | A::Saved(_)
             | A::Mark(_) => self.library_action(a),
-            A::AddAddress | Browse(_) | A::Back | Connect(_) => {
+            AddAddress | Browse(_) | Back | Connect(_) => {
                 self.network_action(a);
             }
-            A::Sound(_) | Channels(_) | Device(_) | Audio(_) => {
+            Sound(_) | Channels(_) | Device(_) | Audio(_) => {
                 self.audio_action(a, page);
             }
             A::Adjust(_) | A::Card | A::Decode => self.video_action(a, page),
@@ -89,12 +129,12 @@ impl Player {
             | A::Subtitle(_) => self.caption_action(a),
             A::Key(K::Y | K::U | K::F) => self.window_action(a, c)?,
             A::Key(_) => self.play_key(a),
-            A::Group(_)
-            | A::FileType(_)
-            | A::ResetSelection
-            | A::ApplyDefaults
-            | A::CheckUpdate
-            | A::InstallUpdate => self.settings_action(a, old),
+            A::Group(_) | A::FileType(_) | ResetSelection | ApplyDefaults => {
+                self.settings_action(a, old)
+            }
+            CheckUpdate | ReleasePage | DownloadUpdate | InstallUpdate => {
+                self.update_action(a);
+            }
             _ => return self.route_queue(a, c),
         }
         Ok(())
@@ -115,7 +155,7 @@ impl Player {
             A::Recovery => self.session_toggle(),
             A::RestoreQueue => self.session_restore(),
             A::DiscardQueue => self.session_discard(),
-            A::Drop(i) if i == self.idx => self.action(A::Remove, c)?,
+            A::Drop(i) if i == self.idx => self.queue_action(A::Remove),
             A::Seek | A::Interval | A::Hide | A::Volume => (),
             _ => self.queue_action(a),
         }
@@ -124,10 +164,13 @@ impl Player {
 
     fn open_menu(&mut self, m: Menu, old: Option<Menu>) {
         self.ui.health.action("menu");
-        if old == Some(m) {
+        if m == Menu::Guide {
+            self.ui.manual.start();
+        } else if old == Some(m) {
             return;
         }
         match m {
+            Menu::Commands => self.begin_commands(old),
             Menu::Devices | Menu::Audio => self.refresh_devices(),
             Menu::Sound => self.begin_sound(),
             Menu::Style => self.ui.sub.begin_style(),
@@ -164,7 +207,7 @@ impl Player {
                 self.ui.page = page;
                 self.ui.menu = old
             }
-            Keep | Slide(_) | Line | Beside(_) => {
+            A::Field | Keep | Slide(_) | Line | Beside(_) => {
                 if let Action::Beside(side) = a {
                     self.ui.focus = None;
                     self.ui.beside.select(Some(side))

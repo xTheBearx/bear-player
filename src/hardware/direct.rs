@@ -4,7 +4,7 @@
 use super::Surface;
 use crate::codec::{Drawn, Pixels};
 use crate::color::{Chroma, Signal};
-use crate::{Card, Media, Planes};
+use crate::{Media, color::Card, color::Planes};
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -12,12 +12,20 @@ use std::sync::Arc;
 /// One plane in an exported DRM PRIME image.
 #[cfg(target_os = "linux")]
 pub struct DmaPlane {
+    /// Owned DMA-BUF file descriptor. Keep the exporting frame alive during
+    /// import and rendering.
     pub file: OwnedFd,
+    /// Plane width in samples.
     pub width: u32,
+    /// Plane height in sample rows.
     pub height: u32,
+    /// DRM four-character format code for this plane.
     pub format: u32,
+    /// Byte offset of the plane within its DMA buffer.
     pub offset: u32,
+    /// Row stride in bytes.
     pub pitch: u32,
+    /// DRM format modifier describing the memory layout.
     pub modifier: u64,
 }
 
@@ -48,10 +56,12 @@ impl DirectFrame {
         })))
     }
 
+    /// Visible frame width and height in pixels.
     pub fn size(&self) -> (usize, usize) {
         self.0.size
     }
 
+    /// Decoded sample precision in bits per component.
     pub fn depth(&self) -> usize {
         self.0.surface.0.pool.shape.depth
     }
@@ -61,11 +71,14 @@ impl DirectFrame {
         &self.0.dma
     }
 
+    /// Borrow the luma and interleaved chroma planes for DMA-BUF import.
     #[cfg(target_os = "linux")]
     pub fn buffers(&self) -> &[DmaPlane; 2] {
         &self.0.dma
     }
 
+    /// Describe the sample layout and colour signal without reading the GPU
+    /// surface back into CPU memory.
     pub fn planes(&self) -> Planes {
         Planes::new(self.depth(), Chroma::C420, self.0.signal, self.size())
     }

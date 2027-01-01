@@ -18,23 +18,23 @@ fn alike(a: &str, b: &str) -> usize {
 }
 /// Names of files with an index in boxes.
 pub const MOVIES: &[&str] = &["mp4", "mov", "m4v", "m4a", "3gp", "m4b", "insv", "lrv"];
+fn name(p: &Path) -> String {
+    let name = p.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+fn end(p: &Path) -> String {
+    let end = p.extension().unwrap_or_default();
+    end.to_string_lossy().to_lowercase()
+}
+fn date(p: &Path) -> Option<std::time::Duration> {
+    let date = std::fs::metadata(p).ok()?.modified().ok()?;
+    date.duration_since(std::time::UNIX_EPOCH).ok()
+}
 /// Files of some kinds that may have been made in the same way as `path`.
 pub fn list(path: &Path, kinds: &[&str]) -> Vec<PathBuf> {
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
     let Ok(all) = std::fs::read_dir(folder.unwrap_or(Path::new("."))) else {
         return vec![];
-    };
-    let name = |p: &Path| {
-        let name = p.file_stem().unwrap_or_default();
-        name.to_string_lossy().into_owned()
-    };
-    let end = |p: &Path| {
-        let end = p.extension().unwrap_or_default();
-        end.to_string_lossy().to_lowercase()
-    };
-    let date = |p: &Path| {
-        let date = std::fs::metadata(p).ok()?.modified().ok()?;
-        date.duration_since(std::time::UNIX_EPOCH).ok()
     };
     let (own, day) = (name(path), date(path).unwrap_or_default());
     let mut list: Vec<_> = all
@@ -51,7 +51,14 @@ pub fn list(path: &Path, kinds: &[&str]) -> Vec<PathBuf> {
         .collect();
     list.sort();
     list.truncate(80);
-    // Files of the same program come first, but order the rest as well.
+    same_brand_first(path, list)
+}
+
+// Files of the same program come first, but order the rest as well.
+fn same_brand_first(
+    path: &Path,
+    list: Vec<(std::cmp::Reverse<usize>, u64, PathBuf)>,
+) -> Vec<PathBuf> {
     let own = super::open(path).ok().and_then(|mut i| brand(&mut i));
     let mut files: Vec<_> = list
         .into_iter()

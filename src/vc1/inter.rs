@@ -1,34 +1,96 @@
-//! Prediction for progressive and interlaced P and B frames.
+//! Prediction for progressive P and B frames.
 
 use super::*;
+
+struct PredictedModes {
+    intra: u8,
+    mask: usize,
+    coded: bool,
+}
+
+struct Bidirectional {
+    used: [bool; 2],
+    coded: bool,
+    d: [Vector; 2],
+}
+
+fn projected([a, c, side]: [Option<Vector>; 3]) -> Vector {
+    match (a, c, side) {
+        (Some(a), c, Some(d)) => {
+            let c = c.unwrap_or_default();
+            [median(a[0], c[0], d[0]), median(a[1], c[1], d[1])]
+        }
+        (a, c, _) => a.or(c).unwrap_or_default(),
+    }
+}
 
 impl Work<'_> {
     // Clamp a vector of a progressive picture to the surroundings of the
     // picture, sections 8.3.5.3.4 and 8.4.5.
-    fn pull(v: i32, at: usize, count: usize, unit: i32, border: i32) -> i32 {
+    fn pull(v: i32, at: usize, count: usize, (unit, border): (i32, i32)) -> i32 {
         let origin = unit * at as i32;
         v.clamp(-border - origin, unit * count as i32 - 4 - origin)
     }
-    pub(super) fn predicted(&mut self, b: &mut Bits, k: usize) -> Option<()> {
-        let p = self.p;
+
+    pub(super) fn apply_delta(&self, v: Vector, d: Vector) -> Vector {
+        let widths = WIDTHS[self.p.range];
+        [0, 1].map(|axis| wrap(v[axis] + d[axis], 1 << (widths[axis] - 1)))
+    }
+
+    fn predicted_vector(
+        &mut self,
+        b: &mut Bits,
+        (k, j): (usize, usize),
+        split: bool,
+        symbol: usize,
+    ) -> Option<()> {
         let (x, y) = (k % self.mw, k / self.mw);
-        let split = p.mixed && Self::flag(&p.kinds, b, k)?;
-        let skipped = Self::flag(&p.skips, b, k)?;
-        let mut q = p.q;
-        let mut mask = if split && !skipped {
-            book(b, 119 + p.pattern)?
+        let d = self.difference(b, symbol % 37)?;
+        let i = 4 * k + j;
+        let [a, c, side] = self
+            .neighbours(k, j, split)
+            .map(|i| i.map(|i| self.mv[0][i]));
+        let mut v = projected([a, c, side]);
+        let border = if split { 28 } else { 60 };
+        v[0] = Self::pull(v[0], 2 * x + j % 2, 2 * self.mw, (32, border));
+        v[1] = Self::pull(v[1], 2 * y + j / 2, 2 * self.mh, (32, border));
+
+        v = Self::hybrid(b, v, a, c)?;
+        v = self.apply_delta(v, d);
+        let end = if split { i + 1 } else { i + 4 };
+        self.mv[0][i..end].fill(v);
+        Some(())
+    }
+
+    fn vector_symbol(&self, b: &mut Bits, omit: bool) -> Option<usize> {
+        if omit {
+            Some(0)
         } else {
-            0
-        };
+            Some(book(b, 115 + self.p.vectors)? + 1)
+        }
+    }
+
+    fn predicted_mask(&self, b: &mut Bits, split: bool, skipped: bool) -> Option<usize> {
+        if split && !skipped {
+            book(b, 119 + self.p.pattern)
+        } else {
+            Some(0)
+        }
+    }
+
+    fn predicted_modes(
+        &mut self,
+        b: &mut Bits,
+        k: usize,
+        split: bool,
+        skipped: bool,
+    ) -> Option<PredictedModes> {
+        let mut mask = self.predicted_mask(b, split, skipped)?;
         let mut intra = 0u8;
-        let mut ac = false;
         let mut coded = false;
         for j in 0..if split { 4 } else { 1 } {
-            let symbol = if skipped || split && mask & (32 >> j) == 0 {
-                0
-            } else {
-                book(b, 115 + p.vectors)? + 1
-            };
+            let omit = skipped || split && mask & (32 >> j) == 0;
+            let symbol = self.vector_symbol(b, omit)?;
             let more = symbol >= 37;
             if split && !more {
                 mask &= !(32 >> j)
@@ -38,119 +100,161 @@ impl Work<'_> {
                 intra |= if split { 32 >> j } else { 63 };
                 continue;
             }
-            let d = self.difference(b, symbol % 37)?;
-            let i = 4 * k + j;
-            let [a, c, side] = self
-                .neighbours(k, j, split)
-                .map(|i| i.map(|i| self.mv[0][i]));
-            let mut v = match (a, c, side) {
-                (Some(a), c, Some(d)) => {
-                    let c = c.unwrap_or_default();
-                    [median(a[0], c[0], d[0]), median(a[1], c[1], d[1])]
-                }
-                (a, c, _) => a.or(c).unwrap_or_default(),
-            };
-            let border = if split { 28 } else { 60 };
-            v[0] = Self::pull(v[0], 2 * x + j % 2, 2 * self.mw, 32, border);
-            v[1] = Self::pull(v[1], 2 * y + j / 2, 2 * self.mh, 32, border);
-            if let (Some(a), Some(c)) = (a, c)
-                && [a, c]
-                    .iter()
-                    .any(|n| (v[0] - n[0]).abs() + (v[1] - n[1]).abs() > 32)
-            {
-                v = if b.flag()? { a } else { c }
-            }
-            for axis in 0..2 {
-                v[axis] = wrap(v[axis] + d[axis], 1 << (WIDTHS[p.range][axis] - 1))
-            }
-            let end = if split { i + 1 } else { i + 4 };
-            self.mv[0][i..end].fill(v)
+            self.predicted_vector(b, (k, j), split, symbol)?;
         }
-        if split {
-            let count = (intra & 60).count_ones();
-            if count > 2 {
-                intra |= 3
-            }
-            self.intra[k] = intra;
-            let inter = mask & !(intra as usize) != 0;
-            if intra != 0 || inter {
-                q = self.quantizer(b, k)?;
-                let near = (0..6).any(|j| {
-                    let cols = if j < 4 { 2 * self.mw } else { self.mw };
-                    let first = if j < 4 { 2 * self.top } else { self.top };
-                    let (x, y) = self.cell(k, j);
-                    let intra_at = |x: usize, y: usize| {
-                        let k = if j < 4 {
-                            y / 2 * self.mw + x / 2
-                        } else {
-                            y * cols + x
-                        };
-                        let j = if j < 4 { y % 2 * 2 + x % 2 } else { j };
-                        self.intra[k] & (32 >> j) != 0
-                    };
-                    intra & (32 >> j) != 0
-                        && (x > 0 && intra_at(x - 1, y) || y > first && intra_at(x, y - 1))
-                });
-                ac = near && b.flag()?
-            }
-            if inter {
-                self.first_shape(b)?
-            }
-        } else if intra != 0 {
-            self.intra[k] = 63;
-            if !coded {
-                q = self.quantizer(b, k)?
-            }
-            ac = b.flag()?;
-            if coded {
-                mask = book(b, 119 + p.pattern)?;
-                q = self.quantizer(b, k)?
-            }
-            return self.intra_all(b, k, q, mask, ac);
-        } else if coded {
+        Some(PredictedModes { intra, mask, coded })
+    }
+
+    fn has_intra_neighbour(&self, k: usize, intra: u8) -> bool {
+        (0..6).any(|j| {
+            let cols = if j < 4 { 2 * self.mw } else { self.mw };
+            let first = if j < 4 { 2 * self.top } else { self.top };
+            let (x, y) = self.cell(k, j);
+            let intra_at = |x: usize, y: usize| {
+                let k = if j < 4 {
+                    y / 2 * self.mw + x / 2
+                } else {
+                    y * cols + x
+                };
+                let j = if j < 4 { y % 2 * 2 + x % 2 } else { j };
+                self.intra[k] & (32 >> j) != 0
+            };
+            intra & (32 >> j) != 0
+                && (x > 0 && intra_at(x - 1, y) || y > first && intra_at(x, y - 1))
+        })
+    }
+
+    /// With coded AC, the quantizer follows the mask. Otherwise it is
+    /// signalled before the prediction flag.
+    fn progressive_intra(&mut self, b: &mut Bits, k: usize, coded: bool) -> Option<()> {
+        let p = self.p;
+        let mut q = 0;
+        if !coded {
+            q = self.quantizer(b, k)?
+        }
+        let ac = b.flag()?;
+        let mut mask = 0;
+        if coded {
             mask = book(b, 119 + p.pattern)?;
+            q = self.quantizer(b, k)?
+        }
+        self.intra_all(b, k, Intra { q, mask, ac })
+    }
+
+    fn split_modes(
+        &mut self,
+        b: &mut Bits,
+        k: usize,
+        mut intra: u8,
+        mask: usize,
+    ) -> Option<(u8, Intra)> {
+        let mut q = self.p.q;
+        let mut ac = false;
+        let count = (intra & 60).count_ones();
+        if count > 2 {
+            intra |= 3
+        }
+        self.intra[k] = intra;
+        let inter = mask & !(intra as usize) != 0;
+        if intra != 0 || inter {
             q = self.quantizer(b, k)?;
+            ac = self.has_intra_neighbour(k, intra) && b.flag()?
+        }
+        if inter {
             self.first_shape(b)?
         }
+
+        Some((intra, Intra { q, mask, ac }))
+    }
+
+    pub(super) fn predicted(&mut self, b: &mut Bits, k: usize) -> Option<()> {
+        let p = self.p;
+        let split = p.mixed && Self::flag(&p.kinds, b, k)?;
+        let skipped = Self::flag(&p.skips, b, k)?;
+
+        let modes = self.predicted_modes(b, k, split, skipped)?;
+        let mut intra = modes.intra;
+        let mut details = Intra {
+            q: p.q,
+            mask: modes.mask,
+            ac: false,
+        };
+        if split {
+            (intra, details) = self.split_modes(b, k, intra, modes.mask)?;
+        } else if intra != 0 {
+            self.intra[k] = 63;
+            return self.progressive_intra(b, k, modes.coded);
+        } else if modes.coded {
+            details.mask = book(b, 119 + p.pattern)?;
+            details.q = self.quantizer(b, k)?;
+            self.first_shape(b)?
+        }
+        self.apply_prediction(b, k, (split, intra), details)
+    }
+
+    fn apply_prediction(
+        &mut self,
+        b: &mut Bits,
+        k: usize,
+        (split, intra): (bool, u8),
+        details: Intra,
+    ) -> Option<()> {
         self.note(k);
         if intra != 63 {
             let mut out = [[0; 256]; 3];
-            self.compensate(k, 0, split, &mut out, false)?;
+            self.compensate(k, 0, split, (&mut out, false))?;
             self.put(k, &out)
         }
         for j in 0..6 {
-            let on = mask & (32 >> j) != 0;
+            let on = details.mask & (32 >> j) != 0;
             if intra & (32 >> j) != 0 {
-                self.intra_block(b, k, j, q, on, ac)?
+                self.intra_block(b, k, j, details)?
             } else if on {
-                self.residual(b, k, j, q)?
+                self.residual(b, k, j, details.q)?
             }
         }
         Some(())
     }
-    pub(super) fn bidirectional(&mut self, b: &mut Bits, k: usize) -> Option<()> {
-        let p = self.p;
+}
+
+impl Work<'_> {
+    fn bidirectional_vectors(
+        &mut self,
+        k: usize,
+        d: [Vector; 2],
+        used: [bool; 2],
+        direct: bool,
+    ) -> Option<()> {
         let (x, y) = (k % self.mw, k / self.mw);
-        let direct = Self::flag(&p.kinds, b, k)?;
-        let skipped = Self::flag(&p.skips, b, k)?;
-        let mut symbol = 0;
-        if !direct && !skipped {
-            symbol = book(b, 115 + p.vectors)? + 1
-        }
-        if symbol % 37 == 36 {
-            let coded = symbol >= 37;
-            let mut q = 0;
-            if !coded {
-                q = self.quantizer(b, k)?
+        // Without a vector of its own a direction takes the direct one.
+        let next = self.refs[1]?.motion.get(k)?[0];
+        for dir in 0..2 {
+            let mut v = next.map(|v| self.direct(v, dir));
+            v[0] = Self::pull(v[0], x, self.mw, (64, 60));
+            v[1] = Self::pull(v[1], y, self.mh, (64, 60));
+            if used[dir] && !direct {
+                let [a, c, side] = self
+                    .neighbours(k, 0, false)
+                    .map(|i| i.map(|i| self.mv[dir][i]));
+                v = projected([a, c, side]);
+                let unit = if self.s.advanced { 64 } else { 32 };
+                v[0] = Self::pull(v[0], x, self.mw, (unit, unit - 4));
+                v[1] = Self::pull(v[1], y, self.mh, (unit, unit - 4));
+                v = self.apply_delta(v, d[dir]);
             }
-            let ac = b.flag()?;
-            let mut mask = 0;
-            if coded {
-                mask = book(b, 119 + p.pattern)?;
-                q = self.quantizer(b, k)?
-            }
-            return self.intra_all(b, k, q, mask, ac);
+            self.mv[dir][4 * k..4 * k + 4].fill(v)
         }
+        Some(())
+    }
+
+    fn read_bidirectional(
+        &self,
+        b: &mut Bits,
+        symbol: usize,
+        direct: bool,
+        skipped: bool,
+    ) -> Option<Bidirectional> {
+        let p = self.p;
         let first = self.difference(b, symbol % 37)?;
         let mut used = [true; 2];
         let mut d = [[0; 2]; 2];
@@ -171,36 +275,24 @@ impl Work<'_> {
                 coded = symbol >= 37
             }
         }
-        // Without a vector of its own a direction takes the direct one.
-        let next = self.refs[1]?.motion.get(k)?[0];
-        for dir in 0..2 {
-            let mut v = next.map(|v| self.direct(v, dir));
-            v[0] = Self::pull(v[0], x, self.mw, 64, 60);
-            v[1] = Self::pull(v[1], y, self.mh, 64, 60);
-            if used[dir] && !direct {
-                let [a, c, side] = self
-                    .neighbours(k, 0, false)
-                    .map(|i| i.map(|i| self.mv[dir][i]));
-                v = match (a, c, side) {
-                    (Some(a), c, Some(d)) => {
-                        let c = c.unwrap_or_default();
-                        [median(a[0], c[0], d[0]), median(a[1], c[1], d[1])]
-                    }
-                    (a, c, _) => a.or(c).unwrap_or_default(),
-                };
-                let unit = if self.s.advanced { 64 } else { 32 };
-                v[0] = Self::pull(v[0], x, self.mw, unit, unit - 4);
-                v[1] = Self::pull(v[1], y, self.mh, unit, unit - 4);
-                for axis in 0..2 {
-                    v[axis] = wrap(v[axis] + d[dir][axis], 1 << (WIDTHS[p.range][axis] - 1))
-                }
-            }
-            self.mv[dir][4 * k..4 * k + 4].fill(v)
+        Some(Bidirectional { used, d, coded })
+    }
+
+    pub(super) fn bidirectional(&mut self, b: &mut Bits, k: usize) -> Option<()> {
+        let p = self.p;
+        let direct = Self::flag(&p.kinds, b, k)?;
+        let skipped = Self::flag(&p.skips, b, k)?;
+        let symbol = self.vector_symbol(b, direct || skipped)?;
+        if symbol % 37 == 36 {
+            return self.progressive_intra(b, k, symbol >= 37);
         }
+        let Bidirectional { d, used, coded } =
+            self.read_bidirectional(b, symbol, direct, skipped)?;
+        self.bidirectional_vectors(k, d, used, direct)?;
         let mut out = [[0; 256]; 3];
         for dir in 0..2 {
             if used[dir] {
-                self.compensate(k, dir, false, &mut out, dir == 1 && used[0])?
+                self.compensate(k, dir, false, (&mut out, dir == 1 && used[0]))?
             }
         }
         self.put(k, &out);
@@ -212,190 +304,16 @@ impl Work<'_> {
         }
         Some(())
     }
-    // Predict the vector of a block, or of a field of a macroblock, in an
-    // interlaced frame. Figures 134–147: candidates for a frame average both
-    // fields of the neighbouring column, those for a field keep its parity.
-    fn frame_vector(&self, k: usize, slot: usize, dir: usize) -> Vector {
-        let w = self.mw;
-        let field = self.paired[k];
-        let mut a = [[0; 2]; 3];
-        let mut n = 0;
-        let mut add = |k: usize, at: usize| {
-            if self.intra[k] != 0 {
-                return;
-            }
-            let v = &self.mv[dir][4 * k..4 * k + 4];
-            a[n] = if !self.paired[k] {
-                v[at]
-            } else if field {
-                v[(slot & 2) + (at & 1)]
-            } else {
-                let x = at & 1;
-                std::array::from_fn(|j| (v[x][j] + v[2 + x][j] + 1) >> 1)
-            };
-            n += 1
-        };
-        if slot & 1 != 0 {
-            add(k, slot - 1)
-        } else if k % w != 0 {
-            add(k - 1, slot + 1)
-        }
-        if !field && slot >= 2 {
-            add(k, 0);
-            add(k, 1)
-        } else if k / w > self.top {
-            add(k - w, 2 + (slot & 1));
-            if k % w + 1 < w {
-                add(k - w + 1, 2)
-            } else if w > 1 {
-                add(k - w - 1, 3)
-            }
-        }
-        let middle = || std::array::from_fn(|j| median(a[0][j], a[1][j], a[2][j]));
-        if !field {
-            return if n < 2 { a[0] } else { middle() };
-        }
-        let same = |v: &Vector| v[1] & 4 == 0;
-        let near = a[..n].iter().filter(|v| same(v)).count();
-        if n == 3 && (near == 0 || near == 3) {
-            return middle();
-        }
-        a[..n]
-            .iter()
-            .find(|v| same(v) == (near * 2 >= n))
-            .copied()
-            .unwrap_or_default()
-    }
-    pub(super) fn frame_block(&mut self, b: &mut Bits, k: usize) -> Option<()> {
-        let p = self.p;
-        let bidir = p.kind == B;
-        let skipped = Self::flag(&p.skips, b, k)?;
-        // Up to three choices each for one vector, two or four vectors for
-        // frames or fields, and intra.
-        let kind = if skipped {
-            2
-        } else if p.mixed {
-            CODES.four[p.modes].read(b)?
-        } else {
-            CODES.one[p.modes].read(b)?
-        };
-        if kind == if p.mixed { 14 } else { 8 } {
-            self.fields[k] = b.flag()?;
-            let mask = if b.flag()? {
-                CODES.pattern[p.pattern].read(b)?
-            } else {
-                0
-            };
-            let ac = b.flag()?;
-            let q = self.quantizer(b, k)?;
-            return self.intra_all(b, k, q, mask, ac);
-        }
-        let quad = kind >= 8;
-        let two = matches!(kind, 5..=7 | 11..=13);
-        self.fields[k] = matches!(kind, 1 | 4 | 6 | 7 | 9 | 12 | 13);
-        self.paired[k] = two;
-        let direct = bidir && Self::flag(&p.kinds, b, k)?;
-        let mut used = [true, false];
-        let mut switch = false;
-        if direct {
-            used = [true; 2]
-        } else if bidir {
-            let near = usize::from(p.fraction >= 128);
-            used = match table(b)? {
-                0 => [near == 0, near == 1],
-                1 => [near == 1, near == 0],
-                _ => [true; 2],
-            };
-            switch = two && used != [true; 2] && b.flag()?
-        }
-        let both = used == [true; 2];
-        let mask = if matches!(kind, 2 | 7 | 10 | 13) {
-            0
-        } else {
-            CODES.pattern[p.pattern].read(b)?
-        };
-        // One bit for each vector, the first on top.
-        let mut present = if skipped || direct {
-            0
-        } else if quad || both && two {
-            CODES.quad[p.fours].read(b)?
-        } else if both || two {
-            CODES.pair[p.twos].read(b)? << 2
-        } else {
-            usize::from(kind < 3) << 3
-        };
-        let dir = usize::from(!used[0]);
-        let dirs = [dir, if switch { 1 - dir } else { dir }];
-        if direct {
-            let next = *self.refs[1]?.motion.get(k)?;
-            for dir in 0..2 {
-                for j in 0..4 {
-                    let v = next[if two { j / 2 } else { 0 }];
-                    self.mv[dir][4 * k + j] = v.map(|v| self.direct(v, dir))
-                }
-            }
-        } else {
-            let mut vector = |w: &mut Self, b: &mut Bits, dir: usize, slot: usize, n: usize| {
-                let mut v = w.frame_vector(k, slot, dir);
-                if present & 8 != 0 {
-                    let (d, _) = w.delta(b)?;
-                    for axis in 0..2 {
-                        v[axis] = wrap(v[axis] + d[axis], 1 << (WIDTHS[p.range][axis] - 1))
-                    }
-                }
-                present <<= 1;
-                w.mv[dir][4 * k + slot..][..n].fill(v);
-                Some(())
-            };
-            if quad {
-                for part in 0..4 {
-                    vector(self, b, 0, part, 1)?
-                }
-            } else if two && both {
-                for (dir, slot) in [(0, 0), (1, 0), (0, 2), (1, 2)] {
-                    vector(self, b, dir, slot, 2)?
-                }
-            } else if two {
-                vector(self, b, dirs[0], 0, 2)?;
-                vector(self, b, dirs[1], 2, 2)?;
-                if switch {
-                    // Each direction repeats the only vector it has.
-                    let v = self.mv[dirs[0]][4 * k];
-                    self.mv[dirs[0]][4 * k + 2..4 * k + 4].fill(v);
-                    let v = self.mv[dirs[1]][4 * k + 2];
-                    self.mv[dirs[1]][4 * k..4 * k + 2].fill(v)
-                } else if bidir {
-                    vector(self, b, 1 - dir, 0, 2)?;
-                    vector(self, b, 1 - dir, 2, 2)?
-                }
-            } else if both {
-                vector(self, b, 0, 0, 4)?;
-                vector(self, b, 1, 0, 4)?
-            } else {
-                vector(self, b, dir, 0, 4)?;
-                if bidir {
-                    // Predicted like a first field, for the neighbours.
-                    self.paired[k] = true;
-                    let v = self.frame_vector(k, 0, 1 - dir);
-                    self.paired[k] = false;
-                    self.mv[1 - dir][4 * k..4 * k + 4].fill(v)
-                }
-            }
-        }
-        if !bidir {
-            self.motion[k] = [self.mv[0][4 * k], self.mv[0][4 * k + 2]]
-        }
-        let mut out = [[0; 256]; 3];
-        self.interlaced(k, dirs, &mut out, false)?;
-        if both {
-            self.interlaced(k, [1; 2], &mut out, true)?
-        }
-        self.put(k, &out);
-        if mask != 0 {
-            let q = self.quantizer(b, k)?;
-            self.first_shape(b)?;
-            self.residuals(b, k, q, mask)?
-        }
-        Some(())
-    }
+}
+
+#[test]
+fn progressive_projection_preserves_the_missing_neighbour_rules() {
+    let top = Some([7, -9]);
+    let side = Some([12, 8]);
+    let left = Some([5, 11]);
+    assert_eq!(projected([None, None, side]), [0, 0]);
+    assert_eq!(projected([top, None, side]), [7, 0]);
+    assert_eq!(projected([None, left, side]), [5, 11]);
+    assert_eq!(projected([top, left, None]), [7, -9]);
+    assert_eq!(projected([top, left, side]), [7, 8]);
 }

@@ -83,7 +83,7 @@ fn reject_invalid_quantizer_signalling() {
     for byte in [0xe0, 0xc0] {
         assert!(
             QuantMap::Explicit
-                .block(&mut Bits::new(&[byte]), 29, 0, 0, 1, 1)
+                .block(&mut Bits::new(&[byte]), 29, (0, 0), (1, 1))
                 .is_none()
         );
     }
@@ -94,9 +94,90 @@ fn reject_invalid_quantizer_signalling() {
             .enumerate()
         {
             assert_eq!(
-                map.block(&mut Bits::new(&[]), 8, x, y, 3, 3),
+                map.block(&mut Bits::new(&[]), 8, (x, y), (3, 3)),
                 Some(if n == i { 17 } else { 8 })
             );
         }
+    }
+}
+
+/// Distinct rows expose field parity at the first and last scan lines.
+/// The output deliberately spans every other line at a non-zero offset.
+fn fetch_fixture(v: Vector, mode: (bool, bool), paired: bool, average: bool) -> [u8; 4] {
+    let pixels = [
+        8, 44, 190, 211, 199, 132, 107, 233, 244, 11, 47, 184, 35, 139, 201, 7,
+    ];
+    let view = View {
+        data: &pixels,
+        stride: 4,
+        w: 4,
+        h: 4,
+        paired,
+    };
+    let area = Area {
+        x: 2,
+        y: 1,
+        w: 2,
+        h: 2,
+        step: 2,
+    };
+    let mut out = [100; 256];
+    view.fetch(((0, 0), v), area, mode, (&mut out, average));
+    assert_eq!(&out[20..50], &[100; 30]);
+    [out[18], out[19], out[50], out[51]]
+}
+
+#[test]
+fn signed_quarter_sample_filters_and_paired_borders() {
+    for (v, mode, paired, want) in [
+        ([1, 2], (true, false), false, [97, 105, 205, 49]),
+        ([3, 2], (false, true), false, [92, 133, 109, 76]),
+        ([0, -1], (true, true), true, [50, 63, 142, 115]),
+        ([-1, 0], (true, false), false, [6, 26, 203, 149]),
+        ([-4, -4], (true, false), true, [199, 199, 8, 8]),
+    ] {
+        assert_eq!(fetch_fixture(v, mode, paired, false), want);
+        let averaged = want.map(|n| ((n as u16 + 101) >> 1) as u8);
+        assert_eq!(fetch_fixture(v, mode, paired, true), averaged);
+    }
+}
+
+#[test]
+fn field_motion_reads_only_the_signalled_light_change() {
+    let mut p = Params {
+        kind: P,
+        pair: Some([P, P]),
+        q: 12,
+        ..Default::default()
+    };
+    // Escape, mode 2, bottom field only, intensity (+7, -1).
+    let mut b = Bits::new(&[0x12, 0x8f, 0xf8]);
+    assert_eq!(p.mode(&mut b), Some([None, Some((7, -1))]));
+    assert_eq!(b.pos, 21);
+    assert!(p.cubic && p.halfpel && !p.mixed);
+    let mut short = Bits::new(&[0x12, 0x8f, 0xf8]);
+    short.end = 20;
+    assert_eq!(p.mode(&mut short), None);
+    assert_eq!(short.pos, 15);
+    // For B pictures the three-bit escape selects a mode directly.
+    p.kind = B;
+    let mut b = Bits::new(&[0]);
+    assert_eq!(p.mode(&mut b), Some([None; 2]));
+    assert_eq!(b.pos, 3);
+    assert!(!p.cubic && p.halfpel && !p.mixed);
+}
+
+#[test]
+fn quantizer_profiles_consume_only_their_own_bits() {
+    for (map, expected, width) in [
+        (QuantMap::Fixed, 8, 0),
+        (QuantMap::Binary(13), 13, 1),
+        (QuantMap::Explicit, 13, 3),
+        (QuantMap::Implicit(22), 22, 0),
+        (QuantMap::Boundary(4, 16), 16, 0),
+    ] {
+        let mut b = Bits::new(&[0xa0]);
+        assert_eq!(map.block(&mut b, 8, (2, 1), (3, 3)), Some(expected));
+        assert_eq!(b.pos, width);
     }
 }

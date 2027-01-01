@@ -6,7 +6,7 @@ use jxl_oxide::{AllocTracker, JxlImage};
 
 pub(super) fn decode(b: &[u8], playback: bool) -> Option<Media> {
     let file = JxlImage::builder()
-        .alloc_tracker(AllocTracker::with_limit(crate::LIMIT))
+        .alloc_tracker(AllocTracker::with_limit(crate::binary::LIMIT))
         .read(b)
         .ok()?;
     let count = file.num_loaded_keyframes();

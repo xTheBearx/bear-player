@@ -26,14 +26,8 @@ pub enum Plan {
     },
 }
 pub type Points = [[Vector; 3]; 2];
-/// Vectors sent for a prediction list.
-#[derive(Clone, Copy, Default)]
-struct Sent {
-    /// Reference picture, if the list is used.
-    index: Option<usize>,
-    delta: [Vector; 3],
-    second: bool,
-}
+mod merge;
+mod sent;
 /// Angle and distance of a partition by its index.
 fn partition(i: usize) -> (usize, usize) {
     let mut n = 0;
@@ -46,12 +40,13 @@ fn partition(i: usize) -> (usize, usize) {
                 18..=21 | 27..=30 => distance > 0,
                 _ => false,
             };
-            if sent {
-                if n == i {
-                    return (angle, distance);
-                }
-                n += 1
+            if !sent {
+                continue;
             }
+            if n == i {
+                return (angle, distance);
+            }
+            n += 1
         }
     }
     (0, 1)
@@ -104,6 +99,22 @@ impl Worker<'_> {
                 shift = 6
             }
         }
+        let list = self.copy_neighbors(u, most, large);
+        let mut v = if index < most { list[index] } else { list[0] };
+        if !merge {
+            v = (v.snap(shift) + delta.map(|v| v << shift)).wrap()
+        }
+        if large {
+            remember(&mut self.state.copies, v, |a, b| a == b)
+        }
+        let m = Motion {
+            v: [v, Vector::ZERO],
+            ..Motion::INTRA
+        };
+        self.store(u.area(), m);
+        self.plan = Plan::Copy(v)
+    }
+    fn copy_neighbors(&self, u: &Cu, most: usize, large: bool) -> [Vector; 8] {
         // Neighbours on the left and above come first, then earlier vectors.
         let mut list = [Vector::ZERO; 8];
         let mut count = 0;
@@ -119,7 +130,7 @@ impl Worker<'_> {
             }
         }
         let near = count;
-        for (i, &v) in self.copies.iter().rev().enumerate() {
+        for (i, &v) in self.state.copies.iter().rev().enumerate() {
             if count >= most {
                 break;
             }
@@ -128,19 +139,7 @@ impl Worker<'_> {
                 count += 1
             }
         }
-        let mut v = if index < most { list[index] } else { list[0] };
-        if !merge {
-            v = (v.snap(shift) + delta.map(|v| v << shift)).wrap()
-        }
-        if large {
-            remember(&mut self.copies, v, |a, b| a == b)
-        }
-        let m = Motion {
-            v: [v, Vector::ZERO],
-            ..Motion::INTRA
-        };
-        self.store(u.area(), m);
-        self.plan = Plan::Copy(v)
+        list
     }
     pub fn store(&mut self, area: [usize; 4], m: Motion) {
         Side::fill(&mut self.pic.motion, self.side.cols, area, m)
@@ -184,343 +183,6 @@ impl Worker<'_> {
         }
         .wrap()
     }
-    fn merge_unit(&mut self, u: &mut Cu, skip: bool) {
-        let (w, h) = (u.w, u.h);
-        let s = self.s;
-        let subblocks = match s.affine {
-            true => s.subblock_merge,
-            false => (s.sbtmvp && self.h.temporal) as usize,
-        };
-        if subblocks > 0 && w >= 8 && h >= 8 && self.c.bin(SUBBLOCK + self.varied(u)) {
-            let index = self.c.index(subblocks - 1, SUBBLOCK_INDEX);
-            return self.merge_subblocks(u, index, subblocks);
-        }
-        let small = w < 128 && h < 128;
-        let combine = s.ciip && !skip && small && w * h >= 64;
-        let wedge =
-            s.gpm && small && self.sh.kind == B && w >= 8 && h >= 8 && w < 8 * h && h < 8 * w;
-        if (combine || wedge) && !self.c.bin(REGULAR + !skip as usize) {
-            return if combine && (!wedge || self.c.bin(CIIP)) {
-                u.unit.flags |= Unit::COMBINED;
-                u.mode = intra::PLANAR;
-                let m = self.merged(u);
-                self.whole(u, m, false, false)
-            } else {
-                self.merge_wedge(u)
-            };
-        }
-        if s.mmvd && self.c.bin(MMVD) {
-            let base = (s.merge > 1 && self.c.bin(MMVD_BASE)) as usize;
-            let distance = self.c.index(7, MMVD_DISTANCE);
-            let direction = self.c.raw(2);
-            let step = 4 << distance << if self.h.mmvd_whole { 2 } else { 0 };
-            let v = match direction {
-                0 => Vector { x: step, y: 0 },
-                1 => Vector { x: -step, y: 0 },
-                2 => Vector { x: 0, y: step },
-                _ => Vector { x: 0, y: -step },
-            };
-            let mut m = self.candidates(u, base)[base];
-            self.moved(&mut m, v);
-            m.restrict(w, h);
-            return self.whole(u, m, false, true);
-        }
-        let m = self.merged(u);
-        self.whole(u, m, true, true)
-    }
-    /// Take over the motion that an index selects.
-    fn merged(&mut self, u: &Cu) -> Motion {
-        let index = self.c.index(self.s.merge - 1, MERGE_INDEX);
-        let mut m = self.candidates(u, index)[index];
-        m.restrict(u.w, u.h);
-        m
-    }
-    /// How many neighbours have motion that varies inside them.
-    fn varied(&self, u: &Cu) -> usize {
-        let (x, y) = (u.x as isize, u.y as isize);
-        [(x - 1, y), (x, y - 1)]
-            .iter()
-            .filter(|(x, y)| {
-                self.neighbour(*x, *y, 0)
-                    .is_some_and(|u| u.is(Unit::SUBBLOCKS))
-            })
-            .count()
-    }
-    /// Add an offset to a motion, scaled by the distances of its pictures,
-    /// H.266 8.5.2.7.
-    fn moved(&self, m: &mut Motion, v: Vector) {
-        if !m.both() {
-            let l = (m.refs[1] >= 0) as usize;
-            m.v[l] = (m.v[l] + v).clip();
-            return;
-        }
-        let t: [&Target; 2] = std::array::from_fn(|l| &self.refs.list[l][m.refs[l] as usize]);
-        let d = t.map(|t| self.pic.poc - t.poc);
-        let mut add = [v; 2];
-        if d[0] != d[1] {
-            let far = (d[0].abs() < d[1].abs()) as usize;
-            add[1 - far] = if !t[0].long && !t[1].long {
-                v.stretch(d[1 - far], d[far])
-            } else if d[0].signum() == d[1].signum() {
-                v
-            } else {
-                v.map(|v| -v)
-            }
-        }
-        for (v, a) in m.v.iter_mut().zip(add) {
-            *v = (*v + a).clip()
-        }
-    }
-    fn merge_wedge(&mut self, u: &mut Cu) {
-        let line = partition(self.c.raw(6) as usize);
-        let most = self.s.gpm_merge;
-        let a = self.c.index(most - 1, MERGE_INDEX);
-        let b = self.c.index(most - 2, MERGE_INDEX);
-        let b = b + (b >= a) as usize;
-        let list = self.candidates(u, a.max(b));
-        // The lists take turns so that the parts use different ones.
-        let parts = [a, b].map(|i| {
-            let m = &list[i];
-            let l = if m.refs[i & 1] >= 0 {
-                i & 1
-            } else {
-                1 - (i & 1)
-            };
-            let mut p = Motion::INTRA;
-            p.v[l] = m.v[l];
-            p.refs[l] = m.refs[l];
-            p
-        });
-        let (x0, y0) = shift(line, u.w as i32, u.h as i32);
-        let (cos, sin) = (COSINES[line.0], COSINES[(line.0 + 8) % 32]);
-        let turned = (13..=27).contains(&line.0);
-        let mut mixed = parts[1];
-        if parts[0].refs[0] >= 0 && parts[1].refs[1] >= 0
-            || parts[0].refs[1] >= 0 && parts[1].refs[0] >= 0
-        {
-            for l in 0..2 {
-                if parts[0].refs[l] >= 0 {
-                    mixed.v[l] = parts[0].v[l];
-                    mixed.refs[l] = parts[0].refs[l]
-                }
-            }
-        }
-        for y in (0..u.h).step_by(4) {
-            for x in (0..u.w).step_by(4) {
-                let at = |p: usize, o: i32| ((p as i32 + o) << 1) + 5;
-                let d = at(x, x0) * cos + at(y, y0) * sin;
-                let m = if d.abs() < 32 {
-                    mixed
-                } else {
-                    parts[((d <= 0) != turned) as usize]
-                };
-                let cell = self.side.cell(u.x + x, u.y + y);
-                self.pic.motion[cell] = m
-            }
-        }
-        self.plan = Plan::Wedge { parts, line }
-    }
-    /// Finish a unit with one motion.
-    fn whole(&mut self, u: &Cu, motion: Motion, refine: bool, flow: bool) {
-        let p = self.s.parallel;
-        if (u.x + u.w) >> p > u.x >> p && (u.y + u.h) >> p > u.y >> p {
-            remember(&mut self.recent, motion, Motion::same)
-        }
-        self.store(u.area(), motion);
-        self.plan = Plan::Whole {
-            motion,
-            refine,
-            flow,
-        }
-    }
-    /// Merging candidates up to an index, H.266 8.5.2.2.
-    fn candidates(&self, u: &Cu, last: usize) -> [Motion; 6] {
-        let mut list = [Motion::INTRA; 6];
-        let mut n = 0;
-        let most = self.s.merge;
-        let (x, y) = (u.x as isize, u.y as isize);
-        let (w, h) = (u.w as isize, u.h as isize);
-        macro_rules! add {
-            ($m:expr) => {
-                list[n] = $m;
-                n += 1;
-                if n > last {
-                    return list;
-                }
-            };
-        }
-        let at = |x, y| self.mergeable(u, x, y);
-        let same = |m: &Motion, o: &Option<Motion>| o.as_ref().is_some_and(|o| o.same(m));
-        let b1 = at(x + w - 1, y - 1);
-        if let Some(m) = b1 {
-            add!(m);
-        }
-        let a1 = at(x - 1, y + h - 1);
-        if let Some(m) = a1
-            && !same(&m, &b1)
-        {
-            add!(m);
-        }
-        if let Some(m) = at(x + w, y - 1)
-            && !same(&m, &b1)
-        {
-            add!(m);
-        }
-        if let Some(m) = at(x - 1, y + h)
-            && !same(&m, &a1)
-        {
-            add!(m);
-        }
-        if n < 4
-            && let Some(m) = at(x - 1, y - 1)
-            && !same(&m, &a1)
-            && !same(&m, &b1)
-        {
-            add!(m);
-        }
-        let lists = 2 - self.sh.kind.min(1);
-        if n < most {
-            let mut m = Motion::INTRA;
-            for l in 0..lists {
-                if let Some(v) = self.temporal(u, l, 0) {
-                    m.v[l] = v;
-                    m.refs[l] = 0
-                }
-            }
-            if m.refs != [-1; 2] {
-                add!(m);
-            }
-        }
-        for (i, m) in self.recent.iter().rev().enumerate() {
-            if n + 1 >= most {
-                break;
-            }
-            if i > 1 || !same(m, &a1) && !same(m, &b1) {
-                add!(*m);
-            }
-        }
-        if n > 1 && n < most {
-            let mut m = list[0];
-            let o = list[1];
-            for l in 0..2 {
-                if m.refs[l] < 0 {
-                    m.v[l] = o.v[l];
-                    m.refs[l] = o.refs[l]
-                } else if o.refs[l] >= 0 {
-                    m.v[l] = (m.v[l] + o.v[l]).round(1)
-                }
-            }
-            m.half &= o.half;
-            m.weight = 0;
-            add!(m);
-        }
-        let count = self.refs.list[..lists].iter().map(Vec::len).min();
-        let mut i = 0;
-        while n <= last.min(5) {
-            let r = if i < count.unwrap_or(0) { i as i8 } else { 0 };
-            let mut m = Motion::INTRA;
-            m.refs[..lists].fill(r);
-            i += 1;
-            add!(m);
-        }
-        list
-    }
-    /// Motion with explicit pictures and differences of the vectors.
-    fn sent_unit(&mut self, u: &mut Cu) -> Option<()> {
-        let (w, h) = (u.w, u.h);
-        let s = self.s;
-        let mut uses = [true, false];
-        if self.sh.kind == B {
-            let context = 7 - ((1 + u.unit.w as usize + u.unit.h as usize) >> 1);
-            if w + h != 12 && self.c.bin(DIRECTION + context) {
-                uses[1] = true
-            } else if self.c.bin(DIRECTION + 5) {
-                uses = [false, true]
-            }
-        }
-        let both = uses == [true; 2];
-        let mut points = 1;
-        if s.affine && w >= 16 && h >= 16 && self.c.bin(AFFINE + self.varied(u)) {
-            points = 2 + (s.affine6 && self.c.bin(AFFINE_SIX)) as usize
-        }
-        let pair = self
-            .refs
-            .pair
-            .filter(|_| s.smvd && !self.h.no_second_mvd && both && points == 1)
-            .filter(|_| self.c.bin(SMVD));
-        let mut sent = [Sent::default(); 2];
-        for l in 0..2 {
-            if !uses[l] {
-                continue;
-            }
-            let count = self.refs.list[l].len();
-            let index = match pair {
-                Some(p) => p[l] as usize,
-                None => {
-                    let mut n = 0;
-                    while n + 1 < count
-                        && if n < 2 {
-                            self.c.bin(REFERENCE + n)
-                        } else {
-                            self.c.bypass()
-                        }
-                    {
-                        n += 1
-                    }
-                    n
-                }
-            };
-            let mut delta = [Vector::ZERO; 3];
-            if l == 1 && pair.is_some() {
-                delta[0] = sent[0].delta[0].map(|v| -v)
-            } else if l == 0 || !both || !self.h.no_second_mvd {
-                for v in &mut delta[..points] {
-                    *v = self.difference()
-                }
-            }
-            sent[l] = Sent {
-                index: Some(index),
-                delta,
-                second: self.c.bin(MVP),
-            }
-        }
-        let moves = sent.iter().flat_map(|s| s.delta).any(|v| v != Vector::ZERO);
-        let affine = points > 1;
-        let mut precise = 2;
-        if moves
-            && if affine { s.affine_amvr } else { s.amvr }
-            && self.c.bin(AMVR + affine as usize)
-        {
-            precise = if affine {
-                [0, 4][self.c.bin(AMVR_PRECISION + 2) as usize]
-            } else if !self.c.bin(AMVR_PRECISION) {
-                3
-            } else {
-                4 + 2 * self.c.bin(AMVR_PRECISION + 1) as u32
-            }
-        }
-        let mut m = Motion::INTRA;
-        m.half = precise == 3;
-        for (r, s) in m.refs.iter_mut().zip(&sent) {
-            *r = s.index.map_or(-1, |i| i as i8)
-        }
-        if s.bcw && both && w * h >= 256 && !self.weighted(&m) {
-            let most = if self.refs.past { 4 } else { 2 };
-            m.weight = self.c.index(most, BCW) as u8
-        }
-        if affine {
-            self.sent_affine(u, m, points, sent.map(|s| (s.delta, s.second)), precise);
-            return Some(());
-        }
-        for (l, s) in sent.iter().enumerate() {
-            if let Some(i) = s.index {
-                let v = self.predicted(u, l, i, precise, s.second as usize);
-                m.v[l] = (v + s.delta[0].map(|v| v << precise)).wrap()
-            }
-        }
-        self.whole(u, m, false, pair.is_none());
-        Some(())
-    }
     /// Whether explicit weights replace the plain average of a motion.
     pub fn weighted(&self, m: &Motion) -> bool {
         let Some(w) = &self.sh.weights else {
@@ -541,8 +203,30 @@ impl Worker<'_> {
         })
     }
     /// Prediction of a sent vector, H.266 8.5.2.8.
-    fn predicted(&self, u: &Cu, l: usize, index: usize, shift: u32, choice: usize) -> Vector {
+    fn predicted(&self, u: &Cu, (l, index): (usize, usize), shift: u32, choice: usize) -> Vector {
         let poc = self.refs.list[l][index].poc;
+        let (mut list, mut n) = self.predicted_neighbors(u, l, poc, shift);
+        if n > choice {
+            return list[choice];
+        }
+        if n < 2
+            && let Some(v) = self.temporal(u, l, index)
+        {
+            list[n] = v.snap(shift);
+            n += 1
+        }
+        for m in self.state.recent.iter().take(4) {
+            for k in [l, 1 - l] {
+                let i = m.refs[k];
+                if n < 2 && i >= 0 && self.refs.list[k][i as usize].poc == poc {
+                    list[n] = m.v[k].snap(shift);
+                    n += 1
+                }
+            }
+        }
+        list[choice]
+    }
+    fn predicted_neighbors(&self, u: &Cu, l: usize, poc: i32, shift: u32) -> ([Vector; 2], usize) {
         let (x, y) = (u.x as isize, u.y as isize);
         let (w, h) = (u.w as isize, u.h as isize);
         let first = |places: &[(isize, isize)]| {
@@ -561,25 +245,7 @@ impl Worker<'_> {
                 n += 1
             }
         }
-        if n > choice {
-            return list[choice];
-        }
-        if n < 2
-            && let Some(v) = self.temporal(u, l, index)
-        {
-            list[n] = v.snap(shift);
-            n += 1
-        }
-        for m in self.recent.iter().take(4) {
-            for k in [l, 1 - l] {
-                let i = m.refs[k];
-                if n < 2 && i >= 0 && self.refs.list[k][i as usize].poc == poc {
-                    list[n] = m.v[k].snap(shift);
-                    n += 1
-                }
-            }
-        }
-        list[choice]
+        (list, n)
     }
     /// Motion of the same place in an earlier picture, H.266 8.5.2.11.
     pub fn temporal(&self, u: &Cu, l: usize, index: usize) -> Option<Vector> {
@@ -587,7 +253,7 @@ impl Worker<'_> {
             return None;
         }
         self.below_right(u, l, index)
-            .or_else(|| self.collocated(u.x + u.w / 2, u.y + u.h / 2, l, index, false))
+            .or_else(|| self.collocated((u.x + u.w / 2, u.y + u.h / 2), l, index, false))
     }
     pub fn below_right(&self, u: &Cu, l: usize, index: usize) -> Option<Vector> {
         let (x, y) = (u.x + u.w, u.y + u.h);
@@ -595,14 +261,13 @@ impl Worker<'_> {
         if u.y >> self.s.ctb != y >> self.s.ctb || x >= right || y >= bottom {
             return None;
         }
-        self.collocated(x, y, l, index, false)
+        self.collocated((x, y), l, index, false)
     }
     /// Motion at a place of the collocated picture, scaled for a reference
     /// of this picture, H.266 8.5.2.12.
     pub fn collocated(
         &self,
-        x: usize,
-        y: usize,
+        (x, y): (usize, usize),
         l: usize,
         index: usize,
         subblock: bool,
@@ -610,18 +275,7 @@ impl Worker<'_> {
         let c = self.refs.collocated.as_deref()?;
         let (x, y) = (x & !7, y & !7);
         let m = &c.motion[c.cell(x, y)];
-        let k = match (m.refs[0] >= 0, m.refs[1] >= 0) {
-            (false, false) => return None,
-            (true, true) if subblock || self.refs.past => l,
-            (true, true) => self.sh.collocated.0 as usize,
-            (first, _) => {
-                let k = !first as usize;
-                if subblock && k != l && !self.refs.past {
-                    return None;
-                }
-                k
-            }
-        };
+        let k = self.motion_list(m, l, subblock)?;
         let block = (y >> c.ctb) * c.ctbs + (x >> c.ctb);
         let slice = c.slices.get(c.slice[block] as usize)?;
         let (poc, long) = slice.refs[k][m.refs[k] as usize];
@@ -636,6 +290,21 @@ impl Worker<'_> {
         } else {
             v.stretch(to, from)
         })
+    }
+    fn motion_list(&self, m: &Motion, l: usize, subblock: bool) -> Option<usize> {
+        let k = match (m.refs[0] >= 0, m.refs[1] >= 0) {
+            (false, false) => return None,
+            (true, true) if subblock || self.refs.past => l,
+            (true, true) => self.sh.collocated.0 as usize,
+            (first, _) => {
+                let k = !first as usize;
+                if subblock && k != l && !self.refs.past {
+                    return None;
+                }
+                k
+            }
+        };
+        Some(k)
     }
 }
 /// Move an entry to the end of a short history.

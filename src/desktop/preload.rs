@@ -76,7 +76,7 @@ impl Player {
         let ready = self
             .media
             .as_ref()
-            .is_some_and(|m| m.still && m.shown.is_some());
+            .is_some_and(|m| m.source.still && m.output.shown.is_some());
         let busy = self.stopped || self.loader.busy();
         if !ready || busy || !self.allow_prefetch() {
             self.ui.preload.cancel();

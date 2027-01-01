@@ -1,25 +1,25 @@
 # Bear Player quality checks
 
-Bear Player follows the [Bear Design coding standard][standard] at
-`5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6`. The project adopted the
+Bear Player targets the [Bear Design coding standard][standard] at
+`c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564`. The project adopted the
 [existing-project rules][adopt] on 2026-12-30, starting from
-[1dbd9d0 on main][base]. Retain public behaviour, enforce the maximums on
-new code and reduce measured debt as each implementation changes.
+[1dbd9d0 on main][base]. The current checks supersede that adoption policy.
+See [review status](CONFORMANCE.md) for remaining work.
 
 ## Setup
 
 Run these commands from Bear Player. If a sibling checkout is already in
 use, clone into another directory and set `BEAR_DESIGN` to that checkout.
-Use a Python 3.10+ environment outside the source tree.
+Use a Python 3.11+ environment outside the source tree.
 
 ```sh
 git clone https://github.com/xTheBearx/bear-design.git ../bear-design
-git -C ../bear-design checkout --detach 5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6
+git -C ../bear-design checkout --detach c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564
 export BEAR_DESIGN="$(cd ../bear-design && pwd)"
 python3 -m venv ../player-checks
 . ../player-checks/bin/activate
 python -m pip install -r "$BEAR_DESIGN/tools/requirements-parsers.txt" numpy
-rustup component add rustfmt
+rustup component add rustfmt llvm-tools-preview
 rustup toolchain install 1.101.0 --profile minimal -c clippy
 python tests/local.py --list
 python tests/local.py
@@ -42,24 +42,72 @@ cargo fmt --check
 
 ## Reading the results
 
-The normal check fails on **any** new or increased finding, including
-recommendations and advisories, and on a stale [code map](CODE-MAP.md).
-The raw command shows all outstanding items and returns 1 while any remain.
+The project uses 100 columns for Rust and 80 for other languages.
+The local gate prints the number of Rust lines from 81 to 100 columns
+separately. Add `--upstream` to the quality command to reproduce the
+unmodified upstream counts. Neither mode accepts a baseline. Every
+required, recommended and advisory finding is blocking. The pinned
+Clippy run forces warnings for excessive parameters, unit bindings and
+manual clamps even inside previously suppressed code. The tools do
+not load allowance files. The local runner uses the explicit `--raw`
+option so the intent is visible in the command log.
+
+The local runner exits with 1 for failed checks or 2 for an incomplete
+selection, including missing required tools. Read each row in the
+summary when both occur. The full compatibility survey requires every
+case in [the case register](../data/baselines/compat.json), including
+repeated names. An unavailable encoder fails the comparison. A filtered
+run supports troubleshooting and cannot establish full coverage.
+The [repair register](../data/baselines/repair.json) preserves 100 cases
+across five groups. The same filename in different groups represents
+different recovery conditions. Without FFmpeg encoders `libopenh264`
+and `libkvazaar`, four cases are unavailable. The runner still exercises
+the other cases and exits unsuccessfully. Set `FFMPEG` to the encoder
+executable for all fixtures. If you have a separate FFmpeg build with
+both optional encoders, set `BEAR_REPAIR_EXTRA_FFMPEG` to its path.
+Only the four OpenH264 and Kvazaar cases use this override. Both builds
+must support the test inputs and AAC. The system FFmpeg remains the
+independent decoder used to compare the results.
+
+The full run [measures Rust line coverage](COVERAGE.md) against the
+fork point with `origin/main`. On main or without the remote reference,
+set `BEAR_COVERAGE_BASE` to the revision before the changes. Keep the
+JSON report with the test summary and tested tree ID. Check native
+behavior on the [platform matrix](CONFORMANCE.md).
+
+## Generated files
+
+Run these checks after editing inputs. Use Inkscape and ImageMagick 7
+for the icons. Git preserves exact fixture bytes on all platforms.
 
 ```sh
-python tools/quality.py "$BEAR_DESIGN" --raw
+python3 tools/code_map.py
+python3 packaging/notices.py --check
+sh packaging/icons.sh --check
+cargo rustdoc --lib --locked -- -D missing_docs
+cargo test --locked --lib calibrated_tables_are_unchanged
 ```
 
+Regenerate the map with `--write` or rerun the relevant packaging
+command without `--check`. To retake the screenshot, set
+`BEAR_SCREENSHOT_MEDIA` to the absolute path of a shareable demonstration
+video at least 43 seconds long. Use SDL dummy video and audio drivers.
+Run `cargo test --locked --bin bear-player -- --ignored documentation_window`
+and inspect `target/player-dark.png` before copying it to `docs/images/`.
+
+## Scope
+
 The checker reads Rust, Python and C++ structurally. Its cycle analysis
-covers Python and C++ here. Shell and PowerShell get text checks. Rust
-module dependencies and platform-specific behaviour need separate review.
+covers Python and C++ here. Shell and PowerShell get text checks. Inspect
+[Rust module references](MODULES.md) separately and verify platform
+behavior on the native systems.
 Use the unmodified policy and default exclusions. The three generated WMA
 coefficient banks are under `src/generated/`. Their [calibration scripts
 and verification](WMA-TABLES.md) stay in scope.
 
 The [adoption measurements](MEASUREMENTS.md) compare the original source
-with the integrated change. They include the remaining Rust routines and
-their limits by location. The initial debug test run on Linux had 323 passes
+with the early integration. Their counts describe those older revisions.
+The initial debug test run on Linux had 323 passes
 and 22 ignored tests. Check ignored cases individually with the appropriate
 drivers in [DEVELOPMENT.md](../DEVELOPMENT.md). A passing baseline comparison
 does not certify coverage. The goals are 85% of changed code and 80% overall.
@@ -82,12 +130,11 @@ the ordinary unit run because an absent external input cannot prove a pass.
 
 ## Review decisions
 
-- Keep rustfmt's 100-column limit. The checker also reports columns 81–100.
-  Use 80 when practical in new code. Keep full diagnostic messages and
-  aligned data legible. The two spacing recommendations in
-  `packaging/notices.py` are section gaps inside the generated licence text.
+- Keep Rust within 100 columns, matching rustfmt. For other source
+  files count every line over 80 columns. Shorten expressions and
+  separate responsibilities as code changes. Preserve user messages, notices and reference tables.
 - Review files above 500 lines for ownership. The [large-file review][large]
-  records the reason and next split for every file above 1,000 lines.
+  records the original ownership decisions and later splits.
   Separate independent changes first. Keep related implementation blocks
   together where they maintain the same decoder state.
 - Keep established reader, transform and recovery routines in bitstream
@@ -103,33 +150,47 @@ the ordinary unit run because an absent external input cannot prove a pass.
   not independent bugs. The stricter 100-line maximum still applies to all
   new functions. Avoid artificial wrappers or unrelated whole-file rewrites.
 
-## Keeping the comparisons useful
+## Comparing results
 
-[Bear measurements](../quality/bear.json) identify each occurrence by the
-upstream fingerprint and measured value. Each can match once. A moved
-source file or a changed signature may need review even if smaller. Inspect
-the old and new raw reports side by side before carrying a finding across a
-move. Remove resolved entries in the same change. For a proposed reduction,
-run the pinned checker with `--parsers --fail-on advisory --write-baseline`
-and a **new temporary path**. Review every added occurrence before replacing
-the tracked data. The normal checks never write baselines.
+Compare raw output from two checkouts using the same checker and compiler.
+Do not add exceptions to hide differences. The old allowance files are
+available only in [Git history][old]. Functional expectations for media
+and PCM output stay in [data/baselines](../data/baselines/).
 
-[Clippy measurements](../quality/clippy.json) use relative path, warning
-code and a hash of the primary source text. Multiple targets can emit the
-same warning. The gate counts each source occurrence once, reports new
-locations, and refuses compiler warnings in the baseline. Use
-`rustup run 1.101.0 cargo clippy --locked --all-targets` to read the diagnostics. Review lint
-changes separately when switching toolchains.
+Clippy counts the same warning at one path, line and column once across
+Cargo targets. It counts the same warning at different locations separately.
+Use `rustup run 1.101.0 cargo clippy --locked --all-targets` to read the
+diagnostics. Compare lint changes separately when switching toolchains.
+
+[old]: https://github.com/xTheBearx/bear-player/tree/95502a1a36c48ebf1f759eabd48100f8cba4b617/quality
 
 The [PCM comparison](../tests/pcm_reference.py) writes eight deterministic
 stereo WAV files, including both amplitude limits and packet boundaries.
 It compares all output bytes with independently scaled float samples on each
-of three runs. The [reference](../quality/pcm.json) fixes the seed, case and
+of three runs. The [reference](../data/baselines/pcm.json) fixes the seed, case and
 frame counts, zero differences and a five-second limit per pass after build.
 Reproduce a failure on the same workload before changing a time limit.
 Run it directly after `cargo build --locked --release --example pcm`.
 
-[standard]: https://github.com/xTheBearx/bear-design/blob/5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6/CODE_QUALITY.md
-[adopt]: https://github.com/xTheBearx/bear-design/blob/5f67794a9f501ba6a20e3ccbb3488f8b6bd8b7f6/CHECKS.md#adopting-the-standard-in-an-existing-project
+[standard]: https://github.com/xTheBearx/bear-design/blob/c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564/CODE_QUALITY.md
+[adopt]: https://github.com/xTheBearx/bear-design/blob/c340a82e636e1f3bfcb60b81fcb2c5e5cbe9c564/CHECKS.md#adopting-the-standard-in-an-existing-project
 [base]: https://github.com/xTheBearx/bear-player/commit/1dbd9d072ad020ebee91dcb07fa93207cc8a338d
 [large]: LARGE-FILES.md
+
+## Compare decoder changes with a frozen build
+
+Build the survey example from the recorded base in its own worktree.
+Keep its executable outside the current target folder. Rebuild the
+example at the proposed revision and run the following comparison.
+
+```sh
+cargo build --locked --release --example survey
+python3 tests/codec_parity.py ../base/target/release/examples/survey
+```
+
+Each of 32 generated media samples is used unchanged, cut to its header,
+truncated and damaged. Each pair of runs sees the same bytes. The check
+compares the decoded metadata, refusal result and the SHA-256 digests
+of all RGB and PCM output. A missing encoder, crash, timeout, changed
+answer or refusal of the intact reference prevents a pass. Preserve
+the separate FFmpeg comparison. Parity can repeat an older decoder bug.

@@ -10,7 +10,7 @@ pub(super) fn show_shared(
     view: View,
 ) -> bool {
     let Some(m) = &p.media else { return false };
-    if m.direct.is_none() {
+    if m.output.direct.is_none() {
         if surface
             .program
             .as_mut()
@@ -34,10 +34,10 @@ fn import(
     (area, place): View,
 ) -> Result<(), String> {
     let m = p.media.as_ref().ok_or("Missing video")?;
-    let frame = m.direct.as_ref().ok_or("Missing video surface")?;
+    let frame = m.output.direct.as_ref().ok_or("Missing video surface")?;
     let key = (
         p.ui.generation,
-        m.shown.unwrap_or_default(),
+        m.output.shown.unwrap_or_default(),
         Some(frame.planes()),
     );
     if surface.program.as_ref().is_some_and(|card| card.lost(c)) {
@@ -49,7 +49,7 @@ fn import(
     }
     let card = surface.program.as_mut().unwrap();
     if !card.shared() || surface.uploaded != Some(key) {
-        card.import(c, frame, (m.w, m.h))?;
+        card.import(c, frame, (m.source.w, m.source.h))?;
         surface.uploaded = Some(key);
     }
     card.draw(c, place, area)?;

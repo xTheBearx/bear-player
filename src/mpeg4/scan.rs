@@ -34,30 +34,12 @@ impl Scan {
         {
             self.flavour = SHORT
         }
-        if let Flavour::Mpeg4(_) = self.flavour {
-            return Some(match self.stream.read(&mut b)? {
-                Header::Picture(v) => Shot {
-                    key: v.kind == Kind::I,
-                    reference: v.kind != Kind::B,
-                    empty: false,
-                },
-                _ => Shot {
-                    key: false,
-                    reference: false,
-                    empty: true,
-                },
-            });
-        }
+
         if let Flavour::Microsoft(n) = self.flavour {
-            if n == 1 {
-                b.skip(37)?
-            }
-            let kind = b.get(if n == 5 { 1 } else { 2 })?;
-            return Some(Shot {
-                key: kind == 0,
-                reference: true,
-                empty: kind > 1,
-            });
+            return Self::microsoft(&mut b, n);
+        }
+        if let Flavour::Mpeg4(_) = self.flavour {
+            return self.part2_shot(&mut b);
         }
         let full = self
             .stream
@@ -69,16 +51,43 @@ impl Scan {
             empty: !full,
         })
     }
+
+    fn part2_shot(&mut self, b: &mut Bits) -> Option<Shot> {
+        Some(match self.stream.read(b)? {
+            Header::Picture(v) => Shot {
+                key: v.kind == Kind::I,
+                reference: v.kind != Kind::B,
+                empty: false,
+            },
+            _ => Shot {
+                key: false,
+                reference: false,
+                empty: true,
+            },
+        })
+    }
+
+    fn microsoft(b: &mut Bits, n: u8) -> Option<Shot> {
+        if n == 1 {
+            b.skip(37)?
+        }
+        let kind = b.get(if n == 5 { 1 } else { 2 })?;
+        Some(Shot {
+            key: kind == 0,
+            reference: true,
+            empty: kind > 1,
+        })
+    }
     /// The name of a kind of stream that nothing here decodes.
     pub fn refused(&self) -> Option<&'static str> {
         let s = &self.stream;
-        Some(if s.studio {
+        Some(if s.tools.studio {
             "MPEG-4 Studio Profile"
-        } else if s.shape != 0 {
+        } else if s.tools.shape != 0 {
             "MPEG-4 Part 2 with shapes"
-        } else if s.scalable {
+        } else if s.tools.scalable {
             "scalable MPEG-4 Part 2"
-        } else if s.sprite == 1 {
+        } else if s.tools.sprite == 1 {
             "MPEG-4 Part 2 with a static sprite"
         } else {
             return None;

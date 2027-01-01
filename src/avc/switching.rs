@@ -57,7 +57,7 @@ impl Steps {
             level + self.quantize(prediction, class, extra)
         } else {
             let gain = SCALE[self.qp % 6][class] as i64 * [16, 25, 20][class];
-            let v = (level as i64 * gain << (self.qp / 6)) >> (6 - extra);
+            let v = ((level as i64 * gain) << (self.qp / 6)) >> (6 - extra);
             self.quantize(prediction.wrapping_add(v as i32), class, extra)
         };
         level.wrapping_mul(SCALE[self.qs % 6][class]) << (self.qs / 6)
@@ -146,43 +146,46 @@ impl<P: Sample> Slice<'_, '_, P> {
             let at = base + y * 4 * step + x * 4;
             let mode = modes[y * 4 + x] as u8;
             let (out, start) = self.planes[0].tail();
-            intra::four(out, at - start, step, mode, near, self.max[0])?;
+            intra::four(out, (at - start, step), (mode, self.max[0]), near)?;
             self.switch_luma(k, at, step)
         }
         if self.format == 1 {
-            let (base, step) = self.place(1, 8, 8);
-            for p in 1..3 {
-                let (plane, start) = self.planes[p].tail();
-                intra::chroma(
-                    plane,
-                    base - start,
-                    step,
-                    8,
-                    chroma,
-                    near,
-                    left,
-                    self.max[1],
-                )?
-            }
-            self.switch_chroma()
+            self.switch_chroma_intra(chroma, near, left)?;
         }
+        Some(())
+    }
+    fn switch_chroma_intra(&mut self, chroma: u8, near: Near, left: [bool; 2]) -> Option<()> {
+        let (base, step) = self.place(1, 8, 8);
+        for p in 1..3 {
+            let (plane, start) = self.planes[p].tail();
+            intra::chroma(
+                plane,
+                (base - start, step, 8),
+                (chroma, self.max[1]),
+                (near, left),
+            )?
+        }
+        self.switch_chroma();
         Some(())
     }
 }
 impl Near {
+    fn inner_right(self, x: usize, y: usize, w: usize) -> bool {
+        if y > 0 {
+            x + w < 4 && (w == 2 || y % 2 == 0 || x % 2 == 0)
+        } else if x + w < 4 {
+            self.top
+        } else {
+            self.right
+        }
+    }
     /// Availability around block (`x`, `y`) of a macroblock, in 4x4 units.
     /// `w` is the block width.
     pub fn inner(self, left: [bool; 2], (x, y): (usize, usize), w: usize) -> Self {
         Self {
             left: x > 0 || left[y / 2],
             top: y > 0 || self.top,
-            right: if y > 0 {
-                x + w < 4 && (w == 2 || y % 2 == 0 || x % 2 == 0)
-            } else if x + w < 4 {
-                self.top
-            } else {
-                self.right
-            },
+            right: self.inner_right(x, y, w),
             corner: match (x, y) {
                 (0, 0) => self.corner,
                 (0, _) => left[(y - 1) / 2],

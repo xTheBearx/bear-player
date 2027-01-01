@@ -108,39 +108,42 @@ pub fn size(codec: &Codec, b: &[u8]) -> Option<[usize; 2]> {
             let half = |i: usize| u16::from_le_bytes([size[i], size[i + 1]]) as usize & 0x3fff;
             Some([half(0), half(2)])
         }
-        Codec::Vp9 => {
-            let mut r = Bits::new(b);
-            r.skip(2)?;
-            let profile = r.get(1)? + 2 * r.get(1)?;
-            r.skip(if profile == 3 { 1 } else { 0 })?;
-            // Not a repeated picture, but a key picture.
-            if r.get(2)? != 0 || r.get(26)? & 0xffffff != 0x498342 {
-                return None;
-            }
-            r.skip(if profile > 1 { 1 } else { 0 })?;
-            let plain = r.get(3)? != 7;
-            r.skip(match (plain, profile & 1) {
-                (true, n) => 1 + 3 * n,
-                (false, n) => n,
-            })?;
-            Some([r.get(16)? + 1, r.get(16)? + 1])
-        }
+        Codec::Vp9 => vp9_size(b),
         Codec::Av1 => crate::av1::size(b),
-        Codec::Jpeg => {
-            let mut at = 2;
-            loop {
-                let head = b.get(at..at + 9).filter(|h| h[0] == 255)?;
-                let half = |i: usize| number(&head[i..i + 2]) as usize;
-                match head[1] {
-                    0xc4 | 0xcc => (),
-                    0xc0..=0xcf => return Some([half(7), half(5)]),
-                    0xda => return None,
-                    _ => (),
-                }
-                at += 2 + half(2)
-            }
-        }
+        Codec::Jpeg => jpeg_size(b),
         _ => None,
+    }
+}
+fn vp9_size(b: &[u8]) -> Option<[usize; 2]> {
+    let mut r = Bits::new(b);
+    r.skip(2)?;
+    let profile = r.get(1)? + 2 * r.get(1)?;
+    r.skip(if profile == 3 { 1 } else { 0 })?;
+    // Not a repeated picture, but a key picture.
+    if r.get(2)? != 0 || r.get(26)? & 0xffffff != 0x498342 {
+        return None;
+    }
+    r.skip(if profile > 1 { 1 } else { 0 })?;
+    let plain = r.get(3)? != 7;
+    r.skip(match (plain, profile & 1) {
+        (true, n) => 1 + 3 * n,
+        (false, n) => n,
+    })?;
+    Some([r.get(16)? + 1, r.get(16)? + 1])
+}
+
+fn jpeg_size(b: &[u8]) -> Option<[usize; 2]> {
+    let mut at = 2;
+    loop {
+        let head = b.get(at..at + 9).filter(|h| h[0] == 255)?;
+        let half = |i: usize| number(&head[i..i + 2]) as usize;
+        match head[1] {
+            0xc4 | 0xcc => (),
+            0xc0..=0xcf => return Some([half(7), half(5)]),
+            0xda => return None,
+            _ => (),
+        }
+        at += 2 + half(2)
     }
 }
 /// Whether a slice is the first of its picture.
@@ -162,6 +165,31 @@ fn note(data: &[u8]) -> Option<String> {
     let text = data[at..].iter().take_while(|v| (32..127).contains(*v));
     Some(text.map(|&v| v as char).take(4096).collect())
 }
+struct Scan {
+    pos: u64,
+    room: usize,
+    keys: usize,
+}
+
+impl Scan {
+    fn next(
+        &self,
+        codec: &Codec,
+        head: &[u8],
+        edge: &Range<u64>,
+        last: Option<u8>,
+    ) -> Option<usize> {
+        if !frames::plausible(codec, head) {
+            return None;
+        }
+        let n = number(&head[..4]) as usize;
+        let end = self.pos.checked_add(4 + n as u64)?;
+        // Further slices of a picture are of the same kind.
+        let known = last == Some(head[4]) || frames::slice(codec, head) || trailer(codec, head);
+        (end <= edge.end && (end <= edge.start || known)).then_some(n)
+    }
+}
+
 impl Sample {
     /// A sample from units that were found in another way.
     pub fn of(codec: &Codec, units: impl Iterator<Item = Vec<u8>>) -> Self {
@@ -186,24 +214,20 @@ impl Sample {
     /// Read units from the pieces of a stretch until there are plenty.
     pub fn read(input: &mut Input, codec: &Codec, pieces: &[Range<u64>]) -> Option<Self> {
         let mut s = Self::default();
-        let mut room = 48usize << 20;
-        let mut keys = 0;
-        let mut pos = pieces.first()?.start;
+        let mut scan = Scan {
+            pos: pieces.first()?.start,
+            room: 48usize << 20,
+            keys: 0,
+        };
         for (i, piece) in pieces.iter().enumerate() {
             index::active()?;
-            if piece.start > pos && piece.start - pos < 1 << 21 {
-                s.between.push(pos..piece.start)
+            if piece.start > scan.pos && piece.start - scan.pos < 1 << 21 {
+                s.between.push(scan.pos..piece.start)
             }
-            pos = pos.max(piece.start);
+            scan.pos = scan.pos.max(piece.start);
             // The last unit of a row is not part of the piece.
             let next = pieces.get(i + 1).map_or(input.len, |p| p.start);
-            let more = s.walk(
-                input,
-                codec,
-                piece.end..next,
-                &mut pos,
-                (&mut room, &mut keys),
-            );
+            let more = s.walk(input, codec, piece.end..next, &mut scan);
             if !more || s.units.len() > 1200 {
                 break;
             }
@@ -218,37 +242,28 @@ impl Sample {
         input: &mut Input,
         codec: &Codec,
         edge: Range<u64>,
-        pos: &mut u64,
-        (room, keys): (&mut usize, &mut usize),
+        scan: &mut Scan,
     ) -> bool {
-        let s = self;
         let mut last = None;
-        while *pos <= edge.start {
-            let head = input.peek(*pos, 16).to_vec();
-            if !frames::plausible(codec, &head) {
+        while scan.pos <= edge.start {
+            let head = input.peek(scan.pos, 16);
+            let Some(n) = scan.next(codec, head, &edge, last) else {
                 break;
-            }
-            let n = number(&head[..4]) as usize;
-            let end = *pos + 4 + n as u64;
-            // Further slices of a picture are of the same kind.
-            let known =
-                last == Some(head[4]) || frames::slice(codec, &head) || trailer(codec, &head);
-            if end > edge.end || end > edge.start && !known {
-                break;
-            }
+            };
             let kind = role(codec, &head[4..]);
-            if *keys > 3 && kind == Role::Key && s.units.len() > 100 || n > *room {
+            if scan.keys > 3 && kind == Role::Key && self.units.len() > 100 || n > scan.room {
                 return false;
             }
-            let Some(data) = input.get(*pos + 4, n) else {
+            let first = head[4];
+            let Some(data) = input.get(scan.pos + 4, n) else {
                 return false;
             };
             if last.is_some_and(|v| matches!(v >> 1, 16..=21)) {
-                s.suffix(codec, data);
+                self.suffix(codec, data);
             }
-            last = Some(head[4]);
-            s.record(codec, data, kind, (room, keys));
-            *pos += 4 + n as u64
+            last = Some(first);
+            self.record(codec, data, kind, (&mut scan.room, &mut scan.keys));
+            scan.pos += 4 + n as u64;
         }
         true
     }
@@ -377,4 +392,18 @@ fn prefix_samples_are_bounded_and_separate_from_suffixes() {
     let sample = Sample::of(&Codec::Hevc, units.iter().cloned());
     assert_eq!(sample.hdr, units[2..10]);
     assert!(Sample::of(&Codec::Avc, units.into_iter()).hdr.is_empty());
+}
+
+#[test]
+fn last_slice_stays_within_its_piece_and_cannot_wrap_the_position() {
+    let mut scan = Scan {
+        pos: 8,
+        room: 1024,
+        keys: 0,
+    };
+    let head = [0, 0, 0, 3, 0x65, 0xb8, 0xff];
+    assert_eq!(scan.next(&Codec::Avc, &head, &(8..15), None), Some(3));
+    assert_eq!(scan.next(&Codec::Avc, &head, &(8..14), None), None);
+    scan.pos = u64::MAX - 3;
+    assert_eq!(scan.next(&Codec::Avc, &head, &(0..u64::MAX), None), None);
 }

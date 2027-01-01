@@ -8,6 +8,8 @@ use std::{
     sync::OnceLock,
 };
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+/// Set the process-wide seek index directory once. Returns the supplied path
+/// unchanged if another call has already chosen a directory.
 pub fn set_index_directory(path: PathBuf) -> Result<(), PathBuf> {
     DIRECTORY.set(path)
 }
@@ -53,8 +55,10 @@ impl Cache {
             return None;
         }
         Some(
-            body.chunks_exact(8)
-                .map(|n| u64::from_le_bytes(n.try_into().unwrap()))
+            body.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|n| u64::from_le_bytes(*n))
                 .collect(),
         )
     }
@@ -118,20 +122,6 @@ pub(crate) fn active() -> Option<()> {
         (!flag.as_ref().is_some_and(|v| v.load(Ordering::Relaxed))).then_some(())
     })
 }
-pub fn open_interruptible(
-    path: &Path,
-    track: usize,
-    cancel: Arc<AtomicBool>,
-) -> Result<crate::Media, String> {
-    interruptible(cancel, || {
-        if !crate::network::remote(path) {
-            // A title of a disc seems to lie in the file of its tables.
-            let table = path.parent().filter(|p| p.is_file());
-            crate::system::open(table.unwrap_or(path)).map_err(|e| e.to_string())?;
-        }
-        crate::Media::playback_soon(path, track)
-    })
-}
 pub(crate) fn interruptible<T>(
     cancel: Arc<AtomicBool>,
     run: impl FnOnce() -> Result<T, String>,
@@ -162,40 +152,9 @@ pub(crate) fn share<S, T: Send>(
     active()?;
     Some(done.err()?.into_iter().flatten().collect())
 }
-/// The first of `n` jobs in their order that succeeds, or what the failed
-/// ones left. Later jobs may have begun in the meantime.
-pub(crate) fn race<S, T: Send, E: Send>(
-    n: usize,
-    threads: usize,
-    begin: impl Fn() -> S + Sync,
-    work: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
-) -> Result<(usize, T), Vec<Option<E>>> {
-    use std::sync::{Mutex, atomic::AtomicUsize};
+fn run_workers(threads: usize, run: impl Fn() + Sync) {
     let flag = CANCEL.with_borrow(|f| f.clone());
-    let next = AtomicUsize::new(0);
-    let best = AtomicUsize::new(usize::MAX);
-    let found: Mutex<Option<(usize, T)>> = Mutex::new(None);
-    let failed: Mutex<Vec<Option<E>>> = Mutex::new((0..n).map(|_| None).collect());
-    let run = || {
-        let mut state = begin();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            if i >= n || i > best.load(Ordering::Relaxed) || active().is_none() {
-                break;
-            }
-            match work(&mut state, i) {
-                Ok(v) => {
-                    best.fetch_min(i, Ordering::Relaxed);
-                    let mut found = found.lock().unwrap();
-                    if found.as_ref().is_none_or(|f| f.0 > i) {
-                        *found = Some((i, v))
-                    }
-                }
-                Err(e) => failed.lock().unwrap()[i] = Some(e),
-            }
-        }
-    };
-    let threads = threads.min(n);
+
     if threads < 2 {
         run()
     } else {
@@ -208,10 +167,48 @@ pub(crate) fn race<S, T: Send, E: Send>(
             }
         })
     }
-    match found.into_inner().unwrap() {
-        Some(v) => Ok(v),
-        None => Err(failed.into_inner().unwrap()),
+}
+fn publish_first<T>(
+    best: &std::sync::atomic::AtomicUsize,
+    found: &std::sync::Mutex<Option<(usize, T)>>,
+    i: usize,
+    v: T,
+) {
+    best.fetch_min(i, Ordering::Relaxed);
+    let mut found = found.lock().unwrap();
+    if found.as_ref().is_none_or(|f| f.0 > i) {
+        *found = Some((i, v))
     }
+}
+/// The first of `n` jobs in their order that succeeds, or what the failed
+/// ones left. Later jobs may have begun in the meantime.
+pub(crate) fn race<S, T: Send, E: Send>(
+    n: usize,
+    threads: usize,
+    begin: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
+) -> Result<(usize, T), Vec<Option<E>>> {
+    use std::sync::{Mutex, atomic::AtomicUsize};
+    let next = AtomicUsize::new(0);
+    let best = AtomicUsize::new(usize::MAX);
+    let found: Mutex<Option<(usize, T)>> = Mutex::new(None);
+    let failed: Mutex<Vec<Option<E>>> = Mutex::new((0..n).map(|_| None).collect());
+    let run = || {
+        let mut state = begin();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n || i > best.load(Ordering::Relaxed) || active().is_none() {
+                break;
+            }
+            match work(&mut state, i) {
+                Ok(v) => publish_first(&best, &found, i, v),
+                Err(e) => failed.lock().unwrap()[i] = Some(e),
+            }
+        }
+    };
+    run_workers(threads.min(n), run);
+    let success = found.into_inner().unwrap();
+    success.ok_or_else(|| failed.into_inner().unwrap())
 }
 /// Threads for work in the background.
 pub(crate) fn threads() -> usize {
@@ -236,12 +233,4 @@ fn first_success_wins() {
     let r = race(3, 4, || (), |_, i| Err::<(), _>(i));
     assert_eq!(r, Err(vec![Some(0), Some(1), Some(2)]));
     assert_eq!(share(5, 2, || 1, |s, i| *s + i), Some(vec![1, 2, 3, 4, 5]));
-}
-#[test]
-fn cancellation_is_scoped() {
-    let err = open_interruptible(Path::new("missing"), 0, Arc::new(AtomicBool::new(true)))
-        .err()
-        .unwrap();
-    assert_eq!(err, "Open cancelled");
-    assert!(active().is_some());
 }

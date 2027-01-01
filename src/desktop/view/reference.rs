@@ -11,8 +11,8 @@ pub(super) struct Side<'a> {
 fn prepare(s: &mut Surface, p: &Player, r: &Playback) -> Result<(), String> {
     let revision = p.ui.compare.revision;
     let generation = p.ui.generation;
-    let frame = r.shown;
-    let size = (r.w as u32, r.h as u32);
+    let frame = r.output.shown;
+    let size = (r.source.w as u32, r.source.h as u32);
     if s.second.as_ref().is_none_or(|v| v.revision != revision) {
         let format = PixelFormatEnum::RGB24;
         let texture = s
@@ -29,7 +29,7 @@ fn prepare(s: &mut Surface, p: &Player, r: &Playback) -> Result<(), String> {
     let v = s.second.as_mut().unwrap();
     if v.frame != frame || v.generation != generation || frame.is_none() {
         let pic = p.ui.picture.detail(r);
-        let (data, w, _, _) = pic.image(&r.frames[0], r.w, r.h);
+        let (data, w, _, _) = pic.image(&r.output.frames[0], r.source.w, r.source.h);
         upload(&mut v.texture, data, w * 3)?;
         v.frame = frame;
         v.generation = generation;
@@ -50,7 +50,7 @@ pub(super) fn draw(
     c.fill_rect(area)?;
     if let Some(r) = p.ui.compare.reference.as_ref()
         && p.ui.compare.ready
-        && !r.frames.is_empty()
+        && !r.output.frames.is_empty()
     {
         prepare(s, p, r)?;
         let mut dst = p.ui.picture.side_area((w, h), r);

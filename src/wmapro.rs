@@ -1,7 +1,7 @@
 // WMA Professional, multichannel transforms with vector and run/level coding.
 // Measured using synthetic single-bin pulses, stepped scale envelopes and
 // independent PCM comparisons. See DECODERS.md for the supported subset.
-use crate::{LIMIT, Media, aac, bits::Bits, le, short};
+use crate::{Media, aac, binary::LIMIT, binary::le, binary::short, bits::Bits};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 mod block;
@@ -16,14 +16,7 @@ const MAX_GROUP_BITS: usize = 8 * 1024 * 1024;
 
 pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
     let flags = flags & !0x80; // Optional per-frame DRC byte.
-    let base = match rate {
-        8000..=16000 => 512,
-        16001..=22050 => 1024,
-        22051..=48000 => 2048,
-        48001..=96000 => 4096,
-        96001..=192000 => 8192,
-        _ => return None,
-    };
+    let base = base_samples(rate)?;
     if flags & !0x7e != 0 || flags & 0x38 > 0x20 {
         return None;
     }
@@ -34,6 +27,17 @@ pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
         0x46 => Some(base / 4),
         _ => None,
     }
+}
+
+fn base_samples(rate: usize) -> Option<usize> {
+    Some(match rate {
+        8000..=16000 => 512,
+        16001..=22050 => 1024,
+        22051..=48000 => 2048,
+        48001..=96000 => 4096,
+        96001..=192000 => 8192,
+        _ => return None,
+    })
 }
 
 // Round each frequency to the nearest group of four bins, merging
@@ -115,7 +119,7 @@ fn group(b: &mut Bits) -> Option<[usize; 4]> {
     if symbol < 65536 {
         return Some(std::array::from_fn(|i| (symbol >> (12 - 4 * i)) & 15));
     }
-    for pair in v.chunks_exact_mut(2) {
+    for pair in v.as_chunks_mut::<2>().0 {
         let symbol = b.code(127)?;
         if symbol < 256 {
             pair[0] = symbol >> 4;
@@ -270,127 +274,27 @@ impl Envelope {
     }
 }
 
-// Collect the frames beginning in one packet, including the last
-// frame's continuation. Leave the following group's bits for its own read.
-fn packet_group<'a>(
-    r: &mut (impl Read + Seek),
-    base: u64,
-    first: u32,
-    packets: u32,
-    stride: usize,
-    data: &'a mut Vec<u8>,
-) -> Option<(u32, Bits<'a>)> {
-    let width = (stride * 8).ilog2() as usize + 1;
-    r.seek(SeekFrom::Start(
-        base.checked_add(first as u64 * stride as u64)?,
-    ))
-    .ok()?;
-    data.resize(stride, 0);
-    r.read_exact(data).ok()?;
-    let mut header = Bits::new(data);
-    header.skip(6)?;
-    let carry = header.get(width)?;
-    let pos = header.pos + carry;
-    let mut end = header.end;
-    if pos >= end || (first == 0 && carry != 0) {
-        return None;
-    }
-    let mut next = first + 1;
-    let mut extra = vec![0; stride];
-    while next < packets {
-        crate::index::active()?;
-        r.read_exact(&mut extra).ok()?;
-        let mut tail = Bits::new(&extra);
-        tail.skip(6)?;
-        let declared = tail.get(width)?;
-        let payload = tail.end - tail.pos;
-        let mut left = declared.min(payload);
-        if declared > stride * 8 || end + left > MAX_GROUP_BITS {
-            return None;
-        }
-        data.resize((end + left).div_ceil(8), 0);
-        while left > 0 {
-            let room = 8 - end % 8;
-            let take = left.min(room);
-            data[end / 8] |= (tail.get(take)? << (room - take)) as u8;
-            end += take;
-            left -= take;
-        }
-        if declared < payload {
-            break;
-        }
-        next += 1;
-    }
-    Some((next, Bits { data, pos, end }))
-}
+mod format;
 
 impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
-        Self::known(fmt, len, r, base, false)
+        let mut track = Self::configured(fmt, len)?;
+        track.index(r, base, false)?;
+        Some(track)
     }
-    /// The stream goes on after what is known of it if it is `open`.
+
+    /// Index a zero-based stream whose tail may still be arriving.
     pub(crate) fn known(
         fmt: &[u8],
         len: u64,
         r: &mut (impl Read + Seek),
-        base: u64,
         open: bool,
     ) -> Option<Self> {
-        let drc = short(fmt, 32)? & 0x80 != 0;
-        let stride = short(fmt, 12)?;
-        let rate = le(fmt, 4)?;
-        let unprefixed = short(fmt, 0)? == 0x163 && short(fmt, 32)? == 0x1a1;
-        let n = frame_samples(rate, if unprefixed { 0x40 } else { short(fmt, 32)? })?;
-        let max_shift = (short(fmt, 32)? >> 3) & 7;
-        if n >> max_shift < 128 {
-            return None;
-        }
-        let channels = short(fmt, 2)?;
-        let depth = short(fmt, 18)? as i32;
-        let lossless = short(fmt, 0)? == 0x163;
-        if (!lossless && short(fmt, 0)? != 0x162)
-            || (lossless && ((drc && !unprefixed) || !matches!(depth, 16 | 24)))
-            || !(1..=8).contains(&channels)
-            || !(8..=32).contains(&short(fmt, 14)?)
-            || short(fmt, 16)? != 18
-            || !(8..=32).contains(&depth)
-            || fmt.len() < 36
-            || stride < 4
-            || !len.is_multiple_of(stride as u64)
-        {
-            return None;
-        }
-        let packets = u32::try_from(len / stride as u64).ok()?;
-        let mix = speakers(channels, le(fmt, 20)?)?;
-
-        let mut track = Self {
-            lossless,
-            low_rate: !lossless
-                && short(fmt, 34)? == 0x20c6
-                && (rate, channels, depth) == (32000, 2, 16),
-            unprefixed,
-            extended_final: false,
-            packets,
-            drc,
-            rate,
-            channels,
-            mix,
-            n,
-            edges: (0..=max_shift).map(|k| boundaries(rate, n >> k)).collect(),
-            depth,
-            stride,
-            starts: Vec::new(),
-            resets: Vec::new(),
-            trims: Vec::new(),
-            prediction: Default::default(),
-            window: (0..=max_shift)
-                .map(|k| aac::window(n >> k, false))
-                .collect(),
-        };
-
-        track.index(r, base, open)?;
+        let mut track = Self::configured(fmt, len)?;
+        track.index(r, 0, open)?;
         Some(track)
     }
+
     pub(crate) fn count(&self) -> usize {
         self.origin(self.starts.len() - usize::from(!self.lossless))
     }
@@ -419,149 +323,16 @@ impl Track {
         }
         Some(low)
     }
-
-    fn layout(
-        b: &mut Bits,
-        channels: usize,
-        size: usize,
-        max_shift: usize,
-        mut visit: impl FnMut(usize, usize, usize),
-    ) -> Option<()> {
-        let shared = max_shift == 0 || b.flag()? || channels == 1;
-        // The index only needs to advance to the trim flags, without
-        // allocating a window plan for every frame in the file.
-        let mut slots = [size; 8];
-        let remaining = slots.get_mut(..channels)?;
-        // Select a nonempty subset at the earliest unfinished time.
-        // The final minimum-size window has no length field.
-        while let Some(left) = remaining.iter().copied().max().filter(|&v| v > 0) {
-            let mut ready = 0u8;
-            for (ch, &v) in remaining.iter().enumerate() {
-                if v == left {
-                    ready |= 1 << ch;
-                }
-            }
-            if !shared && ready.count_ones() > 1 && left > size >> max_shift {
-                for ch in 0..channels {
-                    if ready & (1 << ch) != 0 && !b.flag()? {
-                        ready &= !(1 << ch);
-                    }
-                }
-                if ready == 0 {
-                    return None;
-                }
-            }
-            let shift = if left == size >> max_shift {
-                max_shift
-            } else {
-                match max_shift {
-                    1 => b.get(1)?,
-                    2 | 4 => {
-                        if b.flag()? {
-                            1 + b.get(max_shift / 2)?
-                        } else {
-                            0
-                        }
-                    }
-                    3 => b.get(2)?,
-                    _ => return None,
-                }
-            };
-            let n = size >> shift;
-            for (ch, v) in remaining.iter_mut().enumerate() {
-                if ready & (1 << ch) != 0 {
-                    *v = left.checked_sub(n)?;
-                    visit(ch, size - left, shift);
-                }
-            }
-        }
-        Some(())
-    }
-
-    fn trim(b: &mut Bits, channels: usize, n: usize, drc: bool) -> Option<std::ops::Range<usize>> {
-        if channels > 1 && b.flag()? {
-            return None;
-        }
-        if drc {
-            b.skip(8)?;
-        }
-        if !b.flag()? {
-            return Some(0..n);
-        }
-        let width = n.ilog2() as usize + 1;
-        let start = if b.flag()? { b.get(width)? } else { 0 };
-        let tail = if b.flag()? { b.get(width)? } else { 0 };
-        let end = n.checked_sub(tail)?;
-        (start <= end).then_some(start..end)
-    }
-
-    fn frame(&self, mut b: Bits<'_>) -> Option<ProFrame> {
-        let pos = b.pos;
-        let width = (self.stride * 8).ilog2() as usize + 1;
-        let length = b.get(width)?;
-        let end = pos.checked_add(length)?;
-        if end > b.end || end < b.pos + 6 {
-            return None;
-        }
-        // A packet-sized length may be a lower bound. Only the assembled
-        // bits are available to the coefficient reader in that case.
-        let saturated = length == self.stride * 8;
-        if !saturated {
-            b.end = end;
-        }
-        let max_shift = self.window.len() - 1;
-        let mut layout = vec![Vec::new(); self.channels];
-        Self::layout(
-            &mut b,
-            self.channels,
-            self.n,
-            max_shift,
-            |ch, start, shift| layout[ch].push((start, shift)),
-        )?;
-        let keep = Self::trim(&mut b, self.channels, self.n, self.drc)?;
-        let mut blocks = vec![Vec::new(); self.channels];
-        let mut history = vec![None; self.channels];
-
-        // Subframes with identical start and length share a transform
-        // header. Break ties in channel order, not mask transmission order.
-        while let Some((_, &(start, shift))) = layout
-            .iter()
-            .enumerate()
-            .filter_map(|(ch, plan)| Some((ch, plan.get(blocks[ch].len())?)))
-            .min_by_key(|(_, (start, _))| *start)
-        {
-            let members = (0..self.channels)
-                .filter(|&ch| layout[ch].get(blocks[ch].len()) == Some(&(start, shift)))
-                .collect::<Vec<_>>();
-            let planes = self.block(&mut b, shift, start == 0, &members, &mut history)?;
-            for (ch, plane) in members.into_iter().zip(planes) {
-                blocks[ch].push(plane);
-            }
-        }
-        // Padding is not necessarily zero. The final bit links frames.
-        b.skip(2)?;
-        // Fill may occupy the remainder of the last packet, never a
-        // whole extra packet. Ignore byte alignment beyond the last bit.
-        if b.pos < end
-            || (!saturated && b.pos != end)
-            || (saturated && b.end - b.pos >= self.stride * 8 - 6 - width)
-        {
-            return None;
-        }
-        Some(ProFrame {
-            planes: blocks,
-            keep,
-        })
-    }
-
+}
+mod frames;
+impl Track {
     // Join each pair of adjacent half-windows once, including the join
     // between packets. The shorter transform determines the taper length.
     fn overlap(
         &self,
         out: &mut [[f64; 10]],
         center: usize,
-        prev: &[f64],
-        next: &[f64],
+        (prev, next): (&[f64], &[f64]),
         mix: [f64; 10],
     ) {
         let width = prev.len().min(next.len());
@@ -588,7 +359,8 @@ impl Track {
         m: &mut Media,
         sample: usize,
     ) -> Option<()> {
-        self.range(r, base, m, self.frame_at(sample)?, 16.min(65536 / self.n))
+        let first = self.frame_at(sample)?;
+        self.range(r, base, m, first..first + 16.min(65536 / self.n))
     }
 }
 pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
@@ -596,5 +368,5 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
     if t.count() > LIMIT / 8 {
         return None;
     }
-    t.range(&mut Cursor::new(audio), 0, m, 0, t.starts.len())
+    t.range(&mut Cursor::new(audio), 0, m, 0..t.starts.len())
 }

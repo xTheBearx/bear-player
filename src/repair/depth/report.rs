@@ -4,15 +4,21 @@ use super::*;
 /// How the repair obtained the HEVC depth.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RepairConfidence {
+    /// No applicable HEVC depth was selected.
     #[default]
     Unavailable,
+    /// The repair found evidence confirming the selected depth.
     Verified,
+    /// The repair estimated depth from available evidence.
     Inferred,
+    /// The available evidence leaves more than one plausible interpretation.
     Uncertain,
+    /// The user's setting determined the depth.
     Manual,
 }
 
 impl RepairConfidence {
+    /// Return a short display label for this confidence category.
     pub fn label(self) -> &'static str {
         match self {
             Self::Unavailable => "Not applicable",

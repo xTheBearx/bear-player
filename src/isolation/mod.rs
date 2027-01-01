@@ -45,14 +45,14 @@ fn input() -> io::Result<File> {
     Err(io::Error::other("Unsupported worker platform"))
 }
 
-pub fn child() -> Result<(), String> {
+pub fn child(
+    serve: impl FnOnce(File) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
     let file = input().map_err(|e| format!("Cannot isolate the decoder: {e}"))?;
     // Use a normal worker stack even for codecs with large local tables.
     std::thread::Builder::new()
         .stack_size(8 << 20)
-        .spawn(move || {
-            crate::engine::isolated::serve(file, io::stdin().lock(), io::stdout().lock())
-        })
+        .spawn(move || serve(file))
         .map_err(|e| e.to_string())?
         .join()
         .map_err(|_| "Decoder stopped".to_owned())?
@@ -99,10 +99,12 @@ fn executable() -> io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
+type ActiveRequest = (Instant, Arc<AtomicBool>);
+
 pub struct Session {
     send: Box<dyn Write + Send>,
     recv: Box<dyn Read + Send>,
-    active: Arc<Mutex<Option<(Instant, Arc<AtomicBool>)>>>,
+    active: Arc<Mutex<Option<ActiveRequest>>>,
     timeout: Arc<AtomicBool>,
     closing: mpsc::Sender<()>,
     monitor: Option<std::thread::JoinHandle<()>>,
@@ -111,6 +113,33 @@ pub struct Session {
 fn terminate(p: &mut Process) {
     let _ = p.kill();
     let _ = p.wait();
+}
+// A separate thread can stop a worker even if a pipe read is blocked.
+// No timer runs while the UI is paused or its output queue is full.
+struct Guard(Process);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        terminate(&mut self.0)
+    }
+}
+
+fn watch(
+    closed: mpsc::Receiver<()>,
+    active: Arc<Mutex<Option<ActiveRequest>>>,
+    timeout: Arc<AtomicBool>,
+) {
+    while let Err(mpsc::RecvTimeoutError::Timeout) = closed.recv_timeout(Duration::from_millis(40))
+    {
+        if let Some((end, cancel)) = &*active.lock().unwrap() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if Instant::now() >= *end {
+                timeout.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
 }
 impl Session {
     pub fn start(file: &File) -> Result<Self, String> {
@@ -127,33 +156,13 @@ impl Session {
         };
         let active = session.active.clone();
         let timeout = session.timeout.clone();
-        // A separate thread can stop a worker even if a pipe read is blocked.
-        // No timer runs while the UI is paused or its output queue is full.
-        struct Guard(Process);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                terminate(&mut self.0)
-            }
-        }
         let guard = Guard(process);
         session.monitor = Some(
             std::thread::Builder::new()
                 .name("bear-watch".into())
                 .spawn(move || {
                     let _guard = guard;
-                    while let Err(mpsc::RecvTimeoutError::Timeout) =
-                        closed.recv_timeout(Duration::from_millis(40))
-                    {
-                        if let Some((end, cancel)) = &*active.lock().unwrap() {
-                            if cancel.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if Instant::now() >= *end {
-                                timeout.store(true, Ordering::Release);
-                                break;
-                            }
-                        }
-                    }
+                    watch(closed, active, timeout);
                 })
                 .map_err(|e| e.to_string())?,
         );
@@ -164,17 +173,18 @@ impl Session {
         limit: Duration,
         cancel: &Arc<AtomicBool>,
         run: impl FnOnce(&mut dyn Write, &mut dyn Read) -> io::Result<T>,
-    ) -> Result<T, String> {
+    ) -> Result<T, crate::playback_failure::Failure> {
+        use crate::playback_failure::Failure;
         *self.active.lock().unwrap() = Some((Instant::now() + limit, cancel.clone()));
         let result = run(&mut self.send, &mut self.recv);
         *self.active.lock().unwrap() = None;
         if cancel.load(Ordering::Relaxed) {
-            return Err("Open cancelled".into());
+            return Err(Failure::Cancelled);
         }
         if self.timeout.load(Ordering::Acquire) {
-            return Err("The decoder exceeded its time limit".into());
+            return Err(Failure::Timeout);
         }
-        result.map_err(|e| format!("Isolated decoder stopped: {e}"))
+        result.map_err(|e| Failure::Stopped(format!("Isolated decoder stopped: {e}")))
     }
 }
 impl Drop for Session {

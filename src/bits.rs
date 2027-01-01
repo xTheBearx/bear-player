@@ -1,6 +1,29 @@
 // A leading one preserves the length of each prefix, including leading zeroes.
 use std::sync::LazyLock;
 type Node = [i32; 2];
+fn prefix_tree(line: &str) -> Vec<Node> {
+    let mut t = vec![[0; 2]];
+    for pair in line.split_whitespace() {
+        let (a, b) = pair.split_once(':').unwrap();
+        let code = u32::from_str_radix(a, 16).unwrap();
+        let value = i32::from_str_radix(b, 16).unwrap();
+        let mut i = 0;
+        for j in (0..code.ilog2()).rev() {
+            let side = ((code >> j) & 1) as usize;
+            if j == 0 {
+                assert_eq!(t[i][side], 0);
+                t[i][side] = -1 - value;
+                break;
+            }
+            if t[i][side] == 0 {
+                t[i][side] = t.len() as i32;
+                t.push([0; 2])
+            }
+            i = t[i][side] as usize
+        }
+    }
+    t
+}
 static BOOKS: LazyLock<Vec<Vec<Node>>> = LazyLock::new(|| {
     include_str!("vlc.txt")
         .lines()
@@ -9,29 +32,7 @@ static BOOKS: LazyLock<Vec<Vec<Node>>> = LazyLock::new(|| {
         .chain(include_str!("vc1_vlc.txt").lines())
         .chain(include_str!("wmapro_vlc.txt").lines())
         .chain(include_str!("mpeg4_vlc.txt").lines())
-        .map(|line| {
-            let mut t = vec![[0; 2]];
-            for pair in line.split_whitespace() {
-                let (a, b) = pair.split_once(':').unwrap();
-                let code = u32::from_str_radix(a, 16).unwrap();
-                let value = i32::from_str_radix(b, 16).unwrap();
-                let mut i = 0;
-                for j in (0..code.ilog2()).rev() {
-                    let side = ((code >> j) & 1) as usize;
-                    if j == 0 {
-                        assert_eq!(t[i][side], 0);
-                        t[i][side] = -1 - value;
-                        break;
-                    }
-                    if t[i][side] == 0 {
-                        t[i][side] = t.len() as i32;
-                        t.push([0; 2])
-                    }
-                    i = t[i][side] as usize
-                }
-            }
-            t
-        })
+        .map(prefix_tree)
         .collect()
 });
 #[derive(Clone)]

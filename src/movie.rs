@@ -4,16 +4,23 @@
 // stays, the sound is silent, and decoding goes on at the next key picture.
 use crate::system::MediaFile as File;
 mod audio;
+mod gaps;
+mod tracks;
 mod video;
 use crate::{
-    FrameInfo, LIMIT, Media, Pcm, Timeline,
+    Media,
+    binary::LIMIT,
     codec::{Drawn, Picture, Pixels, Shot, Sound},
     demux::{self, Codec, Holes, Input, Layout, Track},
     dvd,
     hardware::Session,
-    index, network,
+    index,
+    inspection::FrameInfo,
+    network,
     pool::{self, Crew, Ticket},
+    surround::Pcm,
     text,
+    timing::Timeline,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -101,6 +108,11 @@ pub(super) struct Movie {
     /// Only a part of the file is known so far.
     quick: Option<quick::Quick>,
 }
+impl View {
+    fn retry_start(&self, ok: bool, recovery: bool) -> bool {
+        (!ok || self.failed.contains(&0)) && (recovery || self.places.len() > 1)
+    }
+}
 /// Fill in unknown times from the ones before.
 fn times(t: &Track, fps: f64) -> Vec<f64> {
     let mut next = 0.;
@@ -129,6 +141,10 @@ fn lost(t: &Track, times: &[f64], holes: &Holes) -> Vec<bool> {
     let Some(last) = last else {
         return (0..t.packets.len()).map(absent).collect();
     };
+    mark_lost(t, times, last, absent)
+}
+
+fn mark_lost(t: &Track, times: &[f64], last: usize, absent: impl Fn(usize) -> bool) -> Vec<bool> {
     // H.264 to H.266 may also begin with gradually refreshed pictures.
     let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
     // Pictures shown before a key picture but stored after it may need
@@ -136,20 +152,20 @@ fn lost(t: &Track, times: &[f64], holes: &Holes) -> Vec<bool> {
     let mut lead = None;
     let mut out = vec![];
     for (i, p) in t.packets.iter().enumerate() {
-        let mut gone = false;
-        if absent(i) {
+        let gone = if absent(i) {
             waiting = true;
-            gone = true
+            true
         } else if p.key {
             lead = (waiting && i > 0 || p.broken).then_some(times[i]);
-            waiting = false
+            waiting = false;
+            false
         } else if (p.broken || waiting) && i < last {
             waiting = true;
-            gone = true
+            true
         } else {
             waiting = false;
-            gone |= lead.is_some_and(|t| times[i] < t)
-        }
+            lead.is_some_and(|t| times[i] < t)
+        };
         out.push(gone)
     }
     out
@@ -169,229 +185,7 @@ fn pace(starts: &[f64]) -> Option<f64> {
     let fps = regular.len() as f64 / regular.iter().sum::<f64>();
     (0.001..=1000.).contains(&fps).then_some(fps)
 }
-fn select_video(
-    m: &mut Media,
-    input: &mut Input,
-    layout: &Layout,
-    notice: &mut Option<String>,
-) -> Result<(Option<View>, Vec<f64>), String> {
-    let mut video = None;
-    // A single picture beside sound is a cover rather than a film.
-    let candidates = layout.tracks.iter().enumerate();
-    let choice = candidates
-        .filter(|(_, t)| t.codec.video() && !t.packets.is_empty())
-        .min_by_key(|(_, t)| t.packets.len() == 1)
-        .map(|v| v.0);
-    let mut starts = vec![];
-    if let Some(i) = choice {
-        match View::new(m, input, &layout.tracks[i], &layout.holes, i) {
-            Some((v, s)) => (video, starts) = (Some(v), s),
-            None => {
-                index::active().ok_or("Open cancelled")?;
-                *notice = Some(format!(
-                    "The {} video in this file is damaged",
-                    layout.tracks[i].codec.name()
-                ))
-            }
-        }
-    } else if let Some(t) = layout
-        .tracks
-        .iter()
-        .find(|t| matches!(&t.codec, Codec::Other(_)) && t.size[0] > 0)
-    {
-        *notice = Some(format!(
-            "This file's video is {}, which cannot be decoded",
-            t.codec.name()
-        ))
-    }
-
-    Ok((video, starts))
-}
-
-fn select_audio(
-    m: &mut Media,
-    input: &mut Input,
-    layout: &Layout,
-    selected: usize,
-    notice: &mut Option<String>,
-) -> Result<(Option<Ear>, usize), String> {
-    let sounds: Vec<usize> = (0..layout.tracks.len())
-        .filter(|&i| layout.tracks[i].codec.audio() && !layout.tracks[i].packets.is_empty())
-        .collect();
-    if selected >= sounds.len().max(1) {
-        return Err("Could not open audio track".into());
-    }
-    let mut audio = None;
-    if let Some(&i) = sounds.get(selected) {
-        match Ear::new(input, &layout.tracks[i], i, layout.open) {
-            Some((e, rate)) => {
-                m.rate = rate as u32;
-                audio = Some(e)
-            }
-            None => {
-                index::active().ok_or("Open cancelled")?;
-                notice.get_or_insert(format!(
-                    "The {} sound in this file cannot be decoded",
-                    layout.tracks[i].codec.name()
-                ));
-            }
-        }
-    } else if let Some(t) = layout
-        .tracks
-        .iter()
-        .find(|t| matches!(&t.codec, Codec::Other(_)) && t.channels > 0)
-    {
-        notice.get_or_insert(format!(
-            "This file's sound is {}, which cannot be decoded",
-            t.codec.name()
-        ));
-    }
-
-    Ok((audio, sounds.len()))
-}
-
-fn origin(layout: &Layout, video: Option<&View>, audio: Option<&Ear>, starts: &[f64]) -> f64 {
-    // Everything counts from the first picture or sound.
-    let begin = audio.and_then(|a| {
-        let t = &layout.tracks[a.track];
-        let mut heard = t.packets.iter().zip(&a.counts);
-        let first = heard.find(|(p, n)| p.time.is_finite() && **n > 0)?.0;
-        Some(first.time + t.skip)
-    });
-    layout.origin.unwrap_or_else(|| {
-        let mut picture = starts.first().copied();
-        if let Some(v) = video.filter(|_| layout.damaged) {
-            // The first picture counts even if it cannot be shown.
-            let first = layout.tracks[v.track].packets.iter().take(32);
-            let first = first.map(|p| p.time).fold(f64::NAN, f64::min);
-            picture = picture.map(|t| t.min(first))
-        }
-        match (picture, begin) {
-            (Some(v), Some(a)) if layout.lead => v.min(a),
-            (Some(v), _) => v,
-            (_, a) => a.unwrap_or(0.),
-        }
-    })
-}
-
 impl Movie {
-    fn new(
-        m: &mut Media,
-        mut input: Input,
-        mut layout: Layout,
-        selected: usize,
-    ) -> Result<Self, String> {
-        let tolerant = layout.damaged || layout.holes.any();
-        m.recovery |= tolerant;
-        let mut notice = None;
-        let (video, mut starts) = select_video(m, &mut input, &layout, &mut notice)?;
-        let (mut audio, tracks) = select_audio(m, &mut input, &layout, selected, &mut notice)?;
-        if video.is_none() && audio.is_none() {
-            return Err(notice.unwrap_or_else(|| "The file has no playable track".into()));
-        }
-        let origin = origin(&layout, video.as_ref(), audio.as_ref(), &starts);
-        if let Some(a) = &mut audio {
-            a.place(&layout.tracks[a.track], origin, m.rate as usize);
-            if a.total == 0 {
-                audio = None
-            }
-        }
-        if let Some(v) = &video {
-            let t = &layout.tracks[v.track];
-            for s in &mut starts {
-                *s = (*s - origin).max(0.)
-            }
-            for i in 1..starts.len() {
-                starts[i] = starts[i].max(starts[i - 1] + 1e-5)
-            }
-            let last = &t.packets[*v.places.last().unwrap_or(&0) as usize];
-            let tail = Some(last.length as f64).filter(|&l| l > 0. && l < 10.);
-            let end = starts.last().unwrap_or(&0.) + tail.unwrap_or(1. / m.fps);
-            m.timeline = Timeline::new(starts, end)
-        }
-        let mut captions = vec![];
-        let mut languages = vec![];
-        for t in layout.tracks.iter_mut().filter(|t| t.codec.text()) {
-            let mut cues = std::mem::take(&mut t.cues);
-            for c in &mut cues {
-                c.0 -= origin;
-                c.1 -= origin
-            }
-            captions.push(cues);
-            languages.push(t.language.clone())
-        }
-        let mut chapters = std::mem::take(&mut layout.chapters);
-        for c in &mut chapters {
-            c.0 = (c.0 - origin).max(0.)
-        }
-        let mut movie = Self {
-            input,
-            layout,
-            video,
-            audio,
-            tracks,
-            captions,
-            languages,
-            chapters,
-            tolerant,
-            missing: vec![],
-            notice,
-            origin,
-            quick: None,
-        };
-        if tolerant {
-            movie.missing = movie.gaps(m, origin)
-        }
-        Ok(movie)
-    }
-    /// Parts of the time line without data.
-    fn gaps(&self, m: &Media, origin: f64) -> Vec<(f64, f64)> {
-        let mut out: Vec<(f64, f64)> = vec![];
-        let mut end = 0f64;
-        let mut add = |a: f64, b: f64| match out.last_mut() {
-            Some(p) if a - p.1 < 0.05 => p.1 = p.1.max(b),
-            _ => out.push((a, b)),
-        };
-        if let Some(v) = &self.video {
-            let t = &self.layout.tracks[v.track];
-            let times = times(t, m.fps);
-            let mut order: Vec<usize> = (0..times.len()).collect();
-            order.sort_by(|&a, &b| times[a].total_cmp(&times[b]));
-            let step = 1. / m.fps;
-            for i in order {
-                let at = times[i] - origin;
-                if v.lost[i] {
-                    add(end.min(at), at + step)
-                } else {
-                    // Pictures may be far apart, unless data is known to be lost.
-                    let least: f64 = if t.packets[i].broken { 0.2 } else { 1. };
-                    if at - end > least.max(4. * step) {
-                        add(end, at)
-                    }
-                }
-                end = end.max(at + step)
-            }
-        } else if let Some(a) = &self.audio {
-            let t = &self.layout.tracks[a.track];
-            for (i, p) in t.packets.iter().enumerate() {
-                let at = a.starts[i] as f64 / m.rate as f64;
-                let stop = at + a.counts[i] as f64 / m.rate as f64;
-                if t.joined.is_none() && self.layout.holes.hit(p.range()) {
-                    add(end.min(at), stop)
-                } else if at - end > 0.5 {
-                    add(end, at)
-                }
-                end = end.max(stop)
-            }
-        }
-        let total = self.duration(m);
-        if total - end > if self.layout.damaged { 0.2 } else { 1. } {
-            add(end, total)
-        }
-        // A frame here and there is no loss.
-        out.retain(|r| r.1 - r.0 > 0.05);
-        out
-    }
     pub fn open(path: &Path, selected: usize) -> Result<Option<Media>, String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let (name, partial) = whole_name(&name);
@@ -407,7 +201,7 @@ impl Movie {
         let input = Input::new(source).ok_or("Could not read the file")?;
         let disc = !chapters.is_empty();
         let mut m = Media::default();
-        let Some(mut a) = Self::read(&mut m, input, name, None, partial, selected)? else {
+        let Some(mut a) = Self::read(&mut m, input, (name, partial), (selected, None))? else {
             return Ok(None);
         };
         if disc {
@@ -433,10 +227,9 @@ impl Movie {
     fn read(
         m: &mut Media,
         mut input: Input,
-        name: &str,
-        origin: Option<f64>,
-        partial: bool,
-        selected: usize,
+
+        (name, partial): (&str, bool),
+        (selected, origin): (usize, Option<f64>),
     ) -> Result<Option<Self>, String> {
         let Some(mut layout) = demux::open(&mut input, name, partial)? else {
             return Ok(None);
@@ -450,13 +243,12 @@ impl Movie {
         }
         Self::new(m, input, layout, selected).map(Some)
     }
-    pub fn describe(&mut self, out: &mut crate::Details, m: &Media) {
+    pub fn describe(&mut self, out: &mut crate::details::Details, m: &Media) {
         // The length needs the media with its movie, which is taken apart here.
         let length = self.duration(m);
         crate::details::layout(
             out,
-            &mut self.input,
-            &self.layout,
+            (&mut self.input, &self.layout),
             Some((m, length)),
             &self.missing,
         )
@@ -467,13 +259,31 @@ impl Movie {
             index::active().ok_or("Open cancelled")?;
             return Err("The sound in this file is damaged".into());
         }
-        let Some(v) = &mut self.video else {
+
+        let Some(track) = self.video.as_ref().map(|v| v.track) else {
             return Ok(());
+        };
+        if !self.first_picture(m)? || m.frames.is_empty() {
+            index::active().ok_or("Open cancelled")?;
+            if self.layout.holes.hit(0..1) {
+                return Err(demux::START.into());
+            }
+            return Err(format!(
+                "The {} video in this file is damaged or uses an unsupported feature",
+                self.layout.tracks[track].codec.name()
+            ));
+        }
+        Ok(())
+    }
+
+    fn first_picture(&mut self, m: &mut Media) -> Result<bool, String> {
+        let Some(v) = &mut self.video else {
+            return Ok(false);
         };
         let t = &self.layout.tracks[v.track];
         let blank = m.w == 0;
         let mut ok = v.show(m, &mut self.input, t, 0).is_some() && m.w > 0 && m.h > 0;
-        if (!ok || v.failed.contains(&0)) && (m.recovery || v.places.len() > 1) {
+        if v.retry_start(ok, m.recovery) {
             let recovery = std::mem::replace(&mut m.recovery, true);
             if v.recover_start(m, &mut self.input, t, blank && !ok)? {
                 self.tolerant = true;
@@ -484,22 +294,13 @@ impl Movie {
                 v.shown = None
             }
         }
-        if !ok || m.frames.is_empty() {
-            index::active().ok_or("Open cancelled")?;
-            if self.layout.holes.hit(0..1) {
-                return Err(demux::START.into());
-            }
-            return Err(format!(
-                "The {} video in this file is damaged or uses an unsupported feature",
-                t.codec.name()
-            ));
-        }
-        Ok(())
+
+        Ok(ok)
     }
     /// Decode a whole file from memory.
     pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
         let input = Input::new(Box::new(std::io::Cursor::new(b.to_vec())))?;
-        let mut a = Self::read(m, input, "", None, false, 0).ok()??;
+        let mut a = Self::read(m, input, ("", false), (0, None)).ok()??;
         if let Some(e) = &a.audio {
             if e.total > LIMIT / 8 {
                 return None;
@@ -553,7 +354,7 @@ impl Movie {
             return Some(());
         }
         let t = &self.layout.tracks[a.track];
-        a.load(m, &mut self.input, t, n, 12288)
+        a.load(m, &mut self.input, t, (n, 12288))
     }
 }
 /// The name a file will have when its download is complete, and whether its
@@ -599,23 +400,33 @@ impl Media {
         self.movie = Some(a);
         ok.ok_or_else(|| "Unsupported or damaged movie packet".into())
     }
+    /// Count available audio tracks, including stereo or surround audio held
+    /// directly in the sample buffer.
     pub fn audio_tracks(&self) -> usize {
         self.movie
             .as_ref()
             .map_or(0, |m| m.tracks)
             .max(usize::from(!self.samples.is_empty()))
     }
+    /// Borrow the language labels in subtitle track order. Individual labels
+    /// may be empty.
     pub fn languages(&self) -> &[String] {
         self.movie.as_ref().map_or(&[], |m| m.languages.as_slice())
     }
+    /// Remove and return embedded font attachments as owned byte buffers.
+    /// Repeated calls return an empty list until new attachments are loaded.
     pub fn take_fonts(&mut self) -> Vec<Vec<u8>> {
         self.movie
             .as_mut()
             .map_or_else(Vec::new, |m| std::mem::take(&mut m.layout.fonts))
     }
+    /// Borrow chapter start times in seconds and their titles, or an empty
+    /// slice when none are available.
     pub fn chapters(&self) -> &[(f64, String)] {
         self.movie.as_ref().map_or(&[], |m| m.chapters.as_slice())
     }
+    /// Borrow embedded text tracks, each containing its own sequence of
+    /// subtitle cues.
     pub fn subtitle_tracks(&self) -> &[Vec<text::Cue>] {
         self.movie.as_ref().map_or(&[], |m| m.captions.as_slice())
     }
@@ -641,6 +452,9 @@ impl Media {
     pub fn notice(&self) -> Option<&str> {
         self.movie.as_ref()?.notice.as_deref()
     }
+    /// Open a local or network source at a zero-based audio track. This can
+    /// start a transfer. Returns a message if opening the source or selecting
+    /// the track fails.
     pub fn playback_track(path: &Path, index: usize) -> Result<Self, String> {
         if network::remote(path) {
             return network::open(path, index);
@@ -652,44 +466,6 @@ impl Media {
         }
     }
 }
-#[test]
-fn names_of_partial_files() {
-    assert_eq!(whole_name("a.mkv"), ("a.mkv", false));
-    assert_eq!(whole_name("a.mkv.part"), ("a.mkv", true));
-    assert_eq!(whole_name("b.mp4.crdownload"), ("b.mp4", true));
-    assert_eq!(whole_name("c.avi.!qB"), ("c.avi", true));
-}
-#[test]
-fn pictures_after_a_gap_wait_for_a_key() {
-    let mut t = Track::new(Codec::Avc, "");
-    // Key, three pictures, key with a leading picture, one more.
-    for (i, (time, key)) in [
-        (0., true),
-        (1., false),
-        (2., false),
-        (3., false),
-        (5., true),
-        (4., false),
-        (6., false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut p = demux::Packet::new(100 * i as u64, 100, time);
-        p.key = key;
-        t.packets.push(p)
-    }
-    let clocks = times(&t, 1.);
-    let mut holes = Holes::default();
-    assert_eq!(lost(&t, &clocks, &holes), [false; 7]);
-    holes.add(150..160);
-    assert_eq!(
-        lost(&t, &clocks, &holes),
-        [false, true, true, true, false, true, false]
-    );
-    holes.add(0..1);
-    assert_eq!(
-        lost(&t, &clocks, &holes),
-        [true, true, true, true, false, true, false]
-    );
-}
+
+#[cfg(test)]
+mod tests;

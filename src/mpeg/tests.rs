@@ -8,7 +8,7 @@ fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     for i in 0..s.count() {
         s.load(&mut r, m, i)?;
         frames.append(&mut m.frames);
-        if frames.len() * m.w * m.h * 3 > crate::LIMIT {
+        if frames.len() * m.w * m.h * 3 > crate::binary::LIMIT {
             return None;
         }
     }
@@ -70,11 +70,14 @@ fn interlaced_tools_and_single_units() {
     d.reset();
     assert!(d.picture(&mut m, units[2]).is_none());
     d.picture(&mut m, units[0]).unwrap();
+    assert_random_access(&data)
+}
+fn assert_random_access(data: &[u8]) {
     // The same pictures in display order with random access.
     let mut whole = Media::default();
-    decode(&mut whole, &data).unwrap();
+    decode(&mut whole, data).unwrap();
     assert_eq!(whole.frames.len(), 5);
-    let mut r = std::io::Cursor::new(&data);
+    let mut r = std::io::Cursor::new(data);
     let mut s = Indexed::scan(&mut r).unwrap();
     let mut one = Media::default();
     for i in [4, 1, 3, 0, 2] {
@@ -87,15 +90,7 @@ fn interlaced_tools_and_single_units() {
 fn headers_between_slices() {
     let data = sample();
     let units = units(&data);
-    let first = |code: &[u8]| {
-        let at = data.windows(code.len()).position(|w| w == code).unwrap();
-        let end = start_code(&data, at + 3).unwrap();
-        data[at..end].to_vec()
-    };
-    // The size, and the coding extension of a picture.
-    let mut size = first(&[0, 0, 1, 179]);
-    size[4] ^= 9;
-    let coding = first(&[0, 0, 1, 181, 0x8f]);
+    let (size, coding) = modified_headers(&data);
     for unit in &units {
         let slices: Vec<_> = (0..unit.len() - 4)
             .filter(|&i| unit[i..].starts_with(&[0, 0, 1]) && (1..175).contains(&unit[i + 3]))
@@ -118,6 +113,18 @@ fn headers_between_slices() {
         }
     }
 }
+fn modified_headers(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let first = |code: &[u8]| {
+        let at = data.windows(code.len()).position(|w| w == code).unwrap();
+        let end = start_code(data, at + 3).unwrap();
+        data[at..end].to_vec()
+    };
+    // The size, and the coding extension of a picture.
+    let mut size = first(&[0, 0, 1, 179]);
+    size[4] ^= 9;
+    let coding = first(&[0, 0, 1, 181, 0x8f]);
+    (size, coding)
+}
 #[test]
 fn damage_is_concealed() {
     let data = sample();
@@ -138,15 +145,40 @@ fn damage_is_concealed() {
         }
         let _ = decode(&mut Media::default(), &bad);
     }
+    missing_slice(&data)
+}
+fn missing_slice(data: &[u8]) {
     // A missing slice leaves the rest of the picture.
-    let at = start_code(&data, 0).unwrap();
+    let at = start_code(data, 0).unwrap();
     let slice = (at..data.len())
         .find(|&i| data[i..].starts_with(&[0, 0, 1, 2]))
         .unwrap();
-    let end = start_code(&data, slice + 3).unwrap();
-    let mut bad = data.clone();
+    let end = start_code(data, slice + 3).unwrap();
+    let mut bad = data.to_vec();
     bad.drain(slice..end);
     let mut m = Media::default();
     Decoder::default().picture(&mut m, units(&bad)[0]).unwrap();
     assert_eq!((m.frames.len(), m.recovered), (1, 1));
+}
+
+#[test]
+fn reference_checks_distinguish_closed_and_open_leading_frames() {
+    let mut decoder = Decoder::default();
+    decoder.p.kind = 1;
+    assert!(decoder.require_references().is_some());
+    decoder.p.kind = 2;
+    assert!(decoder.require_references().is_none());
+    let data = sample();
+    decoder
+        .picture(&mut Media::default(), units(&data)[0])
+        .unwrap();
+    decoder.p.kind = 3;
+    decoder.closed = false;
+    assert!(decoder.require_references().is_none());
+    decoder.closed = true;
+    assert!(decoder.require_references().is_some());
+    assert!(Arc::ptr_eq(
+        decoder.refs[0].as_ref().unwrap(),
+        decoder.refs[1].as_ref().unwrap()
+    ));
 }

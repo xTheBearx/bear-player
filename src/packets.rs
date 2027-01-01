@@ -64,7 +64,7 @@ fn read<R: Read + Seek>(f: &mut R, pos: u64, n: usize) -> Option<Vec<u8>> {
 }
 /// Length of an ID3, APE or Lyrics3 tag at this position.
 fn tag<R: Read + Seek>(f: &mut R, pos: u64, end: u64) -> Option<u64> {
-    let h = read(f, pos, (end - pos).min(32) as usize)?;
+    let h = read(f, pos, end.checked_sub(pos)?.min(32) as usize)?;
     if h.starts_with(b"ID3") {
         return mp3::offset(&h).map(|n| n as u64);
     }
@@ -72,7 +72,9 @@ fn tag<R: Read + Seek>(f: &mut R, pos: u64, end: u64) -> Option<u64> {
         return Some(if h.starts_with(b"TAG+") { 227 } else { 128 });
     }
     if h.starts_with(b"APETAGEX") {
-        return Some(le(&h, 12)? as u64 + if h[23] & 32 != 0 { 32 } else { 0 });
+        let len = le(&h, 12)? as u64 + if *h.get(23)? & 32 != 0 { 32 } else { 0 };
+        // A zero-length tag would leave both indexing and playback stuck.
+        return (len > 0).then_some(len);
     }
     None
 }
@@ -149,11 +151,37 @@ impl Compressed {
         end: u64,
         cache: Option<index::Cache>,
     ) -> Option<Self> {
+        let (format, mut pos) = Self::start(f, base, end)?;
+        let mut s = Self::new(format, pos, end);
+        if format.kind == Kind::Mp3
+            && let Some((at, n)) = s.locate(f, pos)
+            && let Some((skip, trim)) = mp3::gapless(&read(f, at, n)?)
+        {
+            pos = at + n as u64;
+            (s.skip, s.trim) = (skip, trim);
+        }
+        if let Some((frames, points)) = Self::checkpoints(cache.as_ref(), base, pos, end) {
+            s.frames = frames;
+            s.anchors = points;
+        } else {
+            s.scan(f, pos)?;
+            if let Some(cache) = cache {
+                cache.write(std::iter::once(s.frames as u64).chain(s.anchors.iter().copied()))
+            }
+        }
+        if format.kind == Kind::Adts {
+            s.check_replication(f)?;
+        }
+        s.pos = *s.anchors.first()?;
+        (s.count() > 0).then_some(s)
+    }
+
+    fn start<R: Read + Seek>(f: &mut BufReader<R>, base: u64, end: u64) -> Option<(Format, u64)> {
         let mut pos = base;
         while let Some(n) = tag(f, pos, end) {
             pos = pos.checked_add(n).filter(|p| *p < end)?
         }
-        let (mut format, _) =
+        let (format, _) =
             match Format::of(&read(f, pos, HEAD)?).or_else(|| free_format(f, pos, end)) {
                 Some(v) => v,
                 None => {
@@ -161,7 +189,11 @@ impl Compressed {
                     Format::of(&read(f, pos, HEAD)?)?
                 }
             };
-        let mut s = Self {
+        Some((format, pos))
+    }
+
+    fn new(format: Format, pos: u64, end: u64) -> Self {
+        Self {
             format,
             unit: format.unit,
             rate: format.rate,
@@ -176,90 +208,83 @@ impl Compressed {
             layer2: Default::default(),
             dolby: Default::default(),
             ad: Default::default(),
-        };
-        if format.kind == Kind::Mp3
-            && let Some((at, n)) = s.locate(f, pos)
-            && let Some((skip, trim)) = mp3::gapless(&read(f, at, n)?)
-        {
-            pos = at + n as u64;
-            (s.skip, s.trim) = (skip, trim);
         }
-        if let Some(words) = cache.as_ref().and_then(|c| c.read())
-            && let Some((&n, points)) = words.split_first()
-            && n > 0
+    }
+
+    fn checkpoints(
+        cache: Option<&index::Cache>,
+        base: u64,
+        pos: u64,
+        end: u64,
+    ) -> Option<(usize, Vec<u64>)> {
+        let words = cache?.read()?;
+        let (&n, points) = words.split_first()?;
+        (n > 0
             && n <= (end - base) / HEAD as u64
             && points.len() == n.div_ceil(256) as usize
             && points.first()? >= &pos
             && points.last()? < &end
-            && points.windows(2).all(|v| v[0] < v[1])
-        {
-            s.anchors = points.to_vec();
-            s.frames = n as usize;
-        } else {
-            f.seek(SeekFrom::Start(pos)).ok()?;
-            while pos + HEAD as u64 <= end {
-                if s.frames % 256 == 0 {
-                    index::active()?;
-                }
-                let mut h = [0; HEAD];
-                f.read_exact(&mut h).ok()?;
-                let mut at = pos;
-                let mut len = s.span(f, pos, &h);
-                if len.is_none() {
-                    let Some((p, n)) = s.locate(f, pos) else {
-                        break;
-                    };
-                    (at, len) = (p, Some(n));
-                    f.seek(SeekFrom::Start(at + n as u64)).ok()?;
-                }
-                if s.frames % 256 == 0 {
-                    s.anchors.push(at)
-                }
-                pos = at + len? as u64;
-                s.frames += 1;
+            && points.windows(2).all(|v| v[0] < v[1]))
+        .then(|| (n as usize, points.to_vec()))
+    }
+
+    fn scan<R: Read + Seek>(&mut self, f: &mut BufReader<R>, mut pos: u64) -> Option<()> {
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        while pos + HEAD as u64 <= self.end {
+            let checkpoint = self.frames.is_multiple_of(256);
+            if checkpoint {
+                index::active()?;
             }
-            if let Some(cache) = cache {
-                cache.write(std::iter::once(s.frames as u64).chain(s.anchors.iter().copied()))
-            }
-        }
-        format = s.format;
-        if format.kind == Kind::Adts {
-            // The first sound packet tells whether bands are replicated.
-            let mut p = *s.anchors.first()?;
-            for _ in 0..4.min(s.frames) {
-                let Some((at, n)) = s.locate(f, p) else {
+            let mut h = [0; HEAD];
+            f.read_exact(&mut h).ok()?;
+            let (at, len) = if let Some(n) = self.span(f, pos, &h) {
+                (pos, n)
+            } else {
+                let Some((p, n)) = self.locate(f, pos) else {
                     break;
                 };
-                if s.ad
-                    .adts(&read(f, at, n)?, &mut crate::Pcm::default())
-                    .is_some()
-                {
-                    break;
-                }
-                p = at + n as u64;
+                f.seek(SeekFrom::Start(p + n as u64)).ok()?;
+                (p, n)
+            };
+            if checkpoint {
+                self.anchors.push(at);
             }
-            if s.ad.enhanced {
-                s.unit *= 2;
-                s.rate *= 2;
-            }
-            s.reset();
+            pos = at + len as u64;
+            self.frames += 1;
         }
-        s.pos = *s.anchors.first()?;
-        (s.count() > 0).then_some(s)
+        Some(())
+    }
+
+    fn check_replication<R: Read + Seek>(&mut self, f: &mut BufReader<R>) -> Option<()> {
+        // The first sound packet tells whether bands are replicated.
+        let mut p = *self.anchors.first()?;
+        for _ in 0..4.min(self.frames) {
+            let Some((at, n)) = self.locate(f, p) else {
+                break;
+            };
+            if self
+                .ad
+                .adts(&read(f, at, n)?, &mut crate::surround::Pcm::default())
+                .is_some()
+            {
+                break;
+            }
+            p = at + n as u64;
+        }
+        if self.ad.enhanced {
+            self.unit *= 2;
+            self.rate *= 2;
+        }
+        self.reset();
+        Some(())
     }
     fn reset(&mut self) {
         self.mp = Default::default();
         self.layer2.reset();
-        self.dolby = Default::default();
+        *self.dolby = Default::default();
         self.ad.restart();
     }
-    pub(super) fn load<R: Read + Seek>(
-        &mut self,
-        f: &mut BufReader<R>,
-        m: &mut Media,
-        n: usize,
-    ) -> Option<()> {
-        let target = (n + self.skip) / self.unit;
+    fn seek_to<R: Read + Seek>(&mut self, f: &mut BufReader<R>, target: usize) -> Option<()> {
         if target != self.next {
             self.reset();
             let warm = target.saturating_sub(match self.format.kind {
@@ -270,41 +295,55 @@ impl Compressed {
                 Kind::Mp3 => 48,
             });
             self.next = warm / 256 * 256;
-            self.pos = self.anchors[self.next / 256];
+            self.pos = *self.anchors.get(self.next / 256)?;
             while self.next < warm {
                 let (at, len) = self.locate(f, self.pos)?;
                 self.pos = at + len as u64;
                 self.next += 1
             }
         }
+        Some(())
+    }
+    fn decode_frame(&mut self, m: &mut Media, b: &[u8], target: usize) -> Option<()> {
+        let before = m.samples.len();
+        let result = match self.format.kind {
+            Kind::Dolby => self.dolby.frame(b, &mut m.samples),
+            Kind::Low => self.layer2.frame(b, &mut m.samples),
+            Kind::Mp3 => self.mp.frame(b, &mut m.samples),
+            Kind::Adts => self.ad.adts(b, &mut m.samples),
+        };
+        if self.next < target {
+            m.samples.clear()
+        } else if result.is_none() || m.samples.len() != before + self.unit {
+            if !m.recovery {
+                return None;
+            }
+            m.samples.truncate(before);
+            m.samples.resize(before + self.unit);
+            m.recovered += 1;
+            // Keep the MP3 bit reservoir for subsequent dependent frames.
+            let mut mp = std::mem::take(&mut self.mp);
+            mp.reset_signal();
+            self.reset();
+            self.mp = mp;
+        }
+        Some(())
+    }
+    pub(super) fn load<R: Read + Seek>(
+        &mut self,
+        f: &mut BufReader<R>,
+        m: &mut Media,
+        n: usize,
+    ) -> Option<()> {
+        let target = (n + self.skip) / self.unit;
+        self.seek_to(f, target)?;
         m.rate = self.rate as u32;
         m.samples.clear();
         while self.next < self.frames.min(target + 12) {
             index::active()?;
             let (at, len) = self.locate(f, self.pos)?;
             let b = read(f, at, len)?;
-            let before = m.samples.len();
-            let result = match self.format.kind {
-                Kind::Dolby => self.dolby.frame(&b, &mut m.samples),
-                Kind::Low => self.layer2.frame(&b, &mut m.samples),
-                Kind::Mp3 => self.mp.frame(&b, &mut m.samples),
-                Kind::Adts => self.ad.adts(&b, &mut m.samples),
-            };
-            if self.next < target {
-                m.samples.clear()
-            } else if result.is_none() || m.samples.len() != before + self.unit {
-                if !m.recovery {
-                    return None;
-                }
-                m.samples.truncate(before);
-                m.samples.resize(before + self.unit);
-                m.recovered += 1;
-                // Keep the MP3 bit reservoir for subsequent dependent frames.
-                let mut mp = std::mem::take(&mut self.mp);
-                mp.reset_signal();
-                self.reset();
-                self.mp = mp;
-            }
+            self.decode_frame(m, &b, target)?;
             self.pos = at + len as u64;
             self.next += 1
         }
@@ -316,6 +355,8 @@ impl Compressed {
         (!m.samples.is_empty()).then_some(())
     }
 }
+mod window;
+use window::Window;
 // Look for two matching packets in a row, or one which ends the file.
 fn resync<R: Read + Seek>(
     f: &mut BufReader<R>,
@@ -323,12 +364,7 @@ fn resync<R: Read + Seek>(
     end: u64,
     format: Option<Format>,
 ) -> Option<u64> {
-    // A new stream may only hide behind a limited amount of other data.
-    let limit = if format.is_some() {
-        end
-    } else {
-        pos + (1 << 20)
-    };
+    let limit = format.map_or_else(|| pos.saturating_add(1 << 20), |_| end);
     while pos + (HEAD as u64) < end && pos < limit {
         index::active()?;
         let size = (end - pos).min(1 << 16) as usize;
@@ -337,40 +373,12 @@ fn resync<R: Read + Seek>(
             if !matches!(b[i], 0xff | 11) {
                 continue;
             }
-            let mut fmt = format;
-            let mut at = pos + i as u64;
-            let mut good = 0;
-            let wanted = if format.is_some() { 2 } else { 4 };
-            while good < wanted {
-                let h = match at.checked_sub(pos).map(|p| p as usize) {
-                    Some(p) if p + HEAD <= size => b[p..p + HEAD].to_vec(),
-                    _ if at + HEAD as u64 > end => {
-                        // Accept a match which runs up to the end.
-                        if at == end && good > 0 {
-                            good = wanted
-                        }
-                        break;
-                    }
-                    _ => read(f, at, HEAD)?,
-                };
-                let len = match fmt {
-                    Some(v) => v.len(&h),
-                    None => Format::of(&h).map(|(v, n)| {
-                        fmt = Some(v);
-                        n
-                    }),
-                }
-                .or_else(|| {
-                    let v = fmt?;
-                    ac3::extension_size(&h, (h[2] as usize >> 3) & 7, v.rate, v.unit)
-                });
-                let Some(len) = len else {
-                    break;
-                };
-                at += len as u64;
-                good += 1;
-            }
-            if good >= wanted {
+            let window = Window {
+                pos,
+                end,
+                bytes: &b,
+            };
+            if window.matches(f, i, format)? {
                 return Some(pos + i as u64);
             }
         }
@@ -437,7 +445,7 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     if s.count() > LIMIT / 8 {
         return None;
     }
-    let mut all = crate::Pcm::with_capacity(s.count());
+    let mut all = crate::surround::Pcm::with_capacity(s.count());
     while all.len() < s.count() {
         s.load(&mut r, m, all.len())?;
         all.append(&mut m.samples);
@@ -446,3 +454,6 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     m.origin = 0;
     Some(())
 }
+
+#[cfg(test)]
+mod tests;

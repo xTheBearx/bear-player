@@ -1,39 +1,33 @@
-//! Decode the packaged desktop icon and restore its rounded alpha mask.
-use super::Media;
+//! Decode the embedded orange Bear Player mark with transparent rounded corners.
+use png_codec::{BitDepth, ColorType, Decoder};
+use std::io::Cursor;
 
-/// The picture of the program.
 pub(super) const ICON: &[u8] = include_bytes!("../../packaging/icon.png");
-/// The icon as red, green, blue and alpha with its width, which is also its
-/// height. Pictures have no alpha here, so the round corners are cut again.
+
+/// SDL consumes straight RGBA bytes. Keep the alpha from the packaged PNG.
 pub fn icon() -> Option<(Vec<u8>, usize)> {
-    let mut m = Media::decode(ICON)?;
-    let (rgb, n) = (m.frames.pop()?, m.w);
-    // As in packaging/icon.svg.
-    let radius = n as f64 * 100. / 512.;
-    let plain = rgb.get(3 * (n / 2)..)?.first_chunk::<3>()?;
-    let inside = |v: usize| {
-        let v = v as f64 + 0.5;
-        (radius - v).max(v - (n as f64 - radius)).max(0.)
-    };
-    let mut out = Vec::with_capacity(n * n * 4);
-    for (i, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
-        let far = inside(i % n).hypot(inside(i / n)) - radius;
-        out.extend_from_slice(if far > -2. { plain } else { pixel });
-        out.push(((0.5 - far).clamp(0., 1.) * 255.) as u8)
+    let mut decoder = Decoder::new(Cursor::new(ICON)).read_info().ok()?;
+    let mut rgba = vec![0; decoder.output_buffer_size()?];
+    let frame = decoder.next_frame(&mut rgba).ok()?;
+    if frame.width != frame.height
+        || frame.color_type != ColorType::Rgba
+        || frame.bit_depth != BitDepth::Eight
+    {
+        return None;
     }
-    Some((out, n))
+    rgba.truncate(frame.buffer_size());
+    Some((rgba, frame.width as usize))
 }
+
 #[test]
 fn program_has_icon() {
     let (rgba, n) = icon().unwrap();
     assert_eq!((n, rgba.len()), (256, 256 * 256 * 4));
-    let at = |x: usize, y: usize| &rgba[4 * (y * 256 + x)..][..4];
-    // A white ring on orange, with round corners.
+    let at = |x: usize, y: usize| &rgba[4 * (y * n + x)..][..4];
     for (x, y) in [(0, 0), (255, 0), (0, 255), (255, 255)] {
-        assert_eq!(at(x, y)[3], 0)
+        assert_eq!(at(x, y)[3], 0);
     }
-    for (x, y) in [(128, 0), (128, 128), (20, 20)] {
-        assert_eq!(at(x, y), [232, 115, 12, 255])
-    }
-    assert_eq!(at(128, 60), [255; 4])
+    assert_eq!(at(128, 128), [232, 115, 12, 255]);
+    assert_eq!(at(128, 60), [255; 4]);
+    assert!(rgba.as_chunks::<4>().0.contains(&[106, 38, 0, 255]));
 }

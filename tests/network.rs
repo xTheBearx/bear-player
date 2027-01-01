@@ -2,11 +2,36 @@
 use bear_player::{Media, text};
 use std::{
     io::{Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     path::Path,
     thread,
     time::{Duration, Instant},
 };
+
+fn request(stream: &mut TcpStream) -> String {
+    let mut buf = vec![];
+    while !buf.ends_with(b"\r\n\r\n") {
+        let mut v = [0];
+        stream.read_exact(&mut v).unwrap();
+        buf.push(v[0])
+    }
+    String::from_utf8(buf).unwrap()
+}
+
+fn reply(mut client: TcpStream, path: &str, bytes: &[u8]) {
+    client.set_nonblocking(false).unwrap();
+    assert!(request(&mut client).starts_with(&format!("GET /{path} ")));
+    write!(
+        client,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    )
+    .unwrap();
+    for chunk in bytes.chunks(51) {
+        client.write_all(chunk).unwrap()
+    }
+}
+
 fn serve(data: Vec<(&'static str, Vec<u8>)>) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -14,44 +39,21 @@ fn serve(data: Vec<(&'static str, Vec<u8>)>) -> (String, thread::JoinHandle<()>)
     let task = thread::spawn(move || {
         let start = Instant::now();
         for (path, bytes) in data {
-            let mut client = loop {
+            let client = loop {
                 if let Ok((client, _)) = listener.accept() {
                     break client;
                 }
                 assert!(start.elapsed() < Duration::from_secs(20));
                 thread::sleep(Duration::from_millis(5))
             };
-            client.set_nonblocking(false).unwrap();
-            let mut line = vec![];
-            while !line.ends_with(b"\r\n\r\n") {
-                let mut v = [0];
-                client.read_exact(&mut v).unwrap();
-                line.push(v[0]);
-            }
-            assert!(
-                String::from_utf8(line)
-                    .unwrap()
-                    .starts_with(&format!("GET /{path} "))
-            );
-            write!(
-                client,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            )
-            .unwrap();
-            for chunk in bytes.chunks(51) {
-                client.write_all(chunk).unwrap()
-            }
+            reply(client, path, &bytes);
         }
     });
     (url, task)
 }
-#[test]
-fn network_paths() {
-    let mut silence = vec![0u8; 417];
-    silence[..4].copy_from_slice(&[255, 251, 144, 0]);
-    let reference = Media::decode(&silence).unwrap();
-    let (url, server) = serve(vec![
+
+fn mp3_server(silence: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    serve(vec![
         ("sample.mp3", silence.clone()),
         ("station", silence.repeat(4)),
         (
@@ -60,7 +62,15 @@ fn network_paths() {
         ),
         ("part0.mp3", silence.clone()),
         ("part1.mp3", silence),
-    ]);
+    ])
+}
+
+#[test]
+fn network_paths() {
+    let mut silence = vec![0u8; 417];
+    silence[..4].copy_from_slice(&[255, 251, 144, 0]);
+    let reference = Media::decode(&silence).unwrap();
+    let (url, server) = mp3_server(silence);
     let load = |url: String| Media::playback_track(Path::new(&url), 0).unwrap();
     let mut file = load(format!("{url}/sample.mp3"));
     assert_eq!(file.sample(1111).unwrap(), [0.; 2]);
@@ -116,56 +126,57 @@ fn rtp(seq: u16, time: u32, pt: u8) -> Vec<u8> {
     pkt.extend([0x40, 0, 0xc0, 0]);
     pkt
 }
+
+fn rtsp_reply(stream: &mut TcpStream, i: usize) {
+    let body = if i == 0 {
+        "v=0\r\nm=audio 0 RTP/AVP 96\r\na=rtpmap:96 L16/48000/1\r\na=control:audio\r\n"
+    } else {
+        ""
+    };
+    let extra = if i == 1 {
+        "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\n\
+                    Session: bear-test;timeout=60\r\n"
+    } else {
+        ""
+    };
+    write!(
+        stream,
+        "RTSP/1.0 200 OK\r\nCSeq: {}\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+        i + 1,
+        body.len()
+    )
+    .unwrap();
+    if i == 2 {
+        for (seq, t) in [(65535, u32::MAX - 1), (0, 0), (0, 0), (2, 4)] {
+            stream.write_all(&[36, 2, 0, 16]).unwrap();
+            stream.write_all(&rtp(seq, t, 96)).unwrap()
+        }
+    }
+}
+
+fn rtsp_server(listener: TcpListener) {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    for (i, method) in ["DESCRIBE", "SETUP", "PLAY", "TEARDOWN"].iter().enumerate() {
+        let request = request(&mut stream);
+        assert!(request.starts_with(method));
+        if i > 1 {
+            assert!(request.contains("Session: bear-test"))
+        }
+        if i == 3 {
+            break;
+        }
+        rtsp_reply(&mut stream, i);
+    }
+}
+
 #[test]
 fn rtsp_interleaved() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("rtsp://{}/sample", listener.local_addr().unwrap());
-    let job = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        for (i, method) in ["DESCRIBE", "SETUP", "PLAY", "TEARDOWN"].iter().enumerate() {
-            let mut buf = vec![];
-            while !buf.ends_with(b"\r\n\r\n") {
-                let mut v = [0];
-                stream.read_exact(&mut v).unwrap();
-                buf.push(v[0])
-            }
-            let request = String::from_utf8(buf).unwrap();
-            assert!(request.starts_with(method));
-            if i > 1 {
-                assert!(request.contains("Session: bear-test"))
-            }
-            if i == 3 {
-                break;
-            }
-            let body = if i == 0 {
-                "v=0\r\nm=audio 0 RTP/AVP 96\r\na=rtpmap:96 L16/48000/1\r\na=control:audio\r\n"
-            } else {
-                ""
-            };
-            let extra = if i == 1 {
-                "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\n\
-                    Session: bear-test;timeout=60\r\n"
-            } else {
-                ""
-            };
-            write!(
-                stream,
-                "RTSP/1.0 200 OK\r\nCSeq: {}\r\n{extra}Content-Length: {}\r\n\r\n{body}",
-                i + 1,
-                body.len()
-            )
-            .unwrap();
-            if i == 2 {
-                for (seq, t) in [(65535, u32::MAX - 1), (0, 0), (0, 0), (2, 4)] {
-                    stream.write_all(&[36, 2, 0, 16]).unwrap();
-                    stream.write_all(&rtp(seq, t, 96)).unwrap()
-                }
-            }
-        }
-    });
+    let job = thread::spawn(move || rtsp_server(listener));
     let mut m = Media::playback_track(Path::new(&url), 0).unwrap();
     assert_eq!(m.rate, 48000);
     for _ in 0..2 {

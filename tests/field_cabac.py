@@ -5,7 +5,9 @@ from pathlib import Path
 
 def table(name):
     text = (Path(__file__).parents[1] / 'src/avc/tables.rs').read_text()
-    return ast.literal_eval(text.split('const ' + name + ':')[1].split(' = ')[1].split(';')[0])
+    return ast.literal_eval(
+        text.split("const " + name + ":")[1].split(" = ")[1].split(";")[0]
+    )
 
 
 INIT, RANGE, TRANS = map(table, ('INIT', 'RANGE', 'TRANS'))
@@ -49,11 +51,24 @@ class Encoder:
         # One signed coefficient at a varying non-DC field scan position.
         if category != 5:
             self.put(85+4*category+neighbors, 1)
-        pos = (seed*7)%62 if category==5 else seed % (3 if category == 3 else 13)
+        pos = (
+            (seed * 7) % 62
+            if category == 5
+            else seed % (3 if category == 3 else 13)
+        )
         for i in range(pos+1):
-            context = 436+SIG[i] if category == 5 else [277,292,306,321,324][category]+i
+            context = (
+                436 + SIG[i]
+                if category == 5
+                else [277, 292, 306, 321, 324][category] + i
+            )
             self.put(context, int(i == pos))
-        self.put(451+LAST[pos] if category==5 else [338,353,367,382,385][category]+pos, 1)
+        self.put(
+            451 + LAST[pos]
+            if category == 5
+            else [338, 353, 367, 382, 385][category] + pos,
+            1,
+        )
         base = [227,237,247,257,266,426][category]
         self.put(base+1, 1)
         self.put(base+5, 0)
@@ -61,8 +76,9 @@ class Encoder:
         self.bits += 1
 
 
-def header(put, kind, left, top, large):
+def header(put, kind, edges, large):
     """Select the macroblock prediction and transform modes."""
+    left, top = edges
     intra = kind == 2
     count = left + top
     if intra:
@@ -87,6 +103,15 @@ def header(put, kind, left, top, large):
     put(60, 0)
 
 
+def chroma_blocks(enc, intra, edges, seed):
+    left, top = edges
+    for j in range(2):
+        enc.block(3, 3 if intra else left+2*top, seed+j)
+    for j in range(8):
+        ctx = int(intra or left or j%2) + 2*int(intra or top or j%4>=2)
+        enc.block(4, ctx, seed+j)
+
+
 def payload(kind, side, large):
     intra = kind == 2
     enc = Encoder(intra)
@@ -94,25 +119,24 @@ def payload(kind, side, large):
     for mb in range(40):
         if mb:
             put(None, 0)  # preceding macroblock did not terminate the slice
-        left, top = int(mb%10 != 0), int(mb >= 10)
-        header(put, kind, left, top, large)
+        edges = int(mb % 10 != 0), int(mb >= 10)
+        header(put, kind, edges, large)
         seed = mb + side + 3*kind
         if intra:
             enc.block(0, 3, seed)
-        luma_blocks(enc, intra, left, top, seed, large)
-        for j in range(2):
-            enc.block(3, 3 if intra else left+2*top, seed+j)
-        for j in range(8):
-            ctx = int(intra or left or j%2) + 2*int(intra or top or j%4>=2)
-            enc.block(4, ctx, seed+j)
+        luma_blocks(enc, (intra, large), edges, seed)
+        chroma_blocks(enc, intra, edges, seed)
     return enc.finish()
 
 
-def luma_blocks(enc, intra, left, top, seed, large):
-    for block in range(4 if large and not intra else 16):
-        if large and not intra:
-            enc.block(5, 0, seed+block)
-            continue
+def luma_blocks(enc, transform, edges, seed):
+    intra, large = transform
+    if large and not intra:
+        for block in range(4):
+            enc.block(5, 0, seed + block)
+        return
+    left, top = edges
+    for block in range(16):
         x = block%2 + 2*(block//4%2)
         y = block//2%2 + 2*(block//8)
         ctx = int(intra or left or x>0) + 2*int(intra or top or y>0)

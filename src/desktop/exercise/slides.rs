@@ -1,7 +1,18 @@
 //! Exercise the image timer and ordinary seeking in a mixed queue.
 
-use super::*;
-use std::path::Path;
+use super::input::press;
+use crate::{
+    Player,
+    desktop::{Action, Menu, dials, integration, picture, view},
+    engine,
+};
+use bear_player::{font::Font, text::extension};
+use sdl2::{keyboard::Keycode as K, render::WindowCanvas};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 pub fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
     let image = fs::read_dir(dir)
@@ -82,7 +93,7 @@ fn stops(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
             assert_eq!(p.playing, i != 0);
             assert!(!p.loader.busy());
             let m = p.media.as_ref().unwrap();
-            assert_eq!(m.shown, Some(0));
+            assert_eq!(m.output.shown, Some(0));
             if i != 0 {
                 assert_eq!(m.duration(), f64::from(seconds));
             }
@@ -149,7 +160,7 @@ fn timing(p: &mut Player, c: &mut WindowCanvas) {
     // The idle audio device can close while paused. Its resync must
     // neither restart the timer nor discard the picture.
     p.seek_quietly();
-    assert_eq!(p.media.as_ref().unwrap().shown, Some(0));
+    assert_eq!(p.media.as_ref().unwrap().output.shown, Some(0));
     p.tick(60.).unwrap();
     assert_eq!((p.idx, p.pos), (0, 3.));
     p.key(K::Space);

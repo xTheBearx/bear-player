@@ -1,6 +1,6 @@
 // A hidden top-level window receives tray callbacks and the shell's
 // TaskbarCreated broadcast. Leave foreground media keys to SDL.
-use super::{Command, State};
+use super::protocol::{Command, State};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -135,62 +135,67 @@ thread_local! {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
+
+const TRAY_ENTRIES: [(&str, Command); 6] = [
+    ("Show Bear Player", Command::Raise),
+    ("Play / pause", Command::Toggle),
+    ("Previous", Command::Previous),
+    ("Next", Command::Next),
+    ("Stop", Command::Stop),
+    ("Quit", Command::Quit),
+];
+fn tray_action(chosen: i32) -> Option<Command> {
+    let index = usize::try_from(chosen).ok()?.checked_sub(1)?;
+    TRAY_ENTRIES
+        .into_iter()
+        .nth(index)
+        .map(|(_, action)| action)
+}
+
+fn show_tray_menu(h: Handle) -> Option<Command> {
+    // SAFETY: the callback provides the window. All title pointers remain
+    // valid for their calls, and the popup is destroyed after tracking.
     unsafe {
-        if msg != 0 && msg == TASKBAR.get() {
-            RECREATE.set(true);
-            return 0;
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
         }
-        if msg == WM_HOTKEY {
-            if let Some(action) = media_command(w) {
-                QUEUE.with_borrow_mut(|q| q.push(action));
-            }
-            return 0;
+        for (i, (title, _)) in TRAY_ENTRIES.iter().enumerate() {
+            AppendMenuW(menu, 0, i + 1, wide(title).as_ptr());
         }
-        if msg != CALLBACK {
-            return DefWindowProcW(h, msg, w, l);
-        }
-        let action = match l as u32 {
-            0x202 => Command::ToggleWindow,
-            0x208 => Command::Toggle,
-            0x205 => {
-                let menu = CreatePopupMenu();
-                if menu.is_null() {
-                    return 0;
-                }
-                for (i, title) in [
-                    "Show Bear Player",
-                    "Play / pause",
-                    "Previous",
-                    "Next",
-                    "Stop",
-                    "Quit",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    AppendMenuW(menu, 0, i + 1, wide(title).as_ptr());
-                }
-                let mut point = [0; 2];
-                GetCursorPos(point.as_mut_ptr());
-                SetForegroundWindow(h);
-                let chosen = TrackPopupMenu(menu, 0x102, point[0], point[1], 0, h, null_mut());
-                DestroyMenu(menu);
-                match chosen {
-                    1 => Command::Raise,
-                    2 => Command::Toggle,
-                    3 => Command::Previous,
-                    4 => Command::Next,
-                    5 => Command::Stop,
-                    6 => Command::Quit,
-                    _ => return 0,
-                }
-            }
-            _ => return 0,
-        };
-        QUEUE.with_borrow_mut(|q| q.push(action));
-        0
+        let mut point = [0; 2];
+        GetCursorPos(point.as_mut_ptr());
+        SetForegroundWindow(h);
+        let chosen = TrackPopupMenu(menu, 0x102, point[0], point[1], 0, h, null_mut());
+        DestroyMenu(menu);
+        tray_action(chosen)
     }
+}
+extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
+    if msg != 0 && msg == TASKBAR.get() {
+        RECREATE.set(true);
+        return 0;
+    }
+    if msg == WM_HOTKEY {
+        if let Some(action) = media_command(w) {
+            QUEUE.with_borrow_mut(|q| q.push(action));
+        }
+        return 0;
+    }
+    if msg != CALLBACK {
+        // SAFETY: forward the original arguments of the window callback.
+        return unsafe { DefWindowProcW(h, msg, w, l) };
+    }
+    let action = match l as u32 {
+        0x202 => Some(Command::ToggleWindow),
+        0x208 => Some(Command::Toggle),
+        0x205 => show_tray_menu(h),
+        _ => None,
+    };
+    if let Some(action) = action {
+        QUEUE.with_borrow_mut(|q| q.push(action));
+    }
+    0
 }
 pub(super) struct Native {
     icon: Notify,
@@ -200,10 +205,9 @@ pub(super) struct Native {
     module: Handle,
 }
 impl Native {
-    pub(super) fn new() -> Option<Self> {
+    fn register_class(module: Handle, name: &[u16]) -> Option<Handle> {
+        // SAFETY: new supplies the current module and the terminated class name.
         unsafe {
-            let module = GetModuleHandleW(null_mut());
-            let name = wide("BearPlayerTray");
             let mut icon = LoadIconW(module, 1usize as *const u16);
             if icon.is_null() {
                 icon = LoadIconW(null_mut(), 32512usize as *const u16)
@@ -223,6 +227,13 @@ impl Native {
             if RegisterClassW(&class) == 0 {
                 return None;
             }
+            Some(icon)
+        }
+    }
+
+    fn create_window(module: Handle, name: &[u16]) -> Option<Handle> {
+        // SAFETY: this thread just registered the class under this name and module.
+        unsafe {
             TASKBAR.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
             RECREATE.set(false);
             let h = CreateWindowExW(
@@ -243,26 +254,36 @@ impl Native {
                 UnregisterClassW(name.as_ptr(), module);
                 return None;
             }
-            let mut data: Notify = std::mem::zeroed();
-            data.size = std::mem::size_of::<Notify>() as u32;
-            data.window = h;
-            data.id = 1;
-            data.flags = 7;
-            data.callback = CALLBACK;
-            data.icon = icon;
-            for (d, v) in data.tip.iter_mut().zip(wide("Bear Player")) {
-                *d = v
-            }
-            let mut tray = Self {
-                icon: data,
-                retry_icon: None,
-                module,
-                background: false,
-                registered: [false; 4],
-            };
-            tray.add_icon();
-            Some(tray)
+            Some(h)
         }
+    }
+
+    pub(super) fn new() -> Option<Self> {
+        // SAFETY: a null name requests the module for this process.
+        let module = unsafe { GetModuleHandleW(null_mut()) };
+        let name = wide("BearPlayerTray");
+        let icon = Self::register_class(module, &name)?;
+        let h = Self::create_window(module, &name)?;
+        // SAFETY: Notify is a C structure of integers and nullable pointers.
+        let mut data: Notify = unsafe { std::mem::zeroed() };
+        data.size = std::mem::size_of::<Notify>() as u32;
+        data.window = h;
+        data.id = 1;
+        data.flags = 7;
+        data.callback = CALLBACK;
+        data.icon = icon;
+        for (d, v) in data.tip.iter_mut().zip(wide("Bear Player")) {
+            *d = v
+        }
+        let mut tray = Self {
+            icon: data,
+            retry_icon: None,
+            module,
+            background: false,
+            registered: [false; 4],
+        };
+        tray.add_icon();
+        Some(tray)
     }
     fn add_icon(&mut self) {
         // Retain the hotkey window even if Explorer is not ready.
@@ -343,5 +364,13 @@ mod tests {
                 Command::Toggle
             ]
         ));
+    }
+
+    #[test]
+    fn tray_numbering_reserves_zero_for_dismissal() {
+        assert!(tray_action(0).is_none());
+        assert!(matches!(tray_action(1), Some(Command::Raise)));
+        assert!(matches!(tray_action(6), Some(Command::Quit)));
+        assert!(tray_action(7).is_none());
     }
 }

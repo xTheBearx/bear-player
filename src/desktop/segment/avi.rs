@@ -35,18 +35,18 @@ impl Plan {
     fn new(reader: &Reader) -> ResultOf<Self> {
         let m = &reader.media;
         let duration = reader.clip.end - reader.clip.start;
-        let fps = (m.fps * f64::from(SCALE)).round() as u32;
+        let fps = (m.source.fps * f64::from(SCALE)).round() as u32;
         let frames = (duration * f64::from(fps) / f64::from(SCALE)).ceil();
         if !(1.0..=120000.).contains(&frames) || fps > 1000 * SCALE {
             return Err(io::Error::other("Unsupported clip duration or rate"));
         }
-        if m.w.min(m.h) == 0 || m.w.max(m.h) > 16888 {
+        if m.source.w.min(m.source.h) == 0 || m.source.w.max(m.source.h) > 16888 {
             return Err(io::Error::other("Invalid video dimensions"));
         }
         let plan = Self {
-            width: m.w as u32,
-            height: m.h as u32,
-            stride: (m.w as u32 * 3).next_multiple_of(4),
+            width: m.source.w as u32,
+            height: m.source.h as u32,
+            stride: (m.source.w as u32 * 3).next_multiple_of(4),
             fps,
             frames: frames as u32,
             rate: reader.rate,
@@ -126,7 +126,7 @@ impl Plan {
     fn picture(&self, output: &mut impl Write, media: &Playback) -> Done {
         let width = self.width as usize * 3;
         let length = width * self.height as usize;
-        let frame = media.frames.first();
+        let frame = media.output.frames.first();
         let Some(rgb) = frame.filter(|v| v.len() == length) else {
             return Err(io::Error::other("Expected an RGB frame"));
         };

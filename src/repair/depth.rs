@@ -51,27 +51,41 @@ impl RepairDepth {
 /// Files actually saved and the reason for the selected bit depth.
 #[derive(Debug, Default)]
 pub struct RepairResult {
+    /// Path of the primary output saved by the repair.
     pub path: PathBuf,
+    /// Human-readable result, which may include output paths.
     pub text: String,
+    /// Second saved copy when an alternative interpretation was requested and
+    /// successfully written.
     pub alternate: Option<PathBuf>,
+    /// Whether evidence left the chosen depth uncertain.
     pub uncertain: bool,
+    /// HEVC depth selected for the primary copy when applicable.
     pub selected: Option<RepairDepth>,
+    /// Basis for the selected HEVC depth.
     pub confidence: RepairConfidence,
+    /// Whether both interpretations can be compared.
     pub can_compare: bool,
+    /// Verification results when the output was reopened for checking.
     pub stats: Option<RepairStats>,
+    /// Number of source bytes reported as discarded during recovery.
     pub discarded_bytes: u64,
+    /// Human-readable evidence used to choose a bit depth.
     pub evidence: String,
 }
 
 /// Controls and progress callback for one repair operation.
 pub struct RepairOptions<'a> {
+    /// Requested HEVC depth policy for this recording.
     pub depth: RepairDepth,
+    /// Set this shared flag to request cancellation at a repair checkpoint.
     pub cancel: Arc<AtomicBool>,
+    /// Progress may arrive concurrently from the scanning threads.
     pub report: &'a (dyn Fn(String) + Sync),
 }
 
-/// As `repair`, with a per-recording choice for inferred HEVC settings.
-/// No existing files are replaced. Progress is reported on the calling thread.
+/// As [repair], returning all repair evidence and verification results.
+/// No existing files are replaced. The progress callback may run on worker threads.
 pub fn repair_with_depth(
     damaged: &Path,
     healthy: Option<&Path>,

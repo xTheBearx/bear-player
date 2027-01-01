@@ -36,6 +36,9 @@ impl Stats {
                 self.expected += step as i64;
             }
         }
+        self.received_at(ts, rate);
+    }
+    fn received_at(&mut self, ts: u32, rate: usize) {
         let t = Instant::now();
         if let Some((before, old)) = self.time {
             let diff =
@@ -45,7 +48,7 @@ impl Stats {
         self.time = Some((t, ts));
         self.received = self.received.wrapping_add(1);
     }
-    fn reply(&mut self, local: u32, remote: u32, ntp: u64) -> Vec<u8> {
+    fn loss(&mut self) -> u32 {
         let count = self.expected - self.prev.0;
         let missing = count - (self.received - self.prev.1);
         self.prev = (self.expected, self.received);
@@ -56,11 +59,15 @@ impl Stats {
         };
         // Signed 24-bit cumulative loss can be negative after duplicates.
         let lost = (self.expected - self.received).clamp(-8388608, 8388607) as u32 & 0xffffff;
+        (frac << 24) | lost
+    }
+    fn reply(&mut self, local: u32, remote: u32, ntp: u64) -> Vec<u8> {
+        let loss = self.loss();
         let mut reply = vec![0x81, 201, 0, 7];
         for word in [
             local,
             remote,
-            (frac << 24) | lost,
+            loss,
             self.high,
             self.jitter as u32,
             (ntp >> 16) as u32,

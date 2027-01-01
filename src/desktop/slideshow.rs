@@ -19,7 +19,7 @@ impl Player {
     }
 
     pub(crate) fn is_still(&self) -> bool {
-        self.media.as_ref().is_some_and(|m| m.still)
+        self.media.as_ref().is_some_and(|m| m.source.still)
     }
 
     pub(crate) fn playback_rate(&self) -> f64 {
@@ -27,7 +27,7 @@ impl Player {
     }
 
     pub(crate) fn open_slide(&mut self, media: &mut Playback) {
-        if media.still {
+        if media.source.still {
             self.ui.picture.refresh_native(media);
             self.loader.time_slide(media);
             self.playing &= self.loader.interval != 0;
@@ -53,7 +53,7 @@ impl Player {
 
     pub(super) fn set_interval(&mut self, index: usize) {
         self.loader.interval = index;
-        if let Some(m) = self.media.as_mut().filter(|m| m.still) {
+        if let Some(m) = self.media.as_mut().filter(|m| m.source.still) {
             self.loader.time_slide(m);
             self.pos = 0.;
             self.head = 0.;

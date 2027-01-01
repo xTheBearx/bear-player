@@ -5,13 +5,12 @@
 //! Jobs start in the order they were given and wait only for earlier ones.
 //! The oldest job therefore never waits, and there is always progress.
 use std::{
-    any::Any,
     cell::UnsafeCell,
     collections::VecDeque,
     ops::{Index, IndexMut, Range, RangeFrom},
     slice::SliceIndex,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering::*},
     },
 };
@@ -45,10 +44,6 @@ pub(crate) fn threads() -> usize {
 thread_local! {
     /// This thread works for a crew, whose other threads are busy as well.
     static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-/// A lock whose data stays usable after a panic elsewhere.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 /// In tests, let other threads run at random moments to find races.
 #[inline(always)]
@@ -97,27 +92,10 @@ impl Crew {
     pub fn size(&self) -> usize {
         self.size
     }
-    /// Run a job on another thread, or here if there is none.
-    pub fn run<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(&Arc<AtomicBool>) -> Option<T> + Send + 'static,
-    ) -> Ticket<T> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (promise, result) = promise();
-        let ticket = Ticket {
-            result,
-            stop: stop.clone(),
-        };
-        let mut work: Job = Box::new(move || {
-            // The caught panic counts as damage of the picture.
-            let run = std::panic::AssertUnwindSafe(|| job(&stop));
-            if let Ok(Some(v)) = std::panic::catch_unwind(run) {
-                promise.keep(Mutex::new(Some(v)))
-            }
-        });
+    fn dispatch(&self, work: Job) {
         if self.size < 2 {
             work();
-            return ticket;
+            return;
         }
         let mut q = lock(&self.office.queue);
         if q.idle <= q.jobs.len() && q.threads < self.size {
@@ -131,15 +109,34 @@ impl Crew {
                 Err(_) if q.threads == 0 => {
                     drop(q);
                     work();
-                    return ticket;
+                    return;
                 }
                 Err(_) => (),
             }
         }
-        q.jobs
-            .push_back(std::mem::replace(&mut work, Box::new(|| ())));
+        q.jobs.push_back(work);
         drop(q);
         self.office.bell.notify_one();
+    }
+    /// Run a job on another thread, or here if there is none.
+    pub fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Arc<AtomicBool>) -> Option<T> + Send + 'static,
+    ) -> Ticket<T> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (promise, result) = promise();
+        let ticket = Ticket {
+            result,
+            stop: stop.clone(),
+        };
+        let work: Job = Box::new(move || {
+            // The caught panic counts as damage of the picture.
+            let run = std::panic::AssertUnwindSafe(|| job(&stop));
+            if let Ok(Some(v)) = std::panic::catch_unwind(run) {
+                promise.keep(Mutex::new(Some(v)))
+            }
+        });
+        self.dispatch(work);
         ticket
     }
 }
@@ -486,157 +483,9 @@ impl<T: Clone> Shelf<T> {
         Writer { rows, base: 0 }
     }
 }
-/// Large working memory of jobs, one piece for each that runs at a time.
-#[derive(Default)]
-pub(crate) struct Tools(Mutex<Vec<Box<dyn Any + Send>>>);
-impl Tools {
-    pub fn take<T: Any + Send + Default>(&self) -> Box<T> {
-        let mut all = lock(&self.0);
-        let found = all.iter().position(|b| b.is::<T>());
-        let found = found.map(|i| all.swap_remove(i));
-        drop(all);
-        found.and_then(|b| b.downcast().ok()).unwrap_or_default()
-    }
-    pub fn give<T: Any + Send>(&self, tool: Box<T>) {
-        lock(&self.0).push(tool)
-    }
-}
+mod shared;
+pub(crate) use shared::Tools;
+use shared::lock;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    /// Fill rows from those of the job before, like pictures do.
-    fn chain(crew: &Crew, jobs: usize) -> Vec<u32> {
-        const ROWS: usize = 40;
-        const WIDTH: usize = 8;
-        let shelf = Arc::new(Shelf::default());
-        let mut before: Option<Field<u32>> = None;
-        let mut tickets = VecDeque::new();
-        let mut sums = vec![];
-        for n in 0..jobs {
-            let mut to = FieldWriter::new(shelf.writer(ROWS * WIDTH, 0));
-            let from = before.replace(to.field());
-            tickets.push_back(crew.run(move |_| {
-                for y in 0..ROWS {
-                    // Reach ahead, as vectors do.
-                    let last = (y + n % 7).min(ROWS - 1);
-                    for x in 0..WIDTH {
-                        let old = from
-                            .as_ref()
-                            .map_or(1, |f| f.get(last + 1)[last * WIDTH + x]);
-                        to.cells[y * WIDTH + x] = old.wrapping_mul(31).wrapping_add((x * y) as u32)
-                    }
-                    to.finish(y + 1, WIDTH)
-                }
-                Some(
-                    to.cells
-                        .all()
-                        .iter()
-                        .fold(0, |a: u32, v| a.wrapping_add(*v)),
-                )
-            }));
-            if tickets.len() > 6 {
-                sums.extend(tickets.pop_front().unwrap().wait())
-            }
-        }
-        sums.extend(tickets.into_iter().filter_map(Ticket::wait));
-        sums
-    }
-    #[test]
-    fn jobs_that_follow_each_other() {
-        let expected = chain(&Crew::new(1), 200);
-        assert_eq!(expected.len(), 200);
-        for size in [2, 3, 4, 7] {
-            assert_eq!(chain(&Crew::new(size), 200), expected)
-        }
-    }
-    #[test]
-    fn a_panic_is_an_error_of_one_job() {
-        for size in [1, 3] {
-            let crew = Crew::new(size);
-            let (promise, later) = promise::<u8>();
-            let bad = crew.run(move |_| -> Option<u8> {
-                let _promise = promise;
-                panic!("on purpose")
-            });
-            // This one waits for a value that never comes.
-            let next = crew.run(move |_| later.get().copied());
-            let good = crew.run(|_| Some(3));
-            assert_eq!(bad.wait(), None);
-            assert_eq!(next.wait(), None);
-            assert_eq!(good.wait(), Some(3));
-        }
-    }
-    #[test]
-    fn dropping_a_crew_ends_its_threads() {
-        let crew = Crew::new(3);
-        let office = Arc::downgrade(&crew.office);
-        let (promise, later) = promise::<()>();
-        for _ in 0..8 {
-            let later = later.clone();
-            drop(crew.run(move |_| later.get().copied()))
-        }
-        // Neither busy threads nor waiting jobs block this.
-        drop(crew);
-        drop(promise);
-        let start = Instant::now();
-        while office.upgrade().is_some() {
-            assert!(start.elapsed() < Duration::from_secs(20));
-            std::thread::sleep(Duration::from_millis(1))
-        }
-    }
-    #[test]
-    fn dropped_tickets_stop_their_jobs() {
-        let crew = Crew::new(2);
-        let (promise, later) = promise();
-        let ticket = crew.run(move |stop| {
-            while !stop.load(Relaxed) {
-                std::thread::sleep(Duration::from_millis(1))
-            }
-            promise.keep(());
-            Some(())
-        });
-        drop(ticket);
-        assert!(later.get().is_some())
-    }
-    #[test]
-    #[should_panic]
-    fn unfinished_values_cannot_be_read() {
-        let mut w = Shelf::default().writer(8, 0u8);
-        w.open(4);
-        assert_eq!(w.rows().read(0..4), [0; 4]);
-        w.rows().read(3..5);
-    }
-    #[test]
-    #[should_panic]
-    fn finished_values_cannot_be_changed() {
-        let mut w = Shelf::default().writer(8, 0u8);
-        w.open(4);
-        w[3] = 1
-    }
-    #[test]
-    fn buffers_have_the_size_asked_for() {
-        // Others release buffers of both sizes meanwhile.
-        let shelf = Arc::new(Shelf::default());
-        let crew = Crew::new(3);
-        for i in 0..5000 {
-            let n = 8 + i / 3 % 2;
-            let w = shelf.writer(n, 0u8);
-            assert_eq!(w.all().len(), n);
-            drop(crew.run(move |_| Some(drop(w))))
-        }
-    }
-    #[test]
-    fn buffers_return_when_nobody_reads_them() {
-        let shelf = Shelf::default();
-        let w = shelf.writer(8, 0u8);
-        let rows = w.rows().clone();
-        drop(w);
-        let first = Arc::as_ptr(&rows);
-        assert_ne!(Arc::as_ptr(shelf.writer(8, 0).rows()), first);
-        drop(rows);
-        assert_eq!(Arc::as_ptr(shelf.writer(8, 0).rows()), first);
-    }
-}
+mod tests;

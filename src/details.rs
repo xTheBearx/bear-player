@@ -8,10 +8,12 @@ mod tracks;
 mod video;
 use crate::{
     Media, aac, ac3, alac,
+    binary::le,
+    binary::short,
     camera::{dv, prores, vc3},
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
-    dts, le, mpeg4, short,
+    dts, mpeg4,
 };
 use audio::{sound, speakers};
 use loose::loose;
@@ -23,6 +25,7 @@ use video::video;
 /// Titled groups of names and values.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Details {
+    /// Display sections in report order, including file location if known.
     pub sections: Vec<Section>,
     /// The format of pictures and sound in a few words.
     pub summary: Vec<String>,
@@ -50,6 +53,8 @@ impl Details {
         let mut rows = s.flat_map(|s| &s.rows);
         rows.find(|r| r.0 == name).map(|r| r.1.as_str())
     }
+    /// Format all sections as plain text, including any paths or addresses
+    /// supplied by the caller.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for s in &self.sections {
@@ -173,8 +178,8 @@ fn encoder(s: &mut Section, text: &str) {
     s.row("Encoder", name.replacen("x264 - core", "x264 core", 1));
     s.row("Encoder settings", options);
 }
-fn color(s: &mut Section, c: Signal) {
-    let primaries = match c.primaries {
+fn primaries(c: Signal) -> &'static str {
+    match c.primaries {
         1 => "BT.709",
         4 => "BT.470 M",
         5 => "BT.601 (625 lines)",
@@ -183,24 +188,30 @@ fn color(s: &mut Section, c: Signal) {
         11 => "DCI-P3",
         12 => "Display P3",
         _ => "",
-    };
-    let transfer = match c.transfer {
+    }
+}
+fn transfer(c: Signal) -> &'static str {
+    match c.transfer {
         1 | 6 | 14 | 15 => "SDR",
         13 => "sRGB",
         8 => "linear",
         16 => "HDR (PQ)",
         18 => "HDR (HLG)",
         _ => "",
-    };
-    let matrix = match c.matrix {
+    }
+}
+fn matrix(c: Signal) -> &'static str {
+    match c.matrix {
         0 if c.primaries == 0 && c.transfer == 0 => "",
         1 if c.primaries != 1 => "BT.709 matrix",
         5 | 6 if !matches!(c.primaries, 5..=7) => "BT.601 matrix",
         8 => "YCgCo matrix",
         9 | 10 if c.primaries != 9 => "BT.2020 matrix",
         _ => "",
-    };
-    let list = [primaries, transfer, matrix];
+    }
+}
+fn color(s: &mut Section, c: Signal) {
+    let list = [primaries(c), transfer(c), matrix(c)];
     let list: Vec<_> = list.into_iter().filter(|v| !v.is_empty()).collect();
     s.row("Colour", list.join(", "));
     s.row("Range", if c.full { "Full" } else { "Limited" });
@@ -254,6 +265,10 @@ pub fn details(path: &Path, media: Option<&mut Media>) -> Details {
         m.movie = Some(movie);
         return out;
     }
+
+    inspect(path, media.as_deref(), out)
+}
+fn inspect(path: &Path, media: Option<&Media>, mut out: Details) -> Details {
     let input = File::open(path).ok().and_then(|f| Input::new(Box::new(f)));
     let Some(mut input) = input else {
         if let Some(m) = media.filter(|m| m.w > 0) {
@@ -266,7 +281,7 @@ pub fn details(path: &Path, media: Option<&mut Media>) -> Details {
     if media.is_none() {
         match demux::open(&mut input, &name, false) {
             Ok(Some(l)) => {
-                layout(&mut out, &mut input, &l, None, &[]);
+                layout(&mut out, (&mut input, &l), None, &[]);
                 return out;
             }
             Err(e) => {
@@ -275,7 +290,7 @@ pub fn details(path: &Path, media: Option<&mut Media>) -> Details {
             _ => (),
         }
     }
-    loose(&mut out, &mut input, media.as_deref());
+    loose(&mut out, &mut input, media);
     out
 }
 #[test]

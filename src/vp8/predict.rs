@@ -3,7 +3,7 @@ use super::*;
 use crate::simd::vectorized;
 
 /// Predict N x N samples of a macroblock from the ones around it.
-pub(super) fn whole(p: &mut Plane<&mut [u16]>, x: usize, y: usize, n: usize, mode: u8) {
+pub(super) fn whole(p: &mut Plane<&mut [u16]>, (x, y): (usize, usize), n: usize, mode: u8) {
     if n == 16 {
         fill::<16>(p.data, p.stride, x, y, mode);
     } else {
@@ -55,38 +55,44 @@ vectorized! {
         }
     }
 }
-/// Position in the averages of the samples around a 4x4 block. Samples are
-/// numbered from the corner, up to 8 for those above and down for the left.
-const fn source(mode: usize, x: i32, y: i32) -> u8 {
-    const fn blur(i: i32) -> u8 {
-        (i + 6) as u8
+const fn blur(i: i32) -> u8 {
+    (i + 6) as u8
+}
+const fn average(i: i32) -> u8 {
+    (16 + i + 6) as u8
+}
+const fn tilt(z: i32, s: i32) -> u8 {
+    if z < 0 {
+        blur(s * (z + 1))
+    } else if z % 2 == 1 {
+        blur(s * ((z + 1) / 2))
+    } else if s > 0 {
+        average(z / 2)
+    } else {
+        average(-z / 2 - 1)
     }
-    const fn average(i: i32) -> u8 {
-        (16 + i + 6) as u8
-    }
-    const fn tilt(z: i32, s: i32) -> u8 {
-        if z < 0 {
-            blur(s * (z + 1))
-        } else if z % 2 == 1 {
-            blur(s * ((z + 1) / 2))
-        } else if s > 0 {
-            average(z / 2)
-        } else {
-            average(-z / 2 - 1)
-        }
-    }
+}
+
+const fn oblique(mode: usize, x: i32, y: i32) -> u8 {
     match mode {
-        2 => blur(x + 1),
-        3 => blur(-y - 1),
-        4 => blur(x + y + 2),
-        5 => blur(x - y),
-        6 => tilt(2 * x - y, 1),
         7 if x == 3 && y >= 2 => blur(y + 4),
         7 if y % 2 == 0 => average(x + y / 2 + 1),
         7 => blur(x + y / 2 + 2),
         8 => tilt(2 * y - x, -1),
         _ if x % 2 == 0 => average(-y - x / 2 - 2),
         _ => blur(-y - x / 2 - 2),
+    }
+}
+/// Position in the averages of the samples around a 4x4 block. Samples are
+/// numbered from the corner, up to 8 for those above and down for the left.
+const fn source(mode: usize, x: i32, y: i32) -> u8 {
+    match mode {
+        2 => blur(x + 1),
+        3 => blur(-y - 1),
+        4 => blur(x + y + 2),
+        5 => blur(x - y),
+        6 => tilt(2 * x - y, 1),
+        _ => oblique(mode, x, y),
     }
 }
 static SOURCES: [[u8; 16]; 10] = {
@@ -98,9 +104,8 @@ static SOURCES: [[u8; 16]; 10] = {
     }
     t
 };
-/// Predict a 4x4 block of a picture that is `width` samples wide.
-pub(super) fn small(p: &mut Plane<&mut [u16]>, x: usize, y: usize, width: usize, mode: u8) {
-    let (stride, data) = (p.stride, &mut *p.data);
+
+fn edges(data: &[u16], stride: usize, (x, y): (usize, usize), width: usize) -> [u16; 17] {
     let at = y * stride + x;
     // From the lowest sample on the left to the last one above, with both
     // ends repeated.
@@ -127,6 +132,10 @@ pub(super) fn small(p: &mut Plane<&mut [u16]>, x: usize, y: usize, width: usize,
     let [low, high] = [e[3], e[15]];
     e[..3].fill(low);
     e[16] = high;
+
+    e
+}
+fn directional(mode: u8, e: &[u16; 17]) -> [u16; 16] {
     let mut out = [0; 16];
     match mode {
         DC_PRED => {
@@ -150,7 +159,31 @@ pub(super) fn small(p: &mut Plane<&mut [u16]>, x: usize, y: usize, width: usize,
             }
         }
     }
-    for (line, o) in data[at..].chunks_mut(stride).zip(out.chunks_exact(4)) {
+
+    out
+}
+/// Predict a 4x4 block of a picture that is `width` samples wide.
+pub(super) fn small(p: &mut Plane<&mut [u16]>, (x, y): (usize, usize), width: usize, mode: u8) {
+    let (stride, data) = (p.stride, &mut *p.data);
+    let at = y * stride + x;
+
+    let e = edges(data, stride, (x, y), width);
+    let out = directional(mode, &e);
+    for (line, o) in data[at..]
+        .chunks_mut(stride)
+        .zip(out.as_chunks::<4>().0.iter())
+    {
         line[..4].copy_from_slice(o);
     }
+}
+
+#[test]
+fn missing_edges_and_right_column_come_from_macroblock_boundary() {
+    let data: [u16; 512] = std::array::from_fn(|i| i as u16);
+    let e = edges(&data, 16, (0, 0), 16);
+    assert_eq!(e[..7], [129; 7]);
+    assert_eq!(e[7..], [127; 10]);
+    let right = edges(&data, 16, (12, 20), 16);
+    assert_eq!(right[8..12], [316, 317, 318, 319]);
+    assert_eq!(right[12..], [255; 5]);
 }

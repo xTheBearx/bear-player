@@ -1,7 +1,7 @@
 //! Select a Windows icon or read a Targa raster, including RLE images.
 
 use super::{Kind, Media, budget, series};
-use crate::{le, short};
+use crate::{binary::le, binary::short};
 use image::{
     DynamicImage, ImageDecoder,
     codecs::{ico::IcoDecoder, tga::TgaDecoder},
@@ -68,7 +68,7 @@ fn read(mut decoder: impl ImageDecoder) -> Option<Media> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(crate::LIMIT as u64);
+    limits.max_alloc = Some(crate::binary::LIMIT as u64);
     decoder.set_limits(limits).ok()?;
     let pixels = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     series::flat(heifer::Image::new(w, h, 8, true, pixels.into_raw()), 1)

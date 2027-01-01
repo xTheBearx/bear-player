@@ -1,4 +1,5 @@
 //! Inverse transforms (section 7.13 of the specification).
+use super::residual::Unit;
 use super::tables::*;
 use crate::simd::vectorized;
 
@@ -86,150 +87,8 @@ fn butterfly(t: &mut Lanes, a: usize, b: usize, max: i32) {
     t[a] = x.zip(y, |a, b| a.wrapping_add(b).clamp(-max - 1, max));
     t[b] = x.zip(y, |a, b| a.wrapping_sub(b).clamp(-max - 1, max));
 }
-/// Butterflies of a stage: groups of `n` values joined from the outside in,
-/// every second group upside down.
-#[inline(always)]
-fn stage(t: &mut Lanes, from: usize, groups: usize, n: usize, max: i32) {
-    for g in 0..groups {
-        let at = from + g * n;
-        for j in 0..n / 2 {
-            let (a, b) = (at + j, at + n - 1 - j);
-            if g & 1 == 0 {
-                butterfly(t, a, b, max);
-            } else {
-                butterfly(t, b, a, max);
-            }
-        }
-    }
-}
-/// Numbered steps are those of section 7.13.2.3.
-#[inline(always)]
-fn dct<const N: u32>(t: &mut Lanes, max: i32) {
-    let old = *t;
-    for i in 0..1 << N {
-        t[i] = old[brev(N, i)];
-    }
-    if N == 6 {
-        for i in 0..16 {
-            rotate::<false>(t, 32 + i, 63 - i, 63 - 4 * brev(4, i));
-        }
-    }
-    if N >= 5 {
-        for i in 0..8 {
-            rotate::<false>(t, 16 + i, 31 - i, 6 + (brev(3, 7 - i) << 3));
-        }
-    }
-    if N == 6 {
-        stage(t, 32, 16, 2, max);
-    }
-    if N >= 4 {
-        for i in 0..4 {
-            rotate::<false>(t, 8 + i, 15 - i, 12 + (brev(2, 3 - i) << 4));
-        }
-    }
-    if N >= 5 {
-        stage(t, 16, 8, 2, max);
-    }
-    if N == 6 {
-        for i in 0..4 {
-            for j in 0..2 {
-                let angle = 60 - 16 * brev(2, i) + 64 * j;
-                rotate::<true>(t, 62 - i * 4 - j, 33 + i * 4 + j, angle);
-            }
-        }
-    }
-    if N >= 3 {
-        for i in 0..2 {
-            rotate::<false>(t, 4 + i, 7 - i, 56 - 32 * i);
-        }
-    }
-    if N >= 4 {
-        stage(t, 8, 4, 2, max);
-    }
-    if N >= 5 {
-        for i in 0..2 {
-            for j in 0..2 {
-                let angle = 24 + (j << 6) + ((1 - i) << 5);
-                rotate::<true>(t, 30 - 4 * i - j, 17 + 4 * i + j, angle);
-            }
-        }
-    }
-    if N == 6 {
-        stage(t, 32, 8, 4, max);
-    }
-    rotate::<true>(t, 0, 1, 32);
-    rotate::<false>(t, 2, 3, 48);
-    if N >= 3 {
-        stage(t, 4, 2, 2, max);
-    }
-    if N >= 4 {
-        for i in 0..2 {
-            rotate::<true>(t, 14 - i, 9 + i, 48 + 64 * i);
-        }
-    }
-    if N >= 5 {
-        stage(t, 16, 4, 4, max);
-    }
-    if N == 6 {
-        for i in 0..2 {
-            for j in 0..4 {
-                let angle = 56 - i * 32 + (j >> 1) * 64;
-                rotate::<true>(t, 61 - i * 8 - j, 34 + i * 8 + j, angle);
-            }
-        }
-    }
-    stage(t, 0, 1, 4, max);
-    if N >= 3 {
-        rotate::<true>(t, 6, 5, 32);
-    }
-    if N >= 4 {
-        stage(t, 8, 2, 4, max);
-    }
-    if N >= 5 {
-        for i in 0..4 {
-            rotate::<true>(t, 29 - i, 18 + i, 48 + (i >> 1) * 64);
-        }
-    }
-    if N == 6 {
-        stage(t, 32, 4, 8, max);
-    }
-    if N >= 3 {
-        stage(t, 0, 1, 8, max);
-    }
-    if N >= 4 {
-        for i in 0..2 {
-            rotate::<true>(t, 13 - i, 10 + i, 32);
-        }
-    }
-    if N >= 5 {
-        stage(t, 16, 2, 8, max);
-    }
-    if N == 6 {
-        for i in 0..8 {
-            rotate::<true>(t, 59 - i, 36 + i, if i < 4 { 48 } else { 112 });
-        }
-    }
-    if N >= 4 {
-        stage(t, 0, 1, 16, max);
-    }
-    if N >= 5 {
-        for i in 0..4 {
-            rotate::<true>(t, 27 - i, 20 + i, 32);
-        }
-    }
-    if N == 6 {
-        stage(t, 32, 2, 16, max);
-    }
-    if N >= 5 {
-        stage(t, 0, 1, 32, max);
-    }
-    if N == 6 {
-        for i in 0..8 {
-            rotate::<true>(t, 55 - i, 40 + i, 32);
-        }
-        stage(t, 0, 1, 64, max);
-    }
-}
+mod dct;
+use dct::dct;
 #[inline(always)]
 fn adst4(t: &mut Lanes) {
     for lane in 0..8 {
@@ -254,6 +113,30 @@ fn adst4(t: &mut Lanes) {
         }
     }
 }
+#[inline(always)]
+fn join(t: &mut Lanes, groups: usize, half: usize, max: i32) {
+    for g in 0..groups {
+        for i in 0..half {
+            let a = g * half * 2 + i;
+            butterfly(t, a, a + half, max);
+        }
+    }
+}
+
+#[inline(always)]
+fn adst_order<const N: u32>(t: &mut Lanes, n: usize) {
+    let old = *t;
+
+    for (i, slot) in t[..n].iter_mut().enumerate() {
+        let g = i ^ (i >> 1);
+        let v = old[brev(N, g & (n - 1))];
+        *slot = if i & 1 == 1 {
+            v.map(i32::wrapping_neg)
+        } else {
+            v
+        };
+    }
+}
 /// Transforms of 8 (N = 3) and 16 values.
 #[inline(always)]
 fn adst<const N: u32>(t: &mut Lanes, max: i32) {
@@ -262,14 +145,21 @@ fn adst<const N: u32>(t: &mut Lanes, max: i32) {
     for i in 0..n {
         t[i] = old[if i & 1 == 1 { i - 1 } else { n - i - 1 }];
     }
-    let join = |t: &mut Lanes, groups: usize, half: usize| {
-        for g in 0..groups {
-            for i in 0..half {
-                let a = g * half * 2 + i;
-                butterfly(t, a, a + half, max);
-            }
+    adst_rotations::<N>(t, max);
+    join(t, n / 8, 4, max);
+    for g in 0..n / 8 {
+        for i in 0..2 {
+            rotate::<true>(t, 4 + 8 * g + 3 * i, 5 + 8 * g + i, 48 - 32 * i);
         }
-    };
+    }
+    join(t, n / 4, 2, max);
+    for i in 0..n / 4 {
+        rotate::<true>(t, 2 + 4 * i, 3 + 4 * i, 32);
+    }
+    adst_order::<N>(t, n);
+}
+#[inline(always)]
+fn adst_rotations<const N: u32>(t: &mut Lanes, max: i32) {
     if N == 3 {
         for i in 0..4 {
             rotate::<true>(t, 2 * i, 2 * i + 1, 60 - 16 * i);
@@ -278,33 +168,14 @@ fn adst<const N: u32>(t: &mut Lanes, max: i32) {
         for i in 0..8 {
             rotate::<true>(t, 2 * i, 2 * i + 1, 62 - 8 * i);
         }
-        join(t, 1, 8);
+        join(t, 1, 8, max);
         for i in 0..2 {
             rotate::<true>(t, 8 + 2 * i, 9 + 2 * i, 56 - 32 * i);
             rotate::<true>(t, 13 + 2 * i, 12 + 2 * i, 8 + 32 * i);
         }
     }
-    join(t, n / 8, 4);
-    for g in 0..n / 8 {
-        for i in 0..2 {
-            rotate::<true>(t, 4 + 8 * g + 3 * i, 5 + 8 * g + i, 48 - 32 * i);
-        }
-    }
-    join(t, n / 4, 2);
-    for i in 0..n / 4 {
-        rotate::<true>(t, 2 + 4 * i, 3 + 4 * i, 32);
-    }
-    let old = *t;
-    for i in 0..n {
-        let g = i ^ (i >> 1);
-        let v = old[brev(N, g & (n - 1))];
-        t[i] = if i & 1 == 1 {
-            v.map(i32::wrapping_neg)
-        } else {
-            v
-        };
-    }
 }
+
 #[inline(always)]
 fn identity(t: &mut Lanes, n: u32) {
     for v in &mut t[..1 << n] {
@@ -376,76 +247,122 @@ vectorized! {
 fn scale(v: i32) -> i32 {
     (v * 2896 + 2048) >> 12
 }
-/// Transform coefficients, of which only the first `rows` rows are used, and
-/// add them to the prediction. The coefficients are cleared.
-#[allow(clippy::too_many_arguments)]
-pub fn inverse(
-    values: &mut [i32; 32 * 32],
-    tx: usize,
-    kind: u8,
-    eob: usize,
-    rows: usize,
-    out: &mut [u16],
-    stride: usize,
-    depth: usize,
-) {
-    let (lw, lh) = (TX_WIDTH_LOG2[tx] as u32, TX_HEIGHT_LOG2[tx] as u32);
-    let (w, h) = (1usize << lw, 1usize << lh);
-    let row_max = (1 << (depth + 7)) - 1;
-    let column_max = (1 << (depth + 5).max(15)) - 1;
-    let max = (1 << depth) - 1;
-    let rectangular = lw.abs_diff(lh) == 1;
-    let shift = ROW_SHIFT[tx];
-    if kind == 0 && eob == 1 {
-        let mut v = std::mem::take(&mut values[0]);
-        if rectangular {
+
+struct Inverse {
+    w: usize,
+    h: usize,
+    lw: u32,
+    lh: u32,
+    row_max: i32,
+    column_max: i32,
+    max: i32,
+    rectangular: bool,
+    shift: u32,
+}
+impl Inverse {
+    fn new(tx: usize, depth: usize) -> Self {
+        let (lw, lh) = (TX_WIDTH_LOG2[tx] as u32, TX_HEIGHT_LOG2[tx] as u32);
+        let (w, h) = (1usize << lw, 1usize << lh);
+        let row_max = (1 << (depth + 7)) - 1;
+        let column_max = (1 << (depth + 5).max(15)) - 1;
+        let max = (1 << depth) - 1;
+        let rectangular = lw.abs_diff(lh) == 1;
+        let shift = ROW_SHIFT[tx];
+
+        Self {
+            w,
+            h,
+            lw,
+            lh,
+            row_max,
+            column_max,
+            max,
+            rectangular,
+            shift,
+        }
+    }
+    fn dc(&self, mut v: i32, out: &mut [u16], stride: usize) {
+        if self.rectangular {
             v = scale(v);
         }
-        let v = scale(v).clamp(-row_max - 1, row_max);
-        let v = ((v + (1 << shift >> 1)) >> shift).clamp(-column_max - 1, column_max);
-        let v = scale(v).clamp(-column_max - 1, column_max);
-        add_constant(out, stride, w, h, (v + 8) >> 4, max);
+        let v = scale(v).clamp(-self.row_max - 1, self.row_max);
+        let v = ((v + (1 << self.shift >> 1)) >> self.shift)
+            .clamp(-self.column_max - 1, self.column_max);
+        let v = scale(v).clamp(-self.column_max - 1, self.column_max);
+        add_constant(out, stride, self.w, self.h, (v + 8) >> 4, self.max);
+    }
+    fn horizontal(
+        &self,
+        values: &mut [i32; 1024],
+        (row, rows): (Kind, usize),
+        middle: &mut [Lanes; 4],
+    ) {
+        let w = self.w;
+        let coded = w.min(32);
+        for (from, middle) in (0..rows).step_by(8).zip(middle) {
+            let mut t = [V::default(); 64];
+            let lines = values[from * coded..]
+                .chunks_mut(coded)
+                .take(8.min(rows - from));
+            for (lane, line) in lines.enumerate() {
+                for (t, v) in t.iter_mut().zip(line) {
+                    t.0[lane] = std::mem::take(v);
+                }
+            }
+            if self.rectangular {
+                for v in &mut t[..coded] {
+                    *v = v.map(scale);
+                }
+            }
+            pass(&mut t, self.lw, row, self.row_max);
+            finish_rows(&t[..w], self.shift, self.column_max, middle);
+            if row == Flip {
+                middle[..w].reverse();
+            }
+        }
+    }
+    fn vertical(
+        &self,
+        middle: &[Lanes; 4],
+        (column, rows): (Kind, usize),
+        out: &mut [u16],
+        stride: usize,
+    ) {
+        let (w, h) = (self.w, self.h);
+        for x in (0..w).step_by(8) {
+            let mut t = [V::default(); 64];
+            for (from, middle) in (0..rows).step_by(8).zip(middle) {
+                transpose(&middle[x..], &mut t[from..]);
+            }
+            pass(&mut t, self.lh, column, self.column_max);
+            add(
+                &t[..h],
+                w.min(8),
+                column == Flip,
+                &mut out[x..],
+                stride,
+                self.max,
+            );
+        }
+    }
+}
+/// Transform and clear a coded unit, adding its residual to the prediction.
+pub fn inverse(
+    values: &mut [i32; 32 * 32],
+    (tx, unit): (usize, Unit),
+    (out, stride): (&mut [u16], usize),
+    depth: usize,
+) {
+    let spec = Inverse::new(tx, depth);
+    let (kind, eob, rows) = (unit.kind, unit.eob, unit.rows as usize);
+    if kind == 0 && eob == 1 {
+        spec.dc(std::mem::take(&mut values[0]), out, stride);
         return;
     }
     let (column, row) = KINDS[kind as usize & 15];
-    let coded = w.min(32);
     let mut middle = [[V::default(); 64]; 4];
-    for (from, middle) in (0..rows).step_by(8).zip(&mut middle) {
-        let mut t = [V::default(); 64];
-        let lines = values[from * coded..]
-            .chunks_mut(coded)
-            .take(8.min(rows - from));
-        for (lane, line) in lines.enumerate() {
-            for (t, v) in t.iter_mut().zip(line) {
-                t.0[lane] = std::mem::take(v);
-            }
-        }
-        if rectangular {
-            for v in &mut t[..coded] {
-                *v = v.map(scale);
-            }
-        }
-        pass(&mut t, lw, row, row_max);
-        finish_rows(&t[..w], shift, column_max, middle);
-        if row == Flip {
-            middle[..w].reverse();
-        }
-    }
-    for x in (0..w).step_by(8) {
-        let mut t = [V::default(); 64];
-        for (from, middle) in (0..rows).step_by(8).zip(&middle) {
-            transpose(&middle[x..], &mut t[from..]);
-        }
-        pass(&mut t, lh, column, column_max);
-        add(
-            &t[..h],
-            w.min(8),
-            column == Flip,
-            &mut out[x..],
-            stride,
-            max,
-        );
-    }
+    spec.horizontal(values, (row, rows), &mut middle);
+    spec.vertical(&middle, (column, rows), out, stride);
 }
 /// Lossless transform of a 4x4 block.
 pub fn walsh(values: &mut [i32; 32 * 32], out: &mut [u16], stride: usize, depth: usize) {
@@ -462,7 +379,7 @@ pub fn walsh(values: &mut [i32; 32 * 32], out: &mut [u16], stride: usize, depth:
     };
     let limit = (1 << (depth + 5).max(15)) - 1;
     let mut t = [[0; 4]; 4];
-    for (row, v) in t.iter_mut().zip(values.chunks_exact_mut(4)) {
+    for (row, v) in t.iter_mut().zip(values.as_chunks_mut::<4>().0.iter_mut()) {
         *row = step([v[0], v[1], v[2], v[3]], 2).map(|v| v.clamp(-limit - 1, limit));
         v.fill(0);
     }
@@ -475,22 +392,4 @@ pub fn walsh(values: &mut [i32; 32 * 32], out: &mut [u16], stride: usize, depth:
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn constant_blocks_match_the_general_transform() {
-        for tx in 0..19 {
-            for dc in [-32768, -500, 3, 77, 1000, 32767] {
-                let mut one = vec![100u16; 64 * 64];
-                let mut two = one.clone();
-                let mut values = [0; 1024];
-                values[0] = dc;
-                inverse(&mut values, tx, 0, 1, 1, &mut one, 64, 8);
-                values[0] = dc;
-                inverse(&mut values, tx, 0, 2, 1, &mut two, 64, 8);
-                assert_eq!(one, two, "size {tx} value {dc}");
-                assert!(values.iter().all(|&v| v == 0));
-            }
-        }
-    }
-}
+mod tests;

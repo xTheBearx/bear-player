@@ -16,9 +16,13 @@ use std::{
     time::Duration,
 };
 static BUFFER: AtomicUsize = AtomicUsize::new(256);
+/// Set the process-wide network buffer target in KiB, clamped to 32 through
+/// 8,192.
 pub fn set_buffer(kib: usize) {
     BUFFER.store(kib.clamp(32, 8192), Ordering::Relaxed)
 }
+/// Recognise supported URL prefixes without opening a connection. This only
+/// identifies a transport and does not validate the address.
 pub fn remote(p: &Path) -> bool {
     p.to_str().is_some_and(|s| {
         s.starts_with("https://")
@@ -57,64 +61,66 @@ impl Drop for Transfer {
     }
 }
 impl Transfer {
+    fn curl(url: &str) -> std::process::Command {
+        let mut request = crate::system::program("curl");
+        let redirects = if url.starts_with("https:") {
+            "=https"
+        } else {
+            "=http,https"
+        };
+        request.args(["--disable", "--globoff", "--silent", "--fail", "--location"]);
+        request.args([
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            redirects,
+        ]);
+        request.args([
+            "--connect-timeout",
+            "12",
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "25",
+        ]);
+        request.args(["--no-buffer", "--url", url]);
+        request
+    }
     fn start(url: &str) -> Result<Self, String> {
         check(url)?;
-        let mut child = crate::system::program("curl")
-            .args([
-                "--disable",
-                "--globoff",
-                "--silent",
-                "--fail",
-                "--location",
-                "--max-redirs",
-                "5",
-                "--proto",
-                "=http,https",
-                "--proto-redir",
-                if url.starts_with("https:") {
-                    "=https"
-                } else {
-                    "=http,https"
-                },
-                "--connect-timeout",
-                "12",
-                "--speed-limit",
-                "1",
-                "--speed-time",
-                "25",
-                "--no-buffer",
-                "--url",
-                url,
-            ])
+        let mut child = Self::curl(url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Cannot start curl: {e}"))?;
-        let mut stdout = child.stdout.take().unwrap();
+        let stdout = child.stdout.take().ok_or("Missing curl output")?;
         let (tx, rx) = mpsc::sync_channel(BUFFER.load(Ordering::Relaxed) / 16);
         let transfer = Self { child, rx };
         std::thread::Builder::new()
             .name("bear-http".into())
-            .spawn(move || {
-                let mut buf = [0; 16384];
-                loop {
-                    match stdout.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if tx.send(Ok(buf[..n].to_vec())).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e.to_string()));
-                            break;
-                        }
-                    }
-                }
-            })
+            .spawn(move || Self::pump(stdout, tx))
             .map_err(|e| e.to_string())?;
         Ok(transfer)
+    }
+    fn pump(mut stdout: impl Read, tx: mpsc::SyncSender<Result<Vec<u8>, String>>) {
+        let mut buf = [0; 16384];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    break;
+                }
+            }
+        }
     }
     fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
         loop {
@@ -148,8 +154,10 @@ impl Transfer {
         Ok(size)
     }
 }
+/// Owner of a temporary download. Dropping it attempts to delete the file.
 pub struct Temp(PathBuf);
 impl Temp {
+    /// Borrow the local path while the temporary download is alive.
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -215,8 +223,10 @@ pub(crate) mod hls;
 /// Fetch finite resources in the network-capable parent, then pass a
 /// read-only descriptor to the same worker used for a local file.
 pub enum Source {
+    /// Complete local download. Keep the owner alive until the reader opens it.
     File(Temp),
-    Live(Media),
+    /// Live media that retains its streaming state.
+    Live(Box<Media>),
 }
 /// With scanning requested, a stream must resolve to a complete download.
 /// In particular, wait to start a decoder until we know whether HLS is live.
@@ -233,7 +243,7 @@ pub fn fetch(
             if require_file {
                 return Err(unscannable.into());
             }
-            return open(path, track).map(Source::Live);
+            return open(path, track).map(Box::new).map(Source::Live);
         }
         let (guard, live) = download(url)?;
         if live.is_none() {
@@ -245,7 +255,7 @@ pub fn fetch(
         let mut m = Media::playback_track(&guard.0, track)?;
         m.hls = live;
         m.temporary = Some(guard);
-        Ok(Source::Live(m))
+        Ok(Source::Live(Box::new(m)))
     })
 }
 
@@ -324,11 +334,12 @@ impl Radio {
             radio.pos = len;
         }
         let first = radio.read()?.ok_or("Empty radio stream")?;
-        let mut m = Media::default();
-        m.rate = radio.rate;
-        m.samples = first;
-        m.radio = Some(Box::new(radio));
-        Ok(m)
+        Ok(Media {
+            rate: radio.rate,
+            samples: first,
+            radio: Some(Box::new(radio)),
+            ..Media::default()
+        })
     }
     fn ensure(&mut self, n: usize) -> Result<bool, String> {
         while self.bytes.len() - self.pos < n {
@@ -339,16 +350,9 @@ impl Radio {
         }
         Ok(true)
     }
-    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
-        if self.pos >= 32768 {
-            self.bytes.drain(..self.pos);
-            self.pos = 0
-        }
-        if !self.ensure(7)? {
-            return Ok(None);
-        }
+    fn radio_packet(&mut self) -> Result<(usize, usize), String> {
         let h = &self.bytes[self.pos..];
-        let (mut rate, mut len) = mp3::header(h)
+        let (rate, mut len) = mp3::header(h)
             .or_else(|| ac3::header(h))
             .or_else(|| mp2::header(h).map(|(r, n, _)| (r, n)))
             .or_else(|| aac::header(h).map(|(i, _, _, len)| (aac::RATES[i], len)))
@@ -366,12 +370,16 @@ impl Radio {
                 id += 1;
             }
         }
-        if !self.ensure(len)? {
-            return Err("Truncated radio packet".into());
-        }
+        Ok((rate, len))
+    }
+    fn decode_radio(
+        &mut self,
+        len: usize,
+        mut rate: usize,
+    ) -> Result<(crate::surround::Pcm, usize), String> {
         let data = &self.bytes[self.pos..self.pos + len];
         self.pos += len;
-        let mut pcm = crate::Pcm::default();
+        let mut pcm = crate::surround::Pcm::default();
         if let Some((i, n, start, _)) = aac::header(data) {
             self.aac
                 .packet(&data[start..], i, n, &mut pcm)
@@ -392,6 +400,21 @@ impl Radio {
                 .frame(data, &mut pcm)
                 .ok_or("Invalid MP3 radio packet")?
         }
+        Ok((pcm, rate))
+    }
+    fn read(&mut self) -> Result<Option<crate::surround::Pcm>, String> {
+        if self.pos >= 32768 {
+            self.bytes.drain(..self.pos);
+            self.pos = 0
+        }
+        if !self.ensure(7)? {
+            return Ok(None);
+        }
+        let (rate, len) = self.radio_packet()?;
+        if !self.ensure(len)? {
+            return Err("Truncated radio packet".into());
+        }
+        let (pcm, rate) = self.decode_radio(len, rate)?;
         if self.rate != 0 && rate as u32 != self.rate {
             return Err("Radio sample rate changed".into());
         }
@@ -400,15 +423,19 @@ impl Radio {
     }
 }
 impl Media {
+    /// Return whether the media has an internet radio or RTP stream.
     pub fn is_radio(&self) -> bool {
         self.radio.is_some() || self.rtp.is_some()
     }
-    pub fn radio_packet(&mut self) -> Result<Option<crate::Pcm>, String> {
+    /// Take buffered audio first, then read the next radio or RTP packet.
+    /// Returns decoded PCM, `None` at stream end or an error message when the
+    /// stream is closed or fails.
+    pub fn radio_packet(&mut self) -> Result<Option<crate::surround::Pcm>, String> {
         if !self.samples.is_empty() {
             return Ok(Some(std::mem::take(&mut self.samples)));
         }
         if let Some(s) = &mut self.rtp {
-            return Ok(s.read()?.map(crate::Pcm::from));
+            return Ok(s.read()?.map(crate::surround::Pcm::from));
         }
         self.radio.as_mut().ok_or("Radio closed")?.read()
     }

@@ -63,7 +63,7 @@ impl Clip {
         };
         let media = p.media.as_ref()?;
         let path = p.list.get(p.idx)?;
-        if media.live || media.still || !local(path) {
+        if media.source.live || media.source.still || !local(path) {
             return None;
         }
         if !(0. <= start && start < end && end <= media.duration()) {
@@ -115,6 +115,10 @@ impl Clip {
 }
 
 impl Player {
+    pub(super) fn can_export_segment(&self) -> bool {
+        self.ui.segment.busy() || Clip::selected(self).is_some()
+    }
+
     pub(super) fn segment_export(&mut self) {
         if self.ui.segment.busy() {
             self.ui.segment.cancel.store(true, Ordering::Relaxed);

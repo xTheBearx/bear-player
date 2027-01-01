@@ -1,4 +1,4 @@
-"""Compare synthetic streams with independent decoders in a temporary directory."""
+"""Compare synthetic streams with independent decoders in a temp folder."""
 
 import subprocess as sp
 import tempfile
@@ -8,17 +8,25 @@ from codec_cases import (
     advanced,
     asf,
     audio,
+    dolby,
     av1,
     avc,
     containers,
     fields,
+    field_maps,
     lossless,
+    lossless_boundaries,
+    lossless_predictors,
     professional,
+    professional_channels,
+    professional_levels,
     reservoir,
     standard,
+    standard_bands,
     vc1,
     video,
     voice,
+    voice_modes,
 )
 from codec_cases.reference import Reference
 from windows_wma import self_test as check_wma_comparator
@@ -54,10 +62,10 @@ def check_asf(rig):
 def check_voice(rig):
     voice.adaptive(rig)
     voice.offsets(rig)
-    voice.interpolation(rig)
-    voice.enhancement(rig)
-    voice.switches(rig)
-    voice.comfort(rig)
+    voice_modes.interpolation(rig)
+    voice_modes.enhancement(rig)
+    voice_modes.switches(rig)
+    voice_modes.comfort(rig)
 
 
 def check_standard(rig):
@@ -66,12 +74,12 @@ def check_standard(rig):
     standard.windows(rig)
     standard.flags(rig)
     standard.pairs(rig)
-    standard.band(rig)
-    standard.transitions(rig)
-    standard.dither(rig)
-    standard.cutoff(rig)
-    standard.fixed(rig)
-    standard.payload(rig)
+    standard_bands.band(rig)
+    standard_bands.transitions(rig)
+    standard_bands.dither(rig)
+    standard_bands.cutoff(rig)
+    standard_bands.fixed(rig)
+    standard_bands.payload(rig)
 
 
 def check_professional(rig):
@@ -80,28 +88,28 @@ def check_professional(rig):
     professional.continuations(rig)
     professional.padding(rig)
     professional.gain(rig)
-    professional.groups(rig)
-    professional.layouts(rig)
-    professional.envelope(rig)
-    professional.masks(rig)
-    professional.rotations(rig)
-    professional.trims(rig)
-    professional.levels(rig)
-    tables = professional.runs(rig)
-    professional.changes(rig, tables)
+    professional_channels.groups(rig)
+    professional_channels.layouts(rig)
+    professional_channels.envelope(rig)
+    professional_channels.masks(rig)
+    professional_channels.rotations(rig)
+    professional_levels.trims(rig)
+    professional_levels.levels(rig)
+    tables = professional_levels.runs(rig)
+    professional_levels.changes(rig, tables)
 
 
 def check_lossless(rig):
     lossless.literal(rig)
     lossless.windows(rig)
     lossless.adaptive(rig)
-    lossless.lengths(rig)
-    lossless.boundaries(rig)
-    lossless.predictor(rig)
-    lossless.stereo(rig)
-    lossless.impulses(rig)
-    lossless.difference(rig)
-    lossless.cascade(rig)
+    lossless_boundaries.lengths(rig)
+    lossless_boundaries.boundaries(rig)
+    lossless_predictors.predictor(rig)
+    lossless_predictors.stereo(rig)
+    lossless_predictors.impulses(rig)
+    lossless_predictors.difference(rig)
+    lossless_predictors.cascade(rig)
 
 
 def check_reservoir(rig):
@@ -115,17 +123,17 @@ def check_fields(rig):
     fields.parity(rig)
     fields.residual(rig)
     fields.intra(rig)
-    fields.maps(rig)
-    fields.anchors(rig)
+    field_maps.maps(rig)
+    field_maps.anchors(rig)
     fields.intensity(rig)
     fields.mixed(rig)
 
 
 def check_audio(rig):
     audio.delays(rig)
-    audio.channels(rig)
-    audio.coupling(rig)
-    audio.hybrid_audio(rig)
+    dolby.channels(rig)
+    dolby.coupling(rig)
+    dolby.hybrid_audio(rig)
     audio.disc(rig)
     audio.dither(rig)
     audio.opus(rig)

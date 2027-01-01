@@ -2,7 +2,7 @@
 
 use super::{Component, Decoder, Frame, Media};
 use crate::photos::region::{Rect, Size, encoded, upright};
-use crate::{Photo, images};
+use crate::{images, photos::Photo};
 
 #[derive(Clone, Copy)]
 pub(super) struct Window {

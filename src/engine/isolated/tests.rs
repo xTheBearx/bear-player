@@ -1,6 +1,20 @@
 //! Verify decoder message limits, validation and round trips.
 
-use super::*;
+use super::{
+    frames::{News, Told, part, read_news, send_part, write_times},
+    photo::{self, Layout},
+    pixels::read_picture,
+    wire::{MAX_PICTURE, Pull, Start, read_json, write_bytes, write_json},
+};
+use crate::engine::{
+    state::{Chunk, Image, Known},
+    validation::planes,
+};
+use bear_player::{
+    Card, FrameInfo, Timeline,
+    surround::{Pcm, front},
+};
+use std::{sync::Arc, time::Duration};
 
 const ONE: Option<Layout> = Some(Layout {
     size: (1, 1),
@@ -106,7 +120,7 @@ fn rejects_impossible_news() {
 fn a_known_timeline_is_told_once() {
     let chunk = |n: usize, moved| Chunk {
         known: Some(Known {
-            timeline: bear_player::Timeline::from_display_times(vec![0.; n], 1.).unwrap(),
+            timeline: Timeline::from_display_times(vec![0.; n], 1.).unwrap(),
             fps: 25.,
             moved,
             captions: None,
@@ -128,7 +142,26 @@ fn a_known_timeline_is_told_once() {
 #[test]
 fn playback_data_roundtrip() {
     let mut b = Vec::new();
-    let info = bear_player::FrameInfo {
+
+    let info = frame_info();
+    let c = playback_chunk(info);
+    send_part(&mut b, c).unwrap();
+    let c = part(&mut b.as_slice(), ONE, Card::Nothing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.pcm, [[0.25, -0.9], [0.5, 0.5]]);
+    assert_eq!(c.pcm.full(0), Some(front([0.25, -0.9])));
+    assert_eq!(c.pcm.full(1), Some([0.5, 0.5, 0.9, 0., 0., 0., 0.1, 0.2]));
+    let k = c.known.unwrap();
+    assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
+    assert_eq!((k.fps, k.moved, k.captions), (2., -3, Some(vec![vec![]])));
+    let info = c.image.unwrap().info.unwrap();
+    assert_eq!(info.blocks[0].motion, [None, Some([21, -7])]);
+    assert!(c.last);
+}
+
+fn frame_info() -> FrameInfo {
+    FrameInfo {
         kind: "P",
         cols: 1,
         depth: 8,
@@ -139,10 +172,13 @@ fn playback_data_roundtrip() {
             motion: [None, Some([21, -7])],
             large: true,
         }],
-    };
-    let c = Chunk {
+    }
+}
+
+fn playback_chunk(info: FrameInfo) -> Chunk {
+    Chunk {
         known: Some(Known {
-            timeline: bear_player::Timeline::from_display_times(vec![0., 0.5], 1.).unwrap(),
+            timeline: Timeline::from_display_times(vec![0., 0.5], 1.).unwrap(),
             fps: 2.,
             moved: -3,
             captions: Some(vec![vec![]]),
@@ -161,18 +197,55 @@ fn playback_data_roundtrip() {
         last: true,
         recovered: 2,
         elapsed: Duration::from_micros(43),
+    }
+}
+
+#[test]
+fn control_headers_keep_their_length_prefix_and_wire_names() {
+    let mut wire = Vec::new();
+    let pull = Pull {
+        seek: Some((1.25, -37)),
+        ask: false,
+        card: Card::Fixed,
     };
-    send_part(&mut b, c).unwrap();
-    let c = part(&mut b.as_slice(), ONE, Card::Nothing)
-        .unwrap()
-        .unwrap();
-    assert_eq!(c.pcm, [[0.25, -0.9], [0.5, 0.5]]);
-    assert_eq!(c.pcm.full(0), Some(front([0.25, -0.9])));
-    assert_eq!(c.pcm.full(1), Some([0.5, 0.5, 0.9, 0., 0., 0., 0.1, 0.2]));
-    let k = c.known.unwrap();
-    assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
-    assert_eq!((k.fps, k.moved, k.captions), (2., -3, Some(vec![vec![]])));
-    let info = c.image.unwrap().info.unwrap();
-    assert_eq!(info.blocks[0].motion, [None, Some([21, -7])]);
-    assert!(c.last);
+    write_json(&mut wire, &pull, 1024).unwrap();
+    let expected = br#"{"seek":[1.25,-37],"ask":false,"card":"Fixed"}"#;
+    assert_eq!(&wire[..4], &(expected.len() as u32).to_le_bytes());
+    assert_eq!(&wire[4..], expected);
+
+    let body = br#"{"Media":{"name":"clip","slide":5.0,"choice":{"Page":7},"rest":true}}"#;
+    let mut input = Vec::from((body.len() as u32).to_le_bytes());
+    input.extend(body);
+    let open: Start = read_json(&mut input.as_slice(), 4096).unwrap();
+    let Start::Media {
+        name,
+        slide,
+        choice,
+        rest,
+    } = open
+    else {
+        panic!("expected media");
+    };
+    assert_eq!(name, "clip");
+    assert_eq!(slide, 5.);
+    assert!(matches!(choice, photo::Choice::Page(7)));
+    assert!(rest);
+}
+
+#[test]
+fn end_of_stream_keeps_empty_audio_lengths_after_the_header() {
+    let mut wire = Vec::new();
+    let end = Chunk {
+        recovered: 0,
+        last: true,
+        elapsed: Duration::from_micros(7),
+        known: None,
+        image: None,
+        pcm: Pcm::default(),
+    };
+    send_part(&mut wire, end).unwrap();
+    let expected = br#"{"Ok":{"recovered":0,"last":true,"micros":7,"news":null,"image":null}}"#;
+    assert_eq!(&wire[..4], &(expected.len() as u32).to_le_bytes());
+    assert_eq!(&wire[4..4 + expected.len()], expected);
+    assert_eq!(&wire[4 + expected.len()..], &[0; 8]);
 }

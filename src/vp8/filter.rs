@@ -15,12 +15,8 @@ struct Limits {
     /// Between macroblocks, and not inside one.
     whole: bool,
 }
-/// Filter the edges of a macroblock in every plane.
-pub(super) fn apply(p: &mut Canvas, x: usize, y: usize, m: &Mb, f: &Loop) {
-    let level = m.level as i16;
-    if level == 0 {
-        return;
-    }
+
+fn limits(level: i16, f: &Loop) -> impl Fn(bool) -> Limits {
     let mut inner = level;
     if f.sharp > 0 {
         inner = (level >> if f.sharp > 4 { 2 } else { 1 }).min(9 - f.sharp);
@@ -31,42 +27,58 @@ pub(super) fn apply(p: &mut Canvas, x: usize, y: usize, m: &Mb, f: &Loop) {
     } else {
         (level >= 15) as i16 + (level >= 20) as i16 + (level >= 40) as i16
     };
-    let limits = |whole| Limits {
+    move |whole| Limits {
         outer: inner + 2 * level + if whole { 4 } else { 0 },
         inner,
         high,
         simple: f.simple,
         whole,
-    };
+    }
+}
+/// Filter the edges of a macroblock in every plane.
+pub(super) fn apply(p: &mut Canvas, (x, y): (usize, usize), m: &Mb, f: &Loop) {
+    let level = m.level as i16;
+    if level == 0 {
+        return;
+    }
+
+    let limits = limits(level, f);
     for (i, p) in p.iter_mut().enumerate() {
         if i > 0 && f.simple {
             break;
         }
         let n = if i == 0 { 16 } else { 8 };
-        let stride = p.stride;
-        let at = y * n * stride + x * n;
-        for (step, first) in [(1, x > 0), (stride, y > 0)] {
-            for edge in (0..n).step_by(4) {
-                if if edge == 0 { !first } else { !m.inner } {
-                    continue;
-                }
-                let at = at + edge * step;
-                let l = limits(edge == 0);
-                match (step == 1, i == 0) {
-                    (true, true) => vertical::<16>(p.data, at, stride, l),
-                    (true, false) => vertical::<8>(p.data, at, stride, l),
-                    (false, true) => horizontal::<16>(p.data, at, stride, l),
-                    (false, false) => horizontal::<8>(p.data, at, stride, l),
-                }
+
+        filter_plane(p, (x, y, n), m.inner, &limits)
+    }
+}
+fn filter_plane(
+    p: &mut Plane<&mut [u16]>,
+    (x, y, n): (usize, usize, usize),
+    inner: bool,
+    limits: &impl Fn(bool) -> Limits,
+) {
+    let stride = p.stride;
+    let at = y * n * stride + x * n;
+    for (step, first) in [(1, x > 0), (stride, y > 0)] {
+        for edge in (0..n).step_by(4) {
+            let enabled = if edge == 0 { first } else { inner };
+            if !enabled {
+                continue;
+            }
+            let at = at + edge * step;
+            let l = limits(edge == 0);
+            match (step == 1, n == 16) {
+                (true, true) => vertical::<16>(p.data, at, stride, l),
+                (true, false) => vertical::<8>(p.data, at, stride, l),
+                (false, true) => horizontal::<16>(p.data, at, stride, l),
+                (false, false) => horizontal::<8>(p.data, at, stride, l),
             }
         }
     }
 }
-/// Filter samples on both sides of an edge between v[3] and v[4]. Returns
-/// whether any may have changed.
 #[inline(always)]
-fn smooth<const N: usize>(s: &mut [L<N>; 8], l: Limits) -> bool {
-    let clip = |n: i16| n.clamp(-128, 127);
+fn mask<const N: usize>(s: &[L<N>; 8], l: Limits) -> L<N> {
     // Lines to filter have all bits set.
     let mut on = [0; N];
     for i in 0..N {
@@ -76,6 +88,15 @@ fn smooth<const N: usize>(s: &mut [L<N>; 8], l: Limits) -> bool {
         on[i] = -((2 * diff(3) + ((s[2][i] - s[5][i]).abs() >> 1) <= l.outer) as i16)
             & -((l.simple | (sides <= l.inner)) as i16);
     }
+
+    on
+}
+/// Filter samples on both sides of an edge between v[3] and v[4]. Returns
+/// whether any may have changed.
+#[inline(always)]
+fn smooth<const N: usize>(s: &mut [L<N>; 8], l: Limits) -> bool {
+    let clip = |n: i16| n.clamp(-128, 127);
+    let on = mask(s, l);
     if on.iter().fold(0, |a, b| a | b) == 0 {
         return false;
     }

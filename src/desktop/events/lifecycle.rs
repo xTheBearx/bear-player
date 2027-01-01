@@ -37,22 +37,28 @@ fn configure(p: &mut Player, portable: bool) {
     if channels != p.audio.wanted() {
         let _ = p.audio.switch(None, channels);
     }
-    if old {
+    if let Some(error) = p.ui.history.problem.take() {
+        p.msg = error;
+    } else if old {
         p.msg = "To keep recently played files, enable Recent".into();
         p.store()
     }
     if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
         let _ = bear_player::set_index_directory(dir.join("indexes"));
-        if let Ok(text) = fs::read_to_string(dir.join("bindings.txt")) {
-            match bindings::Bindings::parse(&text) {
+        match files::optional(&dir.join("bindings.txt"), 64 << 10) {
+            Ok(Some(text)) => match bindings::Bindings::parse(&text) {
                 Ok(keys) => p.ui.bindings = keys,
                 Err(e) => p.msg = e,
-            }
+            },
+            Ok(None) => (),
+            Err(e) => p.msg = format!("Repair bindings.txt and restart · {e}"),
         }
     }
 }
 
 pub(super) fn observe(p: &mut Player, event: &Event) {
+    look::pointer(event);
+    p.ui.tooltip.observe(event);
     let action = match event {
         Event::Window {
             win_event: W::FocusLost,
@@ -82,7 +88,11 @@ fn display(event: &Event) -> bool {
 }
 
 pub(super) fn mode(p: &mut Player, c: &WindowCanvas, input: &Text) -> bool {
-    let typing = typing(p.ui.menu);
+    let typing = typing(p.ui.menu)
+        || matches!(
+            p.ui.menu,
+            Some(Menu::Guide | Menu::Preferences(_) | Menu::Style)
+        );
     if typing && !input.is_active() {
         input.start()
     } else if !typing && input.is_active() {
@@ -101,7 +111,7 @@ pub(super) fn finish_cycle(p: &Player, cycle: Instant) {
     let waiting = p
         .media
         .as_ref()
-        .is_some_and(|m| m.video && m.waiting && m.shown.is_none());
+        .is_some_and(|m| m.source.video && m.waiting && m.output.shown.is_none());
     if p.loader.busy() || waiting {
         let interval = Duration::from_millis(4);
         std::thread::sleep(interval.saturating_sub(cycle.elapsed()))

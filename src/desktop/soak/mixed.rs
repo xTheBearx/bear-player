@@ -39,7 +39,7 @@ fn rapid(p: &mut Player) {
     }
     p.wait_ready();
     assert_eq!(p.idx, 0);
-    assert!(p.media.as_ref().unwrap().video);
+    assert!(p.media.as_ref().unwrap().source.video);
     for i in 0..125 {
         p.seek((i % 4) as f64);
     }

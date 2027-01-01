@@ -43,15 +43,47 @@ impl Current {
     pub fn send(
         mut self,
         card: &Session,
+        m: Media,
+        crew: &Crew,
+        wanted: bool,
+    ) -> Option<Ticket<Shot>> {
+        let shape = decoder_shape(&self.s, &self.p)?;
+        let depth = shape.depth;
+        let target = card.surface(shape)?;
+        self.pic.image.surface.set(target.clone()).ok()?;
+        let kept = self.kept(card)?;
+        let buffers = match card.api() {
+            Api::Va => self.va(&kept)?,
+            Api::Dxva => self.dxva(&kept)?,
+        };
+        target.submit(&buffers)?;
+        self.deliver((target, depth), m, crew, wanted)
+    }
+    fn deliver(
+        &self,
+        (target, depth): (Surface, usize),
         mut m: Media,
         crew: &Crew,
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
+        let mut shot = Shot::default();
+        if !self.shown {
+            return Some(Ticket::known(shot));
+        }
+        if m.capture_info {
+            shot.info = Some(self.info())
+        }
         let s = &self.s;
-        let shape = decoder_shape(s, &self.p)?;
-        let depth = shape.depth;
-        let target = card.surface(shape)?;
-        self.pic.image.surface.set(target.clone()).ok()?;
+        let [x, y, w, h] = s.window;
+        let signal = s.signal.unwrap_or(m.signal);
+        let offer = m.offer((w, h), signal, (x, y) == (0, 0));
+        deliver(target, crew, (wanted, shot, offer), move |sheet| {
+            let planar = sheet.planar([x, y, w, h]);
+            m.picture_sized(planar.into(), (depth, Chroma::C420), signal, (w, h))?;
+            Some(m)
+        })
+    }
+    fn kept(&mut self, card: &Session) -> Option<Vec<Kept>> {
         let mut kept = vec![];
         for r in std::mem::take(&mut self.before) {
             if !card.owns(r.pic.surface.get()?) {
@@ -73,26 +105,7 @@ impl Current {
         if kept.len() > 15 {
             return None;
         }
-        let buffers = match card.api() {
-            Api::Va => self.va(&kept)?,
-            Api::Dxva => self.dxva(&kept)?,
-        };
-        target.submit(&buffers)?;
-        let mut shot = Shot::default();
-        if !self.shown {
-            return Some(Ticket::known(shot));
-        }
-        if m.capture_info {
-            shot.info = Some(self.info())
-        }
-        let [x, y, w, h] = s.window;
-        let signal = s.signal.unwrap_or(m.signal);
-        let offer = m.offer((w, h), signal, (x, y) == (0, 0));
-        deliver(target, crew, (wanted, shot, offer), move |sheet| {
-            let planar = sheet.planar([x, y, w, h]);
-            m.picture_sized(planar.into(), depth, Chroma::C420, signal, (w, h))?;
-            Some(m)
-        })
+        Some(kept)
     }
     fn intra(&self) -> bool {
         (16..=23).contains(&self.ty)
@@ -116,303 +129,16 @@ impl Current {
         let own = self.s.scaling.as_ref()?;
         Some(self.p.scaling.as_ref().unwrap_or(own).lists(scan))
     }
-    fn va_slices(&self, b: &mut Bytes, kept: &[Kept], out: &mut Vec<Buffer>) -> Option<()> {
-        let (s, p) = (&*self.s, &*self.p);
-        let last = self.tasks.len() - 1;
-        let mut refs: &[Vec<Reference>; 2] = &[vec![], vec![]];
-        for (i, t) in self.tasks.iter().enumerate() {
-            let h = &t.h;
-            if let Some(r) = &t.refs {
-                refs = r
-            }
-            b.d(t.raw.len() as u32).d(0).d(0);
-            b.d(t.start as u32).d(h.segment as u32);
-            for (list, n) in refs.iter().zip(h.count) {
-                // A lost picture is hidden better by the processor.
-                let known = |r: &Reference| kept.iter().any(|k| Arc::ptr_eq(&k.pic, &r.pic));
-                if h.kind < 2 && !list.iter().take(n).all(known) {
-                    return None;
-                }
-                for i in 0..15 {
-                    let at = list.get(i).and_then(|r| {
-                        let same = |k: &Kept| Arc::ptr_eq(&k.pic, &r.pic);
-                        kept.iter().position(same)
-                    });
-                    b.b(at.unwrap_or(255));
-                }
-            }
-            b.align(4);
-            let (list, index) = h.col.unwrap_or((0, 0));
-            b.d(pack(&[
-                ((i == last) as usize, 1),
-                (h.dependent as usize, 1),
-                (h.kind, 2),
-                (0, 2),
-                (h.sao[0] as usize, 1),
-                (h.sao[1] as usize, 1),
-                (h.mvd_zero as usize, 1),
-                ((h.kind < 2 && h.init != 2 - h.kind) as usize, 1),
-                (h.temporal as usize, 1),
-                (h.disabled as usize, 1),
-                ((list == 0) as usize, 1),
-                (h.across as usize, 1),
-            ]));
-            b.b(if h.temporal { index } else { 255 });
-            b.b(h.count[0].saturating_sub(1));
-            b.b(h.count[1].saturating_sub(1));
-            b.i(h.qp - p.qp);
-            b.i(h.chroma[0] - p.chroma[0]);
-            b.i(h.chroma[1] - p.chroma[1]);
-            b.i(h.beta / 2).i(h.tc / 2);
-            b.b(h.denom[0]);
-            b.i(if h.weighted {
-                h.denom[1] as i32 - h.denom[0] as i32
-            } else {
-                0
-            });
-            let shift = s.depth[0] - 8;
-            for w in &h.weights {
-                let get = |i: usize, c: usize| {
-                    let unit = 1 << h.denom[c.min(1)];
-                    w.get(i)
-                        .map_or((0, 0), |w| (w[c].0 - unit, w[c].1 >> shift))
-                };
-                (0..15).for_each(|i| {
-                    b.i(get(i, 0).0);
-                });
-                (0..15).for_each(|i| {
-                    b.i(get(i, 0).1);
-                });
-                (0..30).for_each(|i| {
-                    b.i(get(i / 2, 1 + i % 2).0);
-                });
-                (0..30).for_each(|i| {
-                    b.i(get(i / 2, 1 + i % 2).1);
-                })
-            }
-            b.b(if h.kind < 2 { 5 - h.merge } else { 0 }).align(2);
-            // Entry points would need a buffer of their own.
-            b.w(0).w(0).w(0).align(4).skip(8);
-            out.push(Buffer::one(4, b.done(264)));
-            out.push(Buffer::one(5, t.raw.clone()))
-        }
-        Some(())
-    }
-    fn va(&self, kept: &[Kept]) -> Option<Vec<Buffer>> {
-        let (s, p) = (&*self.s, &*self.p);
-        let mut b = Bytes::default();
-        b.d(self.pic.image.name());
-        b.d(self.h.poc as u32).d(0).skip(16);
-        for i in 0..15 {
-            match kept.get(i) {
-                Some(k) => {
-                    let role = match k.role {
-                        Role::Before => 16,
-                        Role::After => 32,
-                        Role::Long => 64,
-                        Role::Later => 0,
-                    };
-                    let long = if k.long { 8 } else { 0 };
-                    b.d(k.pic.name()).d(k.pic.poc as u32).d(role | long)
-                }
-                None => b.d(u32::MAX).d(0).d(1),
-            };
-            b.skip(16);
-        }
-        let pcm = s.pcm.unwrap_or(Pcm {
-            depth: [1; 2],
-            min: 3,
-            max: 3,
-            unfiltered: false,
-        });
-        b.w(s.w as i32).w(s.h as i32);
-        b.d(pack(&[
-            (s.format, 2),
-            (0, 1),
-            (s.pcm.is_some() as usize, 1),
-            (s.scaling.is_some() as usize, 1),
-            (p.skip as usize, 1),
-            (s.amp as usize, 1),
-            (s.smoothing as usize, 1),
-            (p.hide as usize, 1),
-            (p.constrained as usize, 1),
-            (p.qdepth.is_some() as usize, 1),
-            (p.weight[0] as usize, 1),
-            (p.weight[1] as usize, 1),
-            (p.loss as usize, 1),
-            (p.tiles.is_some() as usize, 1),
-            (p.sync as usize, 1),
-            (p.across as usize, 1),
-            (p.tiles.as_ref().is_none_or(|t| t.across) as usize, 1),
-            (pcm.unfiltered as usize, 1),
-        ]));
-        b.b(s.buffers - 1);
-        b.b(s.depth[0] - 8).b(s.depth[1] - 8);
-        b.b(pcm.depth[0] - 1).b(pcm.depth[1] - 1);
-        b.b(s.min - 3).b(s.ctb - s.min);
-        b.b(s.min_t - 2).b(s.max_t - s.min_t);
-        b.b(pcm.min - 3).b(pcm.max - pcm.min);
-        b.b(s.max_split[1]).b(s.max_split[0]);
-        b.i(p.qp - 26).b(p.qdepth.unwrap_or(0));
-        b.i(p.chroma[0]).i(p.chroma[1]).b(p.parallel - 2);
-        let tiles = self.tiles()?;
-        tiles.iter().for_each(|t| {
-            b.b(t.len().saturating_sub(1));
-        });
-        for (t, n) in tiles.iter().zip([19, 21]) {
-            (0..n).for_each(|i| {
-                b.w(t.get(i).map_or(0, |&v| v as i32));
-            })
-        }
-        b.d(pack(&[
-            (p.lists as usize, 1),
-            (s.long.is_some() as usize, 1),
-            (s.temporal as usize, 1),
-            (p.init as usize, 1),
-            (p.output as usize, 1),
-            (p.dependent as usize, 1),
-            (p.offset as usize, 1),
-            (s.sao as usize, 1),
-            (p.override_filter as usize, 1),
-            (p.disable as usize, 1),
-            (p.extension as usize, 1),
-            (self.intra() as usize, 1),
-            (self.idr() as usize, 1),
-            (self.intra() as usize, 1),
-        ]));
-        b.b(s.bits - 4).b(s.sets.len());
-        b.b(s.long.as_ref().map_or(0, Vec::len));
-        b.b(p.refs[0] - 1).b(p.refs[1] - 1);
-        b.i(p.beta / 2).i(p.tc / 2).b(p.extra);
-        b.d(self.h.set_bits as u32).skip(32);
-        let mut out = vec![Buffer::one(0, b.done(604))];
-        if let Some(lists) = self.matrices(false) {
-            out.push(Buffer::one(1, b.many(&lists).skip(16).done(1016)))
-        }
-        self.va_slices(&mut b, kept, &mut out)?;
-        Some(out)
-    }
-    fn dxva_references(&self, b: &mut Bytes, kept: &[Kept]) -> Option<()> {
-        let h = &self.tasks.first()?.h;
-        b.d(h.poc as u32);
-        for i in 0..15 {
-            let entry = |k: &Kept| k.pic.name() as usize | (k.long as usize) << 7;
-            b.b(kept.get(i).map_or(255, entry));
-        }
-        b.b(0);
-        (0..15).for_each(|i| {
-            b.d(kept.get(i).map_or(0, |k| k.pic.poc as u32));
-        });
-        for role in [Role::Before, Role::After, Role::Long] {
-            // In the order of the reference picture set.
-            let mut list: Vec<_> = (0..kept.len()).filter(|&i| kept[i].role == role).collect();
-            let place = |i: &usize| {
-                let poc = kept[*i].pic.poc;
-                let named = |n: &Named| n.mask.map_or(poc, |k| poc & k) == n.poc;
-                h.named.iter().position(named)
-            };
-            list.sort_by_key(place);
-            if list.len() > 8 {
-                return None;
-            }
-            (0..8).for_each(|i| {
-                b.b(list.get(i).copied().unwrap_or(255));
-            })
-        }
-        b.w(0).w(0).d(crate::hardware::report());
-        Some(())
-    }
-    fn dxva(&self, kept: &[Kept]) -> Option<Vec<Buffer>> {
-        let (s, p, h) = (&*self.s, &*self.p, &self.tasks.first()?.h);
-        let mut b = Bytes::default();
-        b.w((s.w >> s.min) as i32).w((s.h >> s.min) as i32);
-        b.w(pack(&[
-            (s.format, 2),
-            (0, 1),
-            (s.depth[0] - 8, 3),
-            (s.depth[1] - 8, 3),
-            (s.bits - 4, 4),
-        ]) as i32);
-        b.b(self.pic.image.name() as usize);
-        b.b(s.buffers - 1);
-        b.b(s.min - 3).b(s.ctb - s.min);
-        b.b(s.min_t - 2).b(s.max_t - s.min_t);
-        b.b(s.max_split[0]).b(s.max_split[1]);
-        b.b(s.sets.len()).b(s.long.as_ref().map_or(0, Vec::len));
-        b.b(p.refs[0] - 1).b(p.refs[1] - 1);
-        b.i(p.qp - 26).b(h.set_base).w(h.set_bits as i32).w(0);
-        let pcm = s.pcm.unwrap_or(Pcm {
-            depth: [1; 2],
-            min: 3,
-            max: 3,
-            unfiltered: false,
-        });
-        b.d(pack(&[
-            (s.scaling.is_some() as usize, 1),
-            (s.amp as usize, 1),
-            (s.sao as usize, 1),
-            (s.pcm.is_some() as usize, 1),
-            (pcm.depth[0] - 1, 4),
-            (pcm.depth[1] - 1, 4),
-            (pcm.min - 3, 2),
-            (pcm.max - pcm.min, 2),
-            (pcm.unfiltered as usize, 1),
-            (s.long.is_some() as usize, 1),
-            (s.temporal as usize, 1),
-            (s.smoothing as usize, 1),
-            (p.dependent as usize, 1),
-            (p.output as usize, 1),
-            (p.extra, 3),
-            (p.hide as usize, 1),
-            (p.init as usize, 1),
-        ]));
-        let uniform = p.tiles.as_ref().is_none_or(Tiles::uniform);
-        b.d(pack(&[
-            (p.constrained as usize, 1),
-            (p.skip as usize, 1),
-            (p.qdepth.is_some() as usize, 1),
-            (p.offset as usize, 1),
-            (p.weight[0] as usize, 1),
-            (p.weight[1] as usize, 1),
-            (p.loss as usize, 1),
-            (p.tiles.is_some() as usize, 1),
-            (p.sync as usize, 1),
-            (uniform as usize, 1),
-            (p.tiles.as_ref().is_some_and(|t| t.across) as usize, 1),
-            (p.across as usize, 1),
-            (p.override_filter as usize, 1),
-            (p.disable as usize, 1),
-            (p.lists as usize, 1),
-            (p.extension as usize, 1),
-            (self.intra() as usize, 1),
-            (self.idr() as usize, 1),
-            (self.intra() as usize, 1),
-        ]));
-        b.i(p.chroma[0]).i(p.chroma[1]);
-        let tiles = self.tiles()?;
-        tiles.iter().for_each(|t| {
-            b.b(t.len().saturating_sub(1));
-        });
-        for (t, n) in tiles.iter().zip([19, 21]) {
-            let get = |i: usize| t.get(i).filter(|_| !uniform);
-            (0..n).for_each(|i| {
-                b.w(get(i).map_or(0, |&v| v as i32));
-            })
-        }
-        b.b(p.qdepth.unwrap_or(0));
-        b.i(p.beta / 2).i(p.tc / 2).b(p.parallel - 2);
-        self.dxva_references(&mut b, kept)?;
-        let mut out = vec![Buffer::one(0, b.done(232))];
-        if let Some(lists) = self.matrices(true) {
-            out.push(Buffer::one(4, lists))
-        }
-        let mut slices = Slices::default();
-        for t in &self.tasks {
-            slices.push(&[0, 0, 1], &t.raw)
-        }
-        out.extend(slices.done());
-        Some(out)
-    }
+}
+mod dxva;
+mod va;
+fn pcm(s: &Sequence) -> Pcm {
+    s.pcm.unwrap_or(Pcm {
+        depth: [1; 2],
+        min: 3,
+        max: 3,
+        unfiltered: false,
+    })
 }
 impl Scaling {
     /// The lists as values by rows or as they were sent: 4x4, 8x8, 16x16 and 32x32, and the first
@@ -435,9 +161,56 @@ impl Scaling {
                 out.extend(order.into_iter().map(|(x, y)| all[i][at(y) * n + at(x)]))
             }
         }
-        for size in 2..4 {
-            out.extend(matrices(size).map(|i| self.0[size][i][0]))
+        for (size, all) in self.0.iter().enumerate().skip(2) {
+            out.extend(matrices(size).map(|i| all[i][0]))
         }
         out
     }
+}
+
+#[test]
+fn hardware_shape_requires_paired_main_depths_and_plain_tools() {
+    let mut s = Sequence {
+        w: 128,
+        h: 64,
+        format: 1,
+        depth: [10, 10],
+        buffers: 255,
+        ..Default::default()
+    };
+    let mut p = Parameters {
+        skip_size: 2,
+        ..Default::default()
+    };
+    assert_eq!(decoder_shape(&s, &p).unwrap().kept, 17);
+    s.depth = [8, 10];
+    assert!(decoder_shape(&s, &p).is_none());
+    s.depth = [8, 8];
+    p.cross = true;
+    assert!(decoder_shape(&s, &p).is_none());
+}
+fn write_tiles(b: &mut Bytes, tiles: &[Vec<usize>; 2], uniform: bool) {
+    tiles.iter().for_each(|t| {
+        b.b(t.len().saturating_sub(1));
+    });
+    for (t, n) in tiles.iter().zip([19, 21]) {
+        let get = |i: usize| t.get(i).filter(|_| !uniform);
+        (0..n).for_each(|i| {
+            b.w(get(i).map_or(0, |&v| v as i32));
+        })
+    }
+}
+#[test]
+fn tile_fields_preserve_counts_but_omit_uniform_dxva_sizes() {
+    let mut b = Bytes::default();
+    let tiles = [vec![7, 8], vec![4, 5, 6]];
+    write_tiles(&mut b, &tiles, false);
+    let explicit = b.done(82);
+    assert_eq!(explicit[..2], [1, 2]);
+    assert_ne!(&explicit[2..6], &[0; 4]);
+    assert_ne!(&explicit[40..46], &[0; 6]);
+    write_tiles(&mut b, &tiles, true);
+    let uniform = b.done(82);
+    assert_eq!(uniform[..2], [1, 2]);
+    assert_eq!(uniform[2..], [0; 80]);
 }

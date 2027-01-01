@@ -12,15 +12,7 @@ def checksum(data):
     return bytes(data)
 
 
-def packet(snr, mode, pointers, *, silent=False):
-    # Mono 48 kHz, 1024 bytes, no coupling. Use fixed exponent 6 for
-    # bins 0..72 so that gain and vector bit counts are deterministic.
-    header = (f"{0x0b77:016b}" + "00000" + f"{511:011b}" + "00110010"
-              + "10000" + "11111" + "0000")
-    audio = ("01" + "00" + "00100000" + "00000" + "00000" + "1"
-             + f"{snr:06b}" + "0000" + "0")
-    block = "000" + "000000" + "0110" + "0111110" * 24 + "000"
-    bins = [pointers[0]] * 28 + [pointers[1]] * 21 + [pointers[2]] * 24
+def _mantissas(mode, bins):
     width = [0,2,3,4,5,7,8,9,3,4,5,6,7,8,9,10,11,12,14,16]
     rng = random.Random(42)
     payload = f"{mode:02b}"
@@ -43,9 +35,24 @@ def packet(snr, mode, pointers, *, silent=False):
                 payload += f"{j:01b}" + "01".ljust(length - 1, "0")
             else:
                 payload += f"{rng.randrange(1 << (bits-2)):0{bits}b}"
+    return payload
+
+
+def packet(snr, mode, pointers, *, silent=False):
+    # Mono 48 kHz, 1024 bytes, no coupling. Use fixed exponent 6 for
+    # bins 0..72 so that gain and vector bit counts are deterministic.
+    header = (f"{0x0b77:016b}" + "00000" + f"{511:011b}" + "00110010"
+              + "10000" + "11111" + "0000")
+    audio = ("01" + "00" + "00100000" + "00000" + "00000" + "1"
+             + f"{snr:06b}" + "0000" + "0")
+    block = "000" + "000000" + "0110" + "0111110" * 24 + "000"
+    bins = [pointers[0]] * 28 + [pointers[1]] * 21 + [pointers[2]] * 24
+    payload = _mantissas(mode, bins)
     if silent:
         # Scalar mode zero has fixed-width signed mantissas.
         assert mode == 0 and min(bins) >= 8
         payload = "0" * len(payload)
     frame = header + audio + block + payload + "0000" * 5
-    return checksum(bytearray(int(frame.ljust(8192, "0"), 2).to_bytes(1024, "big")))
+    return checksum(
+        bytearray(int(frame.ljust(8192, "0"), 2).to_bytes(1024, "big"))
+    )

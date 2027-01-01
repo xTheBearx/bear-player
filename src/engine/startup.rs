@@ -1,7 +1,24 @@
 //! Coalesce foreground opens and prepare adjacent stills off the SDL thread.
 
-use super::*;
+use super::{
+    isolated,
+    metadata::prepare,
+    slides::{self, SLIDE_SECONDS},
+    state::{OpenResult, Playback, Request, Stop},
+};
+use bear_player::{Details, Media};
+#[cfg(test)]
+use std::fs;
 use std::path::Path;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
+    time::{Duration, Instant},
+};
 
 type Report = Mutex<Option<Arc<Details>>>;
 
@@ -32,6 +49,23 @@ pub struct Loader {
 }
 
 impl Loader {
+    pub fn interval_label(&self) -> String {
+        slides::label(self.interval)
+    }
+
+    pub(super) fn seconds(&self) -> f64 {
+        slides::seconds(self.interval)
+    }
+
+    /// A still always uses the same decoded frame. Update only its clock,
+    /// including when the setting changed while the file was opening.
+    pub fn time_slide(&self, m: &mut Playback) {
+        if m.source.still {
+            m.source.duration = SLIDE_SECONDS[self.interval] as f64;
+            m.source.fps = self.seconds().recip();
+        }
+    }
+
     pub fn cancel(&mut self) {
         self.cancel = None;
         self.pending = None;
@@ -307,7 +341,7 @@ fn read_still(path: PathBuf, cancel: Arc<AtomicBool>) -> Option<Ready> {
     };
     let report = Mutex::default();
     let mut media = decode(&job, &report).ok()?;
-    if !media.still || media.audio || media.live {
+    if !media.source.still || media.source.audio || media.source.live {
         return None;
     }
     finish_still(&mut media, &job.cancel)?;
@@ -322,7 +356,7 @@ fn read_still(path: PathBuf, cancel: Arc<AtomicBool>) -> Option<Ready> {
 
 fn finish_still(media: &mut Playback, cancel: &AtomicBool) -> Option<()> {
     const LIMIT: usize = 32 << 20;
-    if media.w.saturating_mul(media.h) > LIMIT / 3 {
+    if media.source.w.saturating_mul(media.source.h) > LIMIT / 3 {
         return None;
     }
     let start = Instant::now();
@@ -332,7 +366,7 @@ fn finish_still(media: &mut Playback, cancel: &AtomicBool) -> Option<()> {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    if media.bytes() > LIMIT || media.frames.len() != 1 {
+    if media.bytes() > LIMIT || media.output.frames.len() != 1 {
         return None;
     }
     media._stop.0.store(true, Ordering::Relaxed);
@@ -382,7 +416,7 @@ mod tests {
         };
         loader.start(path, selection, Some(ready));
         let mut m = opened(&mut loader);
-        assert_eq!(m.frames[0], [35; 6]);
+        assert_eq!(m.output.frames[0], [35; 6]);
         assert!(m.poll(0.).unwrap());
         assert!(loader.details().is_some());
         loader.time_slide(&mut m);
@@ -407,7 +441,7 @@ mod tests {
         let mut loader = Loader::default();
         ahead.open(&mut loader, path, true);
         assert!(ahead.active.is_none());
-        assert_eq!(opened(&mut loader).w, 2);
+        assert_eq!(opened(&mut loader).source.w, 2);
     }
 
     #[test]

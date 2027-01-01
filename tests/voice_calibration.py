@@ -1,4 +1,4 @@
-"""Optional black-box calibration for the WMA Voice noise and fixed speech models.
+"""Optional calibration for the WMA Voice noise and fixed speech models.
 
 Requires FFmpeg on PATH, NumPy and SciPy. Run with OPENBLAS_NUM_THREADS=1
 and redirect stdout to a temporary file to inspect the Rust tables.
@@ -15,6 +15,7 @@ import io
 from pathlib import Path
 import re
 import sys
+from typing import NamedTuple
 from struct import pack
 import subprocess as sp
 
@@ -24,12 +25,22 @@ import scipy.sparse.linalg as sl
 from scipy.spatial import cKDTree
 
 
-def pcm(values, gains=None, flags=0, fixed=None, residual=False):
+def _format(flags):
     groups = "".join(f"{i//3:03b}" for i in range(17))
     ext = bytearray(46)
     ext[18:22] = pack("<I", flags)
     ext[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
-    fmt = pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, len(ext)) + ext
+    return pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, len(ext)) + ext
+
+
+def _fixed_pair(fixed, first):
+    return "".join(
+        f"{fixed[0][k]:08b}{fixed[1][k]:06b}" for k in (first, first + 1)
+    )
+
+
+def _packets(values, flags, excitation, residual):
+    gains, fixed = excitation
     data = bytearray()
     for i, index in enumerate(values):
         bits = f"{i%16:04b}{int(residual)}000001" + "0"*9 + "10"
@@ -43,12 +54,34 @@ def pcm(values, gains=None, flags=0, fixed=None, residual=False):
             else:
                 bits += "01" if residual else f"{index:0{width}b}01"
                 first = i*6+j*2
-                for k in (first, first+1):
-                    bits += f"{fixed[0][k]:08b}{fixed[1][k]:06b}"
+                bits += _fixed_pair(fixed, first)
         data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
-    body = b"WAVEfmt " + pack("<I", len(fmt)) + fmt + b"data" + pack("<I", len(data)) + data
+    return data
+
+
+def pcm(values, gains=None, flags=0, fixed=None):
+    data = _packets(values, flags, (gains, fixed), False)
+    return _decode(values, _format(flags), data)
+
+
+def residual_pcm(values, flags, fixed):
+    data = _packets(values, flags, (None, fixed), True)
+    return _decode(values, _format(flags), data)
+
+
+def _decode(values, fmt, data):
+    body = (
+        b"WAVEfmt "
+        + pack("<I", len(fmt))
+        + fmt
+        + b"data"
+        + pack("<I", len(data))
+        + data
+    )
     wav = b"RIFF" + pack("<I", len(body)) + body
-    output = sp.check_output("ffmpeg -v error -xerror -i - -f f32le -".split(), input=wav)
+    output = sp.check_output(
+        "ffmpeg -v error -xerror -i - -f f32le -".split(), input=wav
+    )
     assert len(output) == len(values)*480*4
     return np.frombuffer(output, "<f4").astype(float)
 
@@ -97,22 +130,30 @@ def infer(values, flags=0):
     return np.array(out)
 
 
-def spectral(wide):
-    order, width, size, flags = (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
-    v = np.random.default_rng(9876).integers(0, 1 << width, 12000)
-    obs = infer(v, flags)
+def _spectral_matrix(v, wide, size):
     if wide:
         cols = [v >> 26, 256+((v >> 20)&63), 320+((v >> 13)&127),
                 448+((v >> 7)&63), 512+(v&127)]
     else:
         cols = [v >> 16, 256+((v >> 10)&63), 320+((v >> 5)&31), 352+(v&31)]
-    design = ss.csr_matrix((np.ones(len(v)*len(cols)),
-                            (np.repeat(np.arange(len(v)), len(cols)),
-                             np.stack(cols, axis=1).flatten())), shape=(len(v), size))
+    design = ss.csr_matrix(
+        (
+            np.ones(len(v) * len(cols)),
+            (
+                np.repeat(np.arange(len(v)), len(cols)),
+                np.stack(cols, axis=1).flatten(),
+            ),
+        ),
+        shape=(len(v), size),
+    )
+    return design
+
+
+def _spectral_book(order, wide, obs, design):
     book = []
     for j in range(order):
         # Exclude enforced minimum gaps and reserve 1000 indices for validation.
-        valid = np.arange(len(v)) < len(v)-1000
+        valid = np.arange(len(obs)) < len(obs)-1000
         if j > 0:
             valid &= obs[:, j]-obs[:, j-1] > np.pi/80+1e-5
         if wide and j == 0:
@@ -124,6 +165,17 @@ def spectral(wide):
             valid &= abs(obs[:, j]-design@c) < threshold
         book.append(c)
     book = np.stack(book).T
+    return book
+
+
+def spectral(wide):
+    order, width, size, flags = (
+        (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
+    )
+    v = np.random.default_rng(9876).integers(0, 1 << width, 12000)
+    obs = infer(v, flags)
+    design = _spectral_matrix(v, wide, size)
+    book = _spectral_book(order, wide, obs, design)
     pred = design@book
     n = 256 if wide else 120
     shift = np.median(infer(v[:n], flags | 16384)-pred[:n], axis=0)
@@ -135,6 +187,26 @@ def spectral(wide):
     assert error < 1e-5
 
     return book, shift
+
+
+def _window_positions(frames):
+    tree = cKDTree(frames[:, :6])
+    representatives = {
+        min(xs) for xs in tree.query_ball_point(frames[:, :6], 1e-4)
+    }
+    assert len(representatives) == 840
+    following = {}
+    for i in representatives:
+        candidates = tree.query_ball_point(frames[i, 1:7], 1e-4)
+        if candidates:
+            following[i] = min(candidates)
+    start, = representatives.difference(following.values())
+    positions = np.full(len(frames), -1)
+    for offset in range(840):
+        positions[tree.query_ball_point(frames[start, :6], 1e-4)] = offset
+        start = following.get(start)
+    assert start is None and positions.min() == 0
+    return positions
 
 
 def fit():
@@ -151,22 +223,11 @@ def fit():
     coeff, b = excitation(4000)
     frames = np.convolve(b, coeff)[160:len(b)].reshape(-1, 160)
     frames /= np.std(e[160:])
-    tree = cKDTree(frames[:, :6])
-    representatives = {min(xs) for xs in tree.query_ball_point(frames[:, :6], 1e-4)}
-    assert len(representatives) == 840
-    following = {}
-    for i in representatives:
-        candidates = tree.query_ball_point(frames[i, 1:7], 1e-4)
-        if candidates:
-            following[i] = min(candidates)
-    start, = representatives.difference(following.values())
-    positions = np.full(len(frames), -1)
-    for offset in range(840):
-        positions[tree.query_ball_point(frames[start, :6], 1e-4)] = offset
-        start = following.get(start)
-    assert start is None and positions.min() == 0
+    positions = _window_positions(frames)
     taps = positions[:, None] + np.arange(160)
-    shape = np.bincount(taps.ravel(), frames.ravel()) / np.bincount(taps.ravel())
+    shape = np.bincount(taps.ravel(), frames.ravel()) / np.bincount(
+        taps.ravel()
+    )
     assert len(shape) == 999 and np.std(frames-shape[taps]) < 1e-5
     return gains, shape
 
@@ -178,11 +239,19 @@ def comfort_table(noise):
     print("];")
 
 
-def tables(co,shift,gains,noise,wide,offset):
+def tables(narrow, excitation_model, broadband):
+    co, shift = narrow
+    gains, noise = excitation_model
+    wide, offset = broadband
+
     def row(values):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
-    print("// Estimated from synthetic WMA Voice probes by tests/voice_calibration.py")
-    print("#[rustfmt::skip]\nconst BOOK: [[f64; 10]; 384] = [")
+
+    print(
+        "// Estimated from synthetic WMA Voice probes by "
+        "tests/voice_calibration.py"
+    )
+    print("#[rustfmt::skip]\nstatic BOOK: [[f64; 10]; 384] = [")
     for r in co:
         print("    "+row(r)+",")
     print("];")
@@ -192,7 +261,7 @@ def tables(co,shift,gains,noise,wide,offset):
         print("    "+row(gains[i:i+8])[1:-1]+",")
     print("];")
     comfort_table(noise)
-    print("#[rustfmt::skip]\nconst WIDE: [[f64; 16]; 640] = [")
+    print("#[rustfmt::skip]\nstatic WIDE: [[f64; 16]; 640] = [")
     for r in wide:
         print("    "+row(r)+",")
     print("];")
@@ -209,7 +278,9 @@ def fixed_tables():
         return np.convolve(data, coeff)[:len(data)].reshape(-1, 80)[2:]
     windows = residual(offsets, np.full(len(offsets), 32))
     taps = offsets[2:, None] + np.arange(80)
-    shape = np.bincount(taps.ravel(), windows.ravel()) / np.bincount(taps.ravel())
+    shape = np.bincount(taps.ravel(), windows.ravel()) / np.bincount(
+        taps.ravel()
+    )
     assert np.std(windows-shape[taps]) < 1e-7
     levels = np.arange(1032) % 64
     measured = residual(np.zeros(len(levels), dtype=int), levels)
@@ -229,23 +300,33 @@ def generate(comfort_only):
     if comfort_only:
         comfort_table(fit()[1])
         return
-    tables(*spectral(False), *fit(), *spectral(True))
+    tables(spectral(False), fit(), spectral(True))
     fixed_tables()
 
 
 GENERATED = Path(__file__).resolve().parents[1] / "src" / "generated"
 
 
-def check_tables(generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10):
-    def parse(text):
-        arrays = re.findall(r"const (\w+): [^=]+ = (\[.*?\]);", text, re.S)
-        parsed = {name: np.asarray(ast.literal_eval(body)) for name, body in arrays}
-        if len(parsed) != len(arrays):
-            raise ValueError("duplicate constant in WMA Voice calibration")
-        return parsed
+class Tolerances(NamedTuple):
+    relative: float = 2e-9
+    absolute: float = 2e-10
 
-    actual = parse(generated)
-    expected = parse(source)
+
+def _parse_tables(text):
+    arrays = re.findall(
+        r"(?:const|static) (\w+): [^=]+ = (\[.*?\]);", text, re.S
+    )
+    parsed = {
+        name: np.asarray(ast.literal_eval(body)) for name, body in arrays
+    }
+    if len(parsed) != len(arrays):
+        raise ValueError("duplicate constant in WMA Voice calibration")
+    return parsed
+
+
+def check_tables(generated, source, comfort_only=False, limits=Tolerances()):
+    actual = _parse_tables(generated)
+    expected = _parse_tables(source)
     names = {"COMFORT"} if comfort_only else set(expected)
     if not names or set(actual) != names:
         raise ValueError(f"unexpected tables {set(actual) ^ names}")
@@ -255,11 +336,19 @@ def check_tables(generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10
             raise ValueError(f"invalid coefficients for {name}")
         # Rounding in different least-squares implementations can move
         # estimates across a last-digit boundary in the printed tables.
-        np.testing.assert_allclose(values, reference, atol=atol, rtol=rtol, err_msg=name)
-        print(name, values.size, "maximum absolute difference", np.max(abs(values-reference)))
+        np.testing.assert_allclose(
+            values, reference, atol=limits.absolute, rtol=limits.relative,
+            err_msg=name,
+        )
+        print(
+            name,
+            values.size,
+            "maximum absolute difference",
+            np.max(abs(values - reference)),
+        )
 
 
-def run_calibration(description, generate, table, *, rtol=2e-9, atol=2e-10):
+def run_calibration(description, generate, table, limits=Tolerances()):
     """Print one bank or regenerate it in memory and check its coefficients."""
     parser = argparse.ArgumentParser(description=description)
     if table == "tables":
@@ -274,7 +363,7 @@ def run_calibration(description, generate, table, *, rtol=2e-9, atol=2e-10):
         generate(*options)
     path = GENERATED / f"wmavoice_{table}.rs"
     source = path.read_text(encoding="utf-8")
-    check_tables(output.getvalue(), source, *options, rtol=rtol, atol=atol)
+    check_tables(output.getvalue(), source, *options, limits=limits)
 
 
 if __name__ == "__main__":

@@ -77,26 +77,27 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
                     2 - self.bin(17)
                 }
             }
-            Kind::B => {
-                let n = self.around(|i| self.motion.kind[i] & DIRECT == 0);
-                if self.bin(27 + n) == 0 {
-                    return 0;
-                }
-                if self.bin(30) == 0 {
-                    return 1 + self.bin(32);
-                }
-                let mut v = self.bin(31);
-                for _ in 0..3 {
-                    v = 2 * v + self.bin(32)
-                }
-                match v {
-                    0..=7 => 3 + v,
-                    13 => 23 + self.intra_type(32),
-                    14 => 11,
-                    15 => 22,
-                    _ => 2 * v + self.bin(32) - 4,
-                }
-            }
+            Kind::B => self.b_type(),
+        }
+    }
+    fn b_type(&mut self) -> u32 {
+        let n = self.around(|i| self.motion.kind[i] & DIRECT == 0);
+        if self.bin(27 + n) == 0 {
+            return 0;
+        }
+        if self.bin(30) == 0 {
+            return 1 + self.bin(32);
+        }
+        let mut v = self.bin(31);
+        for _ in 0..3 {
+            v = 2 * v + self.bin(32)
+        }
+        match v {
+            0..=7 => 3 + v,
+            13 => 23 + self.intra_type(32),
+            14 => 11,
+            15 => 22,
+            _ => 2 * v + self.bin(32) - 4,
         }
     }
     /// Sub-macroblock type, tables 7-17 and 7-18.
@@ -129,23 +130,7 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
         v += 2 * self.bin(39);
         v + self.bin(39)
     }
-    /// Reference index of an 8x8 block. `own` holds the indices and direct
-    /// blocks already known in this macroblock.
-    pub(super) fn ref_index(
-        &mut self,
-        l: usize,
-        k: usize,
-        count: usize,
-        known: &[i8; 4],
-    ) -> Option<i8> {
-        if count < 2 {
-            return Some(0);
-        }
-        if !self.i.pps.cabac {
-            let r = &mut self.r[0];
-            let v = if count == 2 { 1 - r.get(1) } else { r.ue() };
-            return ((v as usize) < count).then_some(v as i8);
-        }
+    fn ref_context(&self, l: usize, k: usize, known: &[i8; 4]) -> usize {
         let outer = |mb: usize, b: usize| {
             let far = !self.s.field && self.motion.kind[mb] & FIELD != 0;
             self.grid.direct[mb] >> b & 1 == 0 && self.motion.refs[l][mb][b] >> far as u32 > 0
@@ -163,7 +148,26 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
         } else {
             self.s.top.is_some_and(|m| outer(m, 2 + k))
         };
-        let mut c = 54 + left as usize + 2 * top as usize;
+        54 + left as usize + 2 * top as usize
+    }
+    /// Reference index of an 8x8 block. `known` holds the indices and direct
+    /// blocks already known in this macroblock.
+    pub(super) fn ref_index(
+        &mut self,
+        l: usize,
+        k: usize,
+        count: usize,
+        known: &[i8; 4],
+    ) -> Option<i8> {
+        if count < 2 {
+            return Some(0);
+        }
+        if !self.i.pps.cabac {
+            let r = &mut self.r[0];
+            let v = if count == 2 { 1 - r.get(1) } else { r.ue() };
+            return ((v as usize) < count).then_some(v as i8);
+        }
+        let mut c = self.ref_context(l, k, known);
         let mut v = 0;
         while self.bin(c) != 0 {
             c = 58 + (v > 0) as usize;
@@ -195,6 +199,24 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             }
             .map(|&v| v as usize);
         }
+        let mut v = self.luma_pattern();
+        if matches!(self.format, 1 | 2) {
+            let near = |n: u16, k: usize| {
+                let left = self
+                    .s
+                    .left
+                    .is_some_and(|m| self.grid.cbp[m[0]] >> 4 & 3 >= n);
+                let top = self.s.top.is_some_and(|m| self.grid.cbp[m] >> 4 & 3 >= n);
+                k + left as usize + 2 * top as usize
+            };
+            let (first, second) = (near(1, 77), near(2, 81));
+            if self.bin(first) != 0 {
+                v += 16 << self.bin(second)
+            }
+        }
+        Some(v)
+    }
+    fn luma_pattern(&mut self) -> usize {
         // Unavailable neighbours count as coded luma without chroma.
         let l: [usize; 2] = match self.s.left {
             Some(m) => std::array::from_fn(|y| {
@@ -214,21 +236,7 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             let b = if i < 2 { t >> i & 1 } else { v >> (i - 2) & 1 };
             v |= (self.bin(76 - a - 2 * b) as usize) << i
         }
-        if matches!(self.format, 1 | 2) {
-            let near = |n: u16, k: usize| {
-                let left = self
-                    .s
-                    .left
-                    .is_some_and(|m| self.grid.cbp[m[0]] >> 4 & 3 >= n);
-                let top = self.s.top.is_some_and(|m| self.grid.cbp[m] >> 4 & 3 >= n);
-                k + left as usize + 2 * top as usize
-            };
-            let (first, second) = (near(1, 77), near(2, 81));
-            if self.bin(first) != 0 {
-                v += 16 << self.bin(second)
-            }
-        }
-        Some(v)
+        v
     }
     pub(super) fn quantizer(&mut self) -> Fault {
         let limit = 52 + self.bias[0];

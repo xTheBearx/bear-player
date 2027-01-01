@@ -61,7 +61,13 @@ impl Adaptive {
             }
         }
     }
-    pub fn update(&mut self, index: usize, order: Option<usize>, w: usize, h: usize, src: &[u8]) {
+    pub fn update(
+        &mut self,
+        index: usize,
+        order: Option<usize>,
+        (w, h): (usize, usize),
+        src: &[u8],
+    ) {
         let Some(keep) = order.filter(|_| self.mode != 1) else {
             self.reset();
             return;
@@ -79,9 +85,15 @@ impl Adaptive {
             self.last = Some(index);
             return;
         }
-        let luma = |data: &[u8], i: usize| {
-            (77 * data[i] as i32 + 150 * data[i + 1] as i32 + 29 * data[i + 2] as i32) >> 8
-        };
+
+        self.refine(src, (w, h), keep, temporal);
+        self.previous.clear();
+        self.previous.extend_from_slice(src);
+        self.last = Some(index);
+    }
+
+    fn refine(&mut self, src: &[u8], (w, h): (usize, usize), keep: usize, temporal: bool) {
+        let stride = 3 * w;
         for y in (1 + keep..h.saturating_sub(1)).step_by(2) {
             for x in 0..w {
                 let i = y * stride + x * 3;
@@ -100,27 +112,30 @@ impl Adaptive {
                 {
                     continue;
                 }
-                let mut pair = (a, b);
-                let mut score = (up - down).abs();
-                if x > 0 && x + 1 < w {
-                    for (u, d) in [(a - 3, b + 3), (a + 3, b - 3)] {
-                        let cost = (luma(src, u) - luma(src, d)).abs() + 4;
-                        if cost < score {
-                            score = cost;
-                            pair = (u, d)
-                        }
-                    }
-                }
+                let pair = best_pair(src, (a, b), (up - down).abs(), x > 0 && x + 1 < w);
                 for j in 0..3 {
                     self.output[i + j] =
-                        ((src[pair.0 + j] as u16 + src[pair.1 + j] as u16 + 1) / 2) as u8;
+                        (src[pair.0 + j] as u16 + src[pair.1 + j] as u16).div_ceil(2) as u8;
                 }
             }
         }
-        self.previous.clear();
-        self.previous.extend_from_slice(src);
-        self.last = Some(index);
     }
+}
+fn luma(data: &[u8], i: usize) -> i32 {
+    (77 * data[i] as i32 + 150 * data[i + 1] as i32 + 29 * data[i + 2] as i32) >> 8
+}
+fn best_pair(src: &[u8], (a, b): (usize, usize), mut score: i32, diagonal: bool) -> (usize, usize) {
+    let mut pair = (a, b);
+    if diagonal {
+        for (u, d) in [(a - 3, b + 3), (a + 3, b - 3)] {
+            let cost = (luma(src, u) - luma(src, d)).abs() + 4;
+            if cost < score {
+                score = cost;
+                pair = (u, d)
+            }
+        }
+    }
+    pair
 }
 
 #[test]
@@ -131,12 +146,12 @@ fn motion_and_static_detail() {
             .flat_map(|row| [if row % 2 == keep { 20 } else { 200 }; 12])
             .collect();
         d.reset();
-        d.update(0, Some(keep), 4, 8, &[20; 96]);
-        d.update(1, Some(keep), 4, 8, &raw);
+        d.update(0, Some(keep), (4, 8), &[20; 96]);
+        d.update(1, Some(keep), (4, 8), &raw);
         assert!(d.pixels(&raw)[12..84].iter().all(|&v| v == 20));
-        d.update(2, Some(keep), 4, 8, &raw);
+        d.update(2, Some(keep), (4, 8), &raw);
         assert_eq!(d.pixels(&raw), raw);
-        d.update(3, None, 4, 8, &raw);
+        d.update(3, None, (4, 8), &raw);
         assert_eq!(d.pixels(&raw), raw);
     }
 }
@@ -147,9 +162,20 @@ fn bob_and_blend() {
     let raw = [0, 0, 0, 200, 200, 200, 0, 0, 0];
     d.cycle();
     d.cycle();
-    d.update(0, Some(0), 1, 3, &raw);
+    d.update(0, Some(0), (1, 3), &raw);
     assert_eq!(d.output, [0; 9]);
     d.cycle();
-    d.update(0, Some(0), 1, 3, &raw);
+    d.update(0, Some(0), (1, 3), &raw);
     assert_eq!(d.output, [100; 9]);
+}
+
+#[test]
+fn combing_uses_the_closest_diagonal_without_crossing_image_edges() {
+    let raw: Vec<_> = [15, 90, 90, 220, 220, 220, 90, 120, 15]
+        .into_iter()
+        .flat_map(|v| [v; 3])
+        .collect();
+    let mut d = Adaptive::default();
+    d.update(0, Some(0), (3, 3), &raw);
+    assert_eq!(&d.output[9..18], &[53, 53, 53, 15, 15, 15, 53, 53, 53]);
 }

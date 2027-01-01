@@ -41,11 +41,24 @@ pub struct Canvas {
 }
 impl Canvas {
     pub const NONE: u16 = u16::MAX;
-    pub fn new(s: &Sequence, p: &Parameters, old: Option<Self>) -> Self {
-        let cols = p.w.div_ceil(4);
-        let cells = cols * p.h.div_ceil(4);
-        let ctbs = p.w.div_ceil(1 << s.ctb);
-        let blocks = ctbs * p.h.div_ceil(1 << s.ctb);
+    fn allocate(count: usize, cells: usize, size: impl Fn(usize) -> (usize, usize)) -> Self {
+        Self {
+            planes: (0..count)
+                .map(|i| {
+                    let (w, h) = size(i);
+                    Plane {
+                        data: vec![0; w * h],
+                        stride: w,
+                        w,
+                        h,
+                    }
+                })
+                .collect(),
+            motion: vec![Motion::INTRA; cells],
+            ..Self::default()
+        }
+    }
+    fn storage(s: &Sequence, p: &Parameters, old: Option<Self>, cells: usize) -> Self {
         let (dx, dy) = s.sub();
         let count = s.planes();
         let size = |i: usize| {
@@ -56,29 +69,22 @@ impl Canvas {
             }
         };
         // Every cell is written before it is read, except the block tables.
-        let mut c = match old {
+        match old {
             Some(c)
                 if c.planes.len() == count
                     && (0..count).all(|i| (c.planes[i].w, c.planes[i].h) == size(i)) =>
             {
                 c
             }
-            _ => Self {
-                planes: (0..count)
-                    .map(|i| {
-                        let (w, h) = size(i);
-                        Plane {
-                            data: vec![0; w * h],
-                            stride: w,
-                            w,
-                            h,
-                        }
-                    })
-                    .collect(),
-                motion: vec![Motion::INTRA; cells],
-                ..Self::default()
-            },
-        };
+            _ => Self::allocate(count, cells, size),
+        }
+    }
+    pub fn new(s: &Sequence, p: &Parameters, old: Option<Self>) -> Self {
+        let cols = p.w.div_ceil(4);
+        let cells = cols * p.h.div_ceil(4);
+        let ctbs = p.w.div_ceil(1 << s.ctb);
+        let blocks = ctbs * p.h.div_ceil(1 << s.ctb);
+        let mut c = Self::storage(s, p, old, cells);
         c.depth = s.depth;
         c.cols = cols;
         c.ctbs = ctbs;

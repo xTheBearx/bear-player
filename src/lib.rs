@@ -1,3 +1,9 @@
+//! Local media decoding, playback, repair and inspection for Bear Player.
+//!
+//! Use [`Media::decode`] for complete bytes, [`Media::open`] for a local file
+//! or [`Media::playback`] for a source that can benefit from on-demand reads.
+//! Decoding runs in the caller's process. The desktop application manages its
+//! own worker isolation. Playback times are in seconds unless stated otherwise.
 // Whoever reads files must not be able to overwrite memory. Only the modules
 // marked below may do without the checks of the compiler.
 #![deny(unsafe_code)]
@@ -9,9 +15,13 @@ mod alac;
 mod asf;
 pub mod av1;
 mod avc;
+mod binary;
+/// External PGS and VobSub bitmap subtitles and their display geometry.
 pub mod bitmap;
+use binary::{LIMIT, be, le, short, wave_format};
 mod bits;
 mod camera;
+/// Chapter times and titles from containers and text sidecars.
 pub mod chapters;
 mod codec;
 #[cfg(test)]
@@ -35,6 +45,7 @@ pub use movie::quick::Facts;
 mod dts;
 #[doc(hidden)]
 pub use pool::decoding_threads;
+/// DVD title paths, menu pictures and navigation for local DVD folders.
 pub mod dvd;
 mod ffv1;
 mod flac;
@@ -61,7 +72,7 @@ mod vp6;
 mod vp8;
 mod vp9;
 mod vvc;
-pub use index::{open_interruptible, set_index_directory};
+pub use index::set_index_directory;
 mod mc;
 mod mdct;
 mod mix;
@@ -70,6 +81,7 @@ mod mp2;
 mod mp3;
 mod mpeg;
 mod mpeg4;
+/// Network streams, temporary downloads and transfer settings.
 pub mod network;
 mod opus;
 mod packets;
@@ -98,6 +110,7 @@ pub mod surround;
 use surround::{Full, Pcm};
 #[allow(unsafe_code)]
 pub mod system;
+/// Caption text, file extensions and playlist parsing.
 pub mod text;
 mod theora;
 mod timing;
@@ -128,27 +141,49 @@ mod wmapro;
 mod wmavoice;
 mod wmv;
 pub use timing::Timeline;
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct BlockInfo {
-    pub qp: i16,
-    pub motion: [Option<[i32; 2]>; 2],
-    pub large: bool,
+mod inspection;
+pub use inspection::{BlockInfo, FrameInfo};
+
+/// Open a playback source with a zero-based audio track and a shared
+/// cancellation flag. Setting the flag requests cancellation at the next
+/// checkpoint. Open, decoding and cancellation failures return a message.
+pub fn open_interruptible(
+    path: &std::path::Path,
+    track: usize,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Media, String> {
+    index::interruptible(cancel, || {
+        if !network::remote(path) {
+            // A title of a disc seems to lie in the file of its tables.
+            let table = path.parent().filter(|p| p.is_file());
+            system::open(table.unwrap_or(path)).map_err(|e| e.to_string())?;
+        }
+        Media::playback_soon(path, track)
+    })
 }
-#[derive(Clone, Debug)]
-pub struct FrameInfo {
-    pub kind: &'static str,
-    pub bytes: usize,
-    pub depth: usize,
-    pub cols: usize,
-    pub crop: [usize; 2],
-    pub blocks: Vec<BlockInfo>,
+
+#[test]
+fn cancellation_is_scoped() {
+    use std::path::Path;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let err = open_interruptible(Path::new("missing"), 0, Arc::new(AtomicBool::new(true)))
+        .err()
+        .unwrap();
+    assert_eq!(err, "Open cancelled");
+    assert!(index::active().is_some());
 }
+
+/// Decoded media and its playback state. Streaming sources can retain open
+/// files and decoders. Use the playback methods to load data beyond the
+/// buffered frames and samples.
 pub struct Media {
+    /// Shared inspection data when the decoder provides it for the picture.
     pub info: Option<std::sync::Arc<FrameInfo>>,
     capture_info: bool,
     movie: Option<Box<movie::Movie>>,
     stream: Option<stream::Stream>,
     origin: usize,
+    /// Audio sample frames per second.
     pub rate: u32,
     signal: color::Signal,
     /// Depth, sample layout and colours of the last picture.
@@ -157,80 +192,34 @@ pub struct Media {
     card: color::Card,
     /// A graphics card may decode.
     hardware: codec::Hardware,
+    /// Buffered PCM frames, indexed relative to [`Self::origin`].
     pub samples: Pcm,
+    /// First displayed field for interlaced content. Zero is top, one is
+    /// bottom. Absent for progressive or unspecified order.
     pub first_field: Option<usize>,
+    /// Buffered picture bytes in presentation order. The active output mode
+    /// determines whether a picture uses RGB or native planes.
     pub frames: Vec<Vec<u8>>,
     /// Still or animated image data for the first RGB frame.
     pub photo: Option<Photo>,
     photos: photos::State,
+    /// Displayed picture width in pixels.
     pub w: usize,
+    /// Displayed picture height in pixels.
     pub h: usize,
     /// Width of a pixel over its height, or 0 if unknown.
     pub(crate) pixel: f64,
+    /// Nominal frames per second. Use [`Self::timeline`] for variable timing.
     pub fps: f64,
+    /// Presentation timing for converting picture indices to seconds.
     pub timeline: Timeline,
     recovery: bool,
+    /// Audio or video decoding failures concealed during recovery.
     pub recovered: u64,
     rtp: Option<Box<rtp::Stream>>,
     radio: Option<Box<network::Radio>>,
     hls: Option<network::hls::Live>,
     temporary: Option<network::Temp>,
-}
-const LIMIT: usize = 512 * 1024 * 1024;
-fn le(b: &[u8], p: usize) -> Option<usize> {
-    Some(u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
-}
-fn be(b: &[u8], p: usize) -> Option<usize> {
-    Some(u32::from_be_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
-}
-// WAVEFORMATEXTENSIBLE wraps the codec tag in a subtype GUID. Keep
-// codec-specific bytes after the 22-byte extension, including WMA flags.
-fn wave_format(f: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
-    if short(f, 0)? != 0xfffe {
-        return Some(std::borrow::Cow::Borrowed(f));
-    }
-    let extra = short(f, 16)?.checked_sub(22)?;
-    if f.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] {
-        return None;
-    }
-    let mut fmt = f[..18].to_vec();
-    fmt[..2].copy_from_slice(&f[24..26]);
-    fmt[16..18].copy_from_slice(&(extra as u16).to_le_bytes());
-    fmt.extend_from_slice(f.get(40..40 + extra)?);
-    Some(std::borrow::Cow::Owned(fmt))
-}
-
-#[test]
-fn extended_wave_subtype_preserves_private_data() {
-    let mut header = [0u8; 58];
-    header[..2].copy_from_slice(&0xfffeu16.to_le_bytes());
-    header[16] = 40;
-    header[24..40].copy_from_slice(&[98, 1, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
-    header[54] = 64;
-    let f = wave_format(&header).unwrap();
-    assert_eq!(short(&f, 0), Some(0x162));
-    assert_eq!(short(&f, 16), Some(18));
-    assert_eq!(f[18..], header[40..]);
-    for n in 2..header.len() {
-        assert!(wave_format(&header[..n]).is_none());
-    }
-    header[16] = 21;
-    assert!(wave_format(&header).is_none());
-    header[16] = 40;
-    header[39] ^= 1;
-    assert!(wave_format(&header).is_none());
-}
-
-fn short(b: &[u8], p: usize) -> Option<usize> {
-    Some(u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
-}
-fn chunks(mut b: &[u8], big: bool) -> impl Iterator<Item = (&[u8], &[u8])> {
-    std::iter::from_fn(move || {
-        let n = if big { be(b, 4)? } else { le(b, 4)? };
-        let pair = (&b[..4], b.get(8..8 + n)?);
-        b = b.get(8 + n + n % 2..).unwrap_or_default();
-        Some(pair)
-    })
 }
 impl Default for Media {
     fn default() -> Self {
@@ -269,6 +258,8 @@ impl Media {
     pub fn enable_recovery(&mut self) {
         self.recovery = true;
     }
+    /// Return the duration in seconds inferred from the source or the longest
+    /// buffered track. A live source may only describe its current segment.
     pub fn duration(&self) -> f64 {
         if let Some(movie) = &self.movie {
             return movie.duration(self);
@@ -279,6 +270,9 @@ impl Media {
         (self.samples.len() as f64 / self.rate as f64)
             .max(self.timeline.duration(self.frames.len(), self.fps))
     }
+    /// Open a local file, reading files up to 512 MiB into memory and using
+    /// on-demand playback for larger inputs. Returns an error message on read
+    /// failure or unsupported or damaged media.
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
         if path.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64) {
             return Self::playback(path);
@@ -317,6 +311,8 @@ impl Media {
             }
         })
     }
+    /// Decode complete bytes into owned media using content detection. Returns
+    /// `None` when the format is unknown or the decoder rejects the input.
     pub fn decode(b: &[u8]) -> Option<Self> {
         Self::decode_file(b, false)
     }
@@ -404,25 +400,5 @@ impl Media {
                 format.decode(d, &mut self.samples)
             }
         }
-    }
-    /// Append interleaved PCM in the usual channel order.
-    fn pcm(
-        &mut self,
-        data: &[u8],
-        r: usize,
-        c: usize,
-        bits: usize,
-        tag: usize,
-        big: bool,
-    ) -> Option<()> {
-        if !(1..=64).contains(&c) {
-            return None;
-        }
-        let format = pcm::Format::new(r, bits, tag, big, &mix::mask_order(0, c))?;
-        if !data.len().is_multiple_of(format.stride) {
-            return None;
-        }
-        self.rate = r as u32;
-        format.decode(data, &mut self.samples)
     }
 }

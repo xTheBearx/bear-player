@@ -76,45 +76,47 @@ fn odd(table: &[i32], x: &[i32], y: &mut [i32]) {
         y[2 * h - 1 - i] = x[i] - v
     }
 }
-/// Half of an inverse modified cosine transform of 32 or 64 lines.
-fn transform<const N: usize>(input: &[i32; N], out: &mut [i32], bounded: bool) {
-    let mut x = *input;
-    let mut y = [0; N];
+fn headroom(x: &mut [i32]) -> u32 {
     // Loud lines give up two bits.
     let sum: u32 = x.iter().map(|v| v.unsigned_abs()).sum();
     let shift = if sum > 1 << 22 { 2 } else { 0 };
     if shift > 0 {
-        for v in &mut x {
+        for v in x {
             *v = (*v + 2) >> shift
         }
     }
+    shift
+}
+
+fn split_block(x: &[i32], y: &mut [i32], first: bool) {
+    let h = x.len() / 2;
+    let (a, b) = y.split_at_mut(h);
+    for i in 0..h {
+        // Only the first part goes on as an even one.
+        let before = if i > 0 { x[2 * i - 1] } else { 0 };
+        (a[i], b[i]) = if first {
+            (x[2 * i] + x[2 * i + 1], before + x[2 * i])
+        } else {
+            (x[2 * i], before + x[2 * i + 1])
+        }
+    }
+}
+
+fn split_lines<const N: usize>(x: &mut [i32; N], y: &mut [i32; N]) {
     let mut size = N;
     while size > 8 {
         let h = size / 2;
         for (k, (x, y)) in x.chunks(size).zip(y.chunks_mut(size)).enumerate() {
-            let (a, b) = y.split_at_mut(h);
-            for i in 0..h {
-                // Only the first part goes on as an even one.
-                let before = if i > 0 { x[2 * i - 1] } else { 0 };
-                (a[i], b[i]) = if k == 0 {
-                    (x[2 * i] + x[2 * i + 1], before + x[2 * i])
-                } else {
-                    (x[2 * i], before + x[2 * i + 1])
-                }
-            }
+            split_block(x, y, k == 0);
         }
-        limit(&mut y);
-        std::mem::swap(&mut x, &mut y);
+        limit(y);
+        std::mem::swap(x, y);
         size = h
     }
-    for (k, (x, y)) in x.chunks(8).zip(y.chunks_mut(8)).enumerate() {
-        for (row, y) in KERNELS[k.min(1)].iter().zip(y) {
-            let sum = row.iter().zip(x).map(|(&a, &b)| a as i64 * b as i64).sum();
-            *y = round(sum, 23)
-        }
-    }
-    limit(&mut y);
-    std::mem::swap(&mut x, &mut y);
+}
+
+fn merge_lines<const N: usize>(x: &mut [i32; N], y: &mut [i32; N]) {
+    let mut size = 8;
     while size * 2 < N {
         size *= 2;
         let (first, second): (&[i32], &[i32]) = if size == 16 {
@@ -129,9 +131,26 @@ fn transform<const N: usize>(input: &[i32; N], out: &mut [i32], bounded: bool) {
                 odd(second, x, y)
             }
         }
-        limit(&mut y);
-        std::mem::swap(&mut x, &mut y);
+        limit(y);
+        std::mem::swap(x, y);
     }
+}
+
+/// Half of an inverse modified cosine transform of 32 or 64 lines.
+fn transform<const N: usize>(input: &[i32; N], out: &mut [i32], bounded: bool) {
+    let mut x = *input;
+    let mut y = [0; N];
+    let shift = headroom(&mut x);
+    split_lines(&mut x, &mut y);
+    for (k, (x, y)) in x.chunks(8).zip(y.chunks_mut(8)).enumerate() {
+        for (row, y) in KERNELS[k.min(1)].iter().zip(y) {
+            let sum = row.iter().zip(x).map(|(&a, &b)| a as i64 * b as i64).sum();
+            *y = round(sum, 23)
+        }
+    }
+    limit(&mut y);
+    std::mem::swap(&mut x, &mut y);
+    merge_lines(&mut x, &mut y);
     even(if N == 32 { &LAST32 } else { &LAST64 }, &x, &mut y);
     let bound = |v: i32| if bounded { clip(v) } else { v };
     for v in &mut y {
@@ -171,13 +190,24 @@ impl Synthesis {
     ) {
         let bits = if N == 32 { 21 } else { 20 };
         let whole = 16 * N;
-        let h = N / 2;
         transform(input, &mut self.history[self.offset..][..N], bounded);
         let mut sums = [[0i64; 64]; 2];
         for (i, v) in self.rest[..N].iter().enumerate() {
             sums[0][i] = (*v as i64) << bits
         }
-        for (k, w) in window.chunks_exact(N).enumerate() {
+        self.window::<N>(window, &mut sums);
+        for i in 0..N {
+            let v = round(sums[0][i], bits);
+            out[i] = if bounded { clip(v) } else { v };
+            self.rest[i] = round(sums[1][i], bits)
+        }
+        self.offset = (self.offset + whole - N) % whole
+    }
+
+    fn window<const N: usize>(&self, window: &[i32], sums: &mut [[i64; 64]; 2]) {
+        let whole = 16 * N;
+        let h = N / 2;
+        for (k, w) in window.as_chunks::<N>().0.iter().enumerate() {
             // Two halves of each second block, one of them reversed.
             let at = (self.offset + k / 2 * 2 * N) % whole;
             let part = &self.history[at..at + N];
@@ -192,12 +222,6 @@ impl Synthesis {
                 sum[h + i] += w[h + i] as i64 * b as i64
             }
         }
-        for i in 0..N {
-            let v = round(sums[0][i], bits);
-            out[i] = if bounded { clip(v) } else { v };
-            self.rest[i] = round(sums[1][i], bits)
-        }
-        self.offset = (self.offset + whole - N) % whole
     }
 }
 /// Raise the rate of the low frequency channel by 64, or by 128 when `half`.
@@ -222,10 +246,20 @@ pub fn low(input: &[i32], half: bool, out: &mut [i32]) {
 }
 /// Double the rate of the low frequency channel once more.
 pub fn double(input: &[i32], last: &mut i32, out: &mut [i32]) {
-    for (&v, out) in input.iter().zip(out.chunks_exact_mut(2)) {
+    for (&v, out) in input.iter().zip(out.as_chunks_mut::<2>().0.iter_mut()) {
         let (new, old) = (v as i64, *last as i64);
         out[0] = clip(round(2097471 * new + 6291137 * old, 23));
         out[1] = clip(round(6291137 * new + 2097471 * old, 23));
         *last = v
     }
+}
+
+#[test]
+fn transform_gives_up_two_bits_only_above_the_threshold() {
+    let mut below = [(1 << 22) - 1, -1];
+    assert_eq!(headroom(&mut below), 0);
+    assert_eq!(below, [(1 << 22) - 1, -1]);
+    let mut above = [(1 << 22) - 1, -2];
+    assert_eq!(headroom(&mut above), 2);
+    assert_eq!(above, [1 << 20, 0]);
 }

@@ -87,16 +87,25 @@ fn best(mut found: Vec<(Video, Track)>, samples: &[Sample]) -> Option<Video> {
 /// Parameter sets of several files each on their own. Every sequence set
 /// goes with those that follow it.
 fn groups(codec: &Codec, sets: Vec<Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
-    let first = |s: &[u8]| sample::area(codec, s);
-    let sizes: Vec<_> = sets.iter().filter_map(|s| first(s)).collect();
-    if sizes.iter().all(|s| *s == sizes[0]) {
+    let mut sizes = sets.iter().filter_map(|s| sample::area(codec, s));
+    if sizes.next().is_none_or(|first| sizes.all(|s| s == first)) {
         return vec![sets];
     }
+    let mut out = split_sizes(codec, &sets);
+    out.truncate(16);
+    for group in &mut out {
+        shared_sets(group, codec, &sets);
+    }
+    out
+}
+
+fn split_sizes(codec: &Codec, sets: &[Vec<u8>]) -> Vec<Vec<Vec<u8>>> {
+    let first = |s: &[u8]| sample::area(codec, s);
     let video = |s: &[u8]| *codec == Codec::Hevc && s[0] >> 1 == 32;
     let mut out: Vec<Vec<Vec<u8>>> = vec![];
     let mut size = None;
     let mut waiting = vec![];
-    for s in &sets {
+    for s in sets {
         if video(s) {
             waiting.push(s.clone());
             continue;
@@ -111,17 +120,17 @@ fn groups(codec: &Codec, sets: Vec<Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
             o.push(s.clone())
         }
     }
-    // Sets that are equal in all files were kept only once.
-    let kind = |s: &Vec<u8>| s[0] & if *codec == Codec::Avc { 31 } else { 126 };
-    for o in &mut out {
-        for s in sets.iter().filter(|s| first(s).is_none()) {
-            if !o.iter().any(|v| kind(v) == kind(s)) {
-                o.push(s.clone())
-            }
+    out
+}
+
+// Parameter sets that are equal in all files were kept only once.
+fn shared_sets(group: &mut Vec<Vec<u8>>, codec: &Codec, sets: &[Vec<u8>]) {
+    let mask = if *codec == Codec::Avc { 31 } else { 126 };
+    for s in sets.iter().filter(|s| sample::area(codec, s).is_none()) {
+        if !group.iter().any(|v| v[0] & mask == s[0] & mask) {
+            group.push(s.clone());
         }
     }
-    out.truncate(16);
-    out
 }
 /// Try settings until some fit.
 pub fn video(
@@ -143,22 +152,9 @@ pub fn video(
             if found.iter().any(|f| s.fits(&f.1)) {
                 continue;
             }
-            // Notes may be left from another file, so also try without.
-            let mut lists = vec![&s.notes[..], notes];
-            lists.dedup();
-            lists.retain(|l| !l.is_empty() && !deep);
-            lists.push(&[]);
-            for notes in lists {
-                let video = match codec {
-                    Codec::Avc => avc::search(s, notes, search),
-                    _ => hevc::search(s, notes, search),
-                };
-                index::active()?;
-                if let Some(v) = video {
-                    let t = v.track()?;
-                    found.push((v, t));
-                    break;
-                }
+            if let Some(video) = search.sample(codec, s, notes)? {
+                let track = video.track()?;
+                found.push((video, track));
             }
         }
         if !found.is_empty() {
@@ -178,6 +174,25 @@ pub struct Search<'a> {
     pub report: &'a (dyn Fn(String) + Sync),
 }
 impl Search<'_> {
+    /// Notes may be from a different file. Also try without them.
+    fn sample(&self, codec: &Codec, s: &Sample, notes: &[String]) -> Option<Option<Video>> {
+        let mut lists = vec![&s.notes[..], notes];
+        lists.dedup();
+        lists.retain(|l| !l.is_empty() && !self.deep);
+        lists.push(&[]);
+        for notes in lists {
+            let video = match codec {
+                Codec::Avc => avc::search(s, notes, self),
+                _ => hevc::search(s, notes, self),
+            };
+            index::active()?;
+            if video.is_some() {
+                return Some(video);
+            }
+        }
+        Some(None)
+    }
+
     pub fn late(&self) -> bool {
         Instant::now() > self.end
     }
@@ -201,34 +216,10 @@ pub fn source(
     let mut parts = vec![];
     let mut origin = String::new();
     if let Some(v) = video {
-        let mut t = v.track()?;
-        let mut f = frames::Framer::new(&t.codec)?;
-        let base = f.prime(raw::sets(&t.codec, &t.private))?;
-        t.size = f.size;
-        let told = v.fps.or(Some(f.fps).filter(|v| (1. ..500.).contains(v)));
-        t.fps = told.unwrap_or(0.);
-        parts.push(plain(
-            t,
-            Kind::Units(Box::new(f), vec![], base),
-            told.map_or(0., |v| 1. / v),
-        ));
+        parts.push(coded_part(&v)?);
         origin = v.origin
     } else {
-        for i in &map.islands {
-            let (codec, kind) = match i.shape {
-                Shape::Jpeg => (Codec::Jpeg, Kind::Jpeg),
-                Shape::ProRes => (Codec::Other("Apple ProRes".into()), Kind::ProRes),
-                _ => continue,
-            };
-            let mut t = Track::new(codec, "");
-            let head = input.peek(i.range.start, 1 << 14);
-            (t.size, t.tag) = match kind {
-                Kind::Jpeg => (jpeg(head)?, "jpeg".into()),
-                _ => prores(head)?,
-            };
-            parts.push(plain(t, kind, 0.));
-            break;
-        }
+        independent_picture(input, map, &mut parts)?;
     }
     parts.extend(sound.map(|s| s.part()));
     super::sort(&mut parts);
@@ -238,6 +229,38 @@ pub fn source(
         bias: None,
         origin,
     })
+}
+fn independent_picture(input: &mut Input, map: &Map, parts: &mut Vec<Part>) -> Option<()> {
+    for i in &map.islands {
+        let (codec, kind) = match i.shape {
+            Shape::Jpeg => (Codec::Jpeg, Kind::Jpeg),
+            Shape::ProRes => (Codec::Other("Apple ProRes".into()), Kind::ProRes),
+            _ => continue,
+        };
+        let mut t = Track::new(codec, "");
+        let head = input.peek(i.range.start, 1 << 14);
+        (t.size, t.tag) = match kind {
+            Kind::Jpeg => (jpeg(head)?, "jpeg".into()),
+            _ => prores(head)?,
+        };
+        parts.push(plain(t, kind, 0.));
+        break;
+    }
+    Some(())
+}
+
+fn coded_part(v: &Video) -> Option<Part> {
+    let mut t = v.track()?;
+    let mut f = frames::Framer::new(&t.codec)?;
+    let base = f.prime(raw::sets(&t.codec, &t.private))?;
+    t.size = f.size;
+    let told = v.fps.or(Some(f.fps).filter(|v| (1. ..500.).contains(v)));
+    t.fps = told.unwrap_or(0.);
+    Some(plain(
+        t,
+        Kind::Units(Box::new(f), vec![], base),
+        told.map_or(0., |v| 1. / v),
+    ))
 }
 pub fn plain(track: Track, kind: Kind, step: f64) -> Part {
     Part {
@@ -297,97 +320,9 @@ pub const COMMON: [f64; 12] = [
     100.,
     20.,
 ];
-/// Choose the rates that nothing tells so that sound and pictures last equally
-/// long, and describe the tracks. Returns a rate of pictures that was assumed.
-pub fn settle(parts: &mut [Part], runs: &mut [Run]) -> Option<f64> {
-    let mut assumed = None;
-    let main = parts
-        .iter()
-        .position(|p| p.model.is_empty() && !p.track.codec.audio());
-    let sound = parts.iter().position(|p| p.track.codec.audio());
-    if let Some(v) = main {
-        let told = !parts[v].open;
-        // The longest stretch tells most.
-        let count = |p: &Part, a: u64, b: u64| -> (usize, f64) {
-            let list = p.track.packets.iter();
-            let list = list.filter(|q| (a..b).contains(&clips::place(&p.track, q)));
-            list.fold((0, 0.), |(n, t), q| (n + 1, t + q.length as f64))
-        };
-        let longest = runs
-            .iter()
-            .map(|r| &r.range)
-            .max_by_key(|r| r.end - r.start);
-        let pace = sound.zip(longest).and_then(|(s, r)| {
-            let (n, seconds) = (
-                count(&parts[v], r.start, r.end).0,
-                count(&parts[s], r.start, r.end).1,
-            );
-            (n > 20 && seconds > 0.5).then(|| (n as f64 / seconds, n))
-        });
-        let mut fps = if told { 1. / parts[v].step } else { 0. };
-        let mut factor = 1.;
-        if let (Some((pace, n)), Some(s)) = (pace, sound) {
-            // Rates of sound that would be decoded in the same way.
-            let own = parts[s].track.rate;
-            let open = parts[s].model.is_empty();
-            let others = if open {
-                sound::twins(&parts[s])
-            } else {
-                vec![own]
-            };
-            let mut best = (f64::MAX, own, pace);
-            for (k, &rate) in others.iter().enumerate() {
-                let pace = pace * rate as f64 / own as f64;
-                let list: &[f64] = if told { &[fps] } else { &COMMON };
-                for (i, &v) in list.iter().enumerate() {
-                    let off = (pace / v).ln().abs();
-                    // Rare values must fit better than usual ones.
-                    let cost = off + (i as f64 * 0.25 + k as f64) * 0.7 / n as f64;
-                    if cost < best.0 {
-                        best = (cost, rate, v)
-                    }
-                }
-            }
-            let slack = (20. / n as f64).max(0.02);
-            if best.0 < slack {
-                factor = own as f64 / best.1 as f64;
-                parts[s].track.rate = best.1;
-                fps = best.2
-            } else if !told {
-                // Pictures of a phone come when there is light enough.
-                fps = pace;
-                parts[v].uneven = true
-            }
-        }
-        if fps == 0. {
-            fps = 30.;
-            assumed = Some(fps)
-        }
-        if let Some(s) = sound {
-            parts[s].step *= factor;
-            stretch(&mut parts[s].track.packets, factor)
-        }
-        let p = &mut parts[v];
-        let factor = 1. / fps / p.step;
-        stretch(&mut p.track.packets, factor);
-        for r in runs {
-            let list = r.shown.iter_mut().map(|p| &mut p.1);
-            stretch(list, factor)
-        }
-        p.step = 1. / fps;
-        p.track.fps = fps
-    }
-    for p in parts.iter_mut().filter(|p| p.model.is_empty()) {
-        p.model = model(p).unwrap_or_default()
-    }
-    assumed
-}
-fn stretch<'a>(list: impl IntoIterator<Item = &'a mut Packet>, factor: f64) {
-    for p in list {
-        p.time *= factor;
-        p.length *= factor as f32
-    }
-}
+mod timing;
+pub use timing::settle;
+
 pub(super) fn model(p: &Part) -> Option<Vec<u8>> {
     let t = &p.track;
     Some(match t.codec {

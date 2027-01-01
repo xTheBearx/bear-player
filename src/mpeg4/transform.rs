@@ -90,49 +90,54 @@ fn xvid(c: &mut [i32; 64]) {
 }
 }
 
-fn windows(c: &mut [i32; 64]) {
+fn windows_factors(x: [i32; 8], early: u32) -> [i32; 8] {
     // Cosines times the square root of eight, with eleven bits.
     const W: [i32; 8] = [2048, 2841, 2676, 2408, 2048, 1609, 1108, 565];
-    let pass = |x: [i32; 8], early: u32, late: u32| {
-        let m = |a: usize, b: usize| W[a].wrapping_mul(x[b]);
-        let round = |v: i32| v.wrapping_add((1 << early) >> 1) >> early;
-        let even = |a: i32, b: i32| a.wrapping_add(b) >> early;
-        let a1 = round(m(1, 1).wrapping_add(m(7, 7)));
-        let a7 = round(m(7, 1).wrapping_sub(m(1, 7)));
-        let a5 = round(m(5, 5).wrapping_add(m(3, 3)));
-        let a3 = round(m(3, 5).wrapping_sub(m(5, 3)));
-        let a2 = round(m(2, 2).wrapping_add(m(6, 6)));
-        let a6 = round(m(6, 2).wrapping_sub(m(2, 6)));
-        let a0 = even(m(0, 0), m(0, 4));
-        let a4 = even(m(0, 0), -m(0, 4));
-        let half = |v: i32| v.wrapping_mul(181).wrapping_add(128) >> 8;
-        let p = a1.wrapping_sub(a5);
-        let q = a7.wrapping_sub(a3);
-        let odd = [
-            a1.wrapping_add(a5),
-            half(p.wrapping_add(q)),
-            half(p.wrapping_sub(q)),
-            a7.wrapping_add(a3),
-        ];
-        let even = [
-            a0.wrapping_add(a2),
-            a4.wrapping_add(a6),
-            a4.wrapping_sub(a6),
-            a0.wrapping_sub(a2),
-        ];
-        let mut y = [0; 8];
-        for i in 0..4 {
-            let base = even[i].wrapping_add(1 << (late - 1));
-            y[i] = base.wrapping_add(odd[i]) >> late;
-            y[7 - i] = base.wrapping_sub(odd[i]) >> late;
-        }
-        y.map(|v| v as i16 as i32)
-    };
+    let m = |a: usize, b: usize| W[a].wrapping_mul(x[b]);
+    let round = |v: i32| v.wrapping_add((1 << early) >> 1) >> early;
+    let even = |a: i32, b: i32| a.wrapping_add(b) >> early;
+    let a1 = round(m(1, 1).wrapping_add(m(7, 7)));
+    let a7 = round(m(7, 1).wrapping_sub(m(1, 7)));
+    let a5 = round(m(5, 5).wrapping_add(m(3, 3)));
+    let a3 = round(m(3, 5).wrapping_sub(m(5, 3)));
+    let a2 = round(m(2, 2).wrapping_add(m(6, 6)));
+    let a6 = round(m(6, 2).wrapping_sub(m(2, 6)));
+    let a0 = even(m(0, 0), m(0, 4));
+    let a4 = even(m(0, 0), -m(0, 4));
+
+    [a0, a1, a2, a3, a4, a5, a6, a7]
+}
+fn windows_pass(x: [i32; 8], early: u32, late: u32) -> [i32; 8] {
+    let [a0, a1, a2, a3, a4, a5, a6, a7] = windows_factors(x, early);
+    let half = |v: i32| v.wrapping_mul(181).wrapping_add(128) >> 8;
+    let p = a1.wrapping_sub(a5);
+    let q = a7.wrapping_sub(a3);
+    let odd = [
+        a1.wrapping_add(a5),
+        half(p.wrapping_add(q)),
+        half(p.wrapping_sub(q)),
+        a7.wrapping_add(a3),
+    ];
+    let even = [
+        a0.wrapping_add(a2),
+        a4.wrapping_add(a6),
+        a4.wrapping_sub(a6),
+        a0.wrapping_sub(a2),
+    ];
+    let mut y = [0; 8];
+    for i in 0..4 {
+        let base = even[i].wrapping_add(1 << (late - 1));
+        y[i] = base.wrapping_add(odd[i]) >> late;
+        y[7 - i] = base.wrapping_sub(odd[i]) >> late;
+    }
+    y.map(|v| v as i16 as i32)
+}
+fn windows(c: &mut [i32; 64]) {
     for row in c.as_chunks_mut::<8>().0 {
-        *row = pass(*row, 0, 8)
+        *row = windows_pass(*row, 0, 8)
     }
     for k in 0..8 {
-        let y = pass(std::array::from_fn(|i| c[8 * i + k]), 3, 14);
+        let y = windows_pass(std::array::from_fn(|i| c[8 * i + k]), 3, 14);
         for (i, v) in y.into_iter().enumerate() {
             c[8 * i + k] = v
         }
@@ -184,4 +189,12 @@ pub fn tall(c: &mut [i32; 64]) {
             c[8 * i + k] = v
         }
     }
+}
+
+#[test]
+fn windows_transform_keeps_negative_dc_sign() {
+    let mut c = [0; 64];
+    c[0] = -64;
+    windows(&mut c);
+    assert_eq!(c, [-8; 64]);
 }

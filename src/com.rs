@@ -58,7 +58,7 @@ pub fn good(result: i32, what: &str) -> Result<(), String> {
     Ok(())
 }
 /// Compile a program with the function `main` for a kind such as ps_3_0.
-pub fn compile(text: &str, kind: &CStr) -> Result<Object, String> {
+fn compiler() -> Result<Compile, String> {
     let name: Vec<u16> = "d3dcompiler_47.dll\0".encode_utf16().collect();
     // SAFETY: a file of the system with a documented function. The module
     // is never unloaded.
@@ -71,7 +71,13 @@ pub fn compile(text: &str, kind: &CStr) -> Result<Object, String> {
         if f.is_null() {
             return Err("Windows has no compiler for programs".into());
         }
-        let f = std::mem::transmute::<Pointer, Compile>(f);
+        Ok(std::mem::transmute::<Pointer, Compile>(f))
+    }
+}
+pub fn compile(text: &str, kind: &CStr) -> Result<Object, String> {
+    let f = compiler()?;
+    // SAFETY: D3DCompile receives live source, entry point and COM output pointers.
+    unsafe {
         let (mut code, mut errors) = (Object(null_mut()), Object(null_mut()));
         let result = f(
             text.as_ptr(),

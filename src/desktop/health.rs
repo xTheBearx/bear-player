@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 const LIMIT: Duration = Duration::from_secs(3);
 
 struct Beat {
+    log: diagnostics::Log,
     at: Instant,
     phase: &'static str,
     actions: VecDeque<&'static str>,
@@ -17,6 +18,7 @@ struct Beat {
 impl Default for Beat {
     fn default() -> Self {
         Self {
+            log: diagnostics::Log::default(),
             at: Instant::now(),
             phase: "starting",
             actions: VecDeque::new(),
@@ -32,6 +34,7 @@ impl Beat {
         if self.reported || now.duration_since(self.at) < LIMIT {
             return None;
         }
+        self.log.record("delay", self.phase);
         self.reported = true;
         self.count += 1;
         let labels = self.actions.iter().copied().collect::<Vec<_>>();
@@ -57,17 +60,21 @@ pub(crate) struct Health {
 
 impl Health {
     pub(super) fn observe(&self, path: Option<PathBuf>) {
+        self.beat.lock().unwrap().log.start(path);
         let weak = Arc::downgrade(&self.beat);
         let _ = std::thread::Builder::new()
             .name("heartbeat".into())
             .spawn(move || {
+                let mut tick = 0;
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
                     let Some(beat) = weak.upgrade() else { break };
-                    let note = beat.lock().unwrap().inspect(Instant::now());
-                    if let (Some(dir), Some(note)) = (&path, note) {
-                        let _ = fs::create_dir_all(dir);
-                        let _ = fs::write(dir.join("last-stall.txt"), note);
+                    let mut b = beat.lock().unwrap();
+                    b.inspect(Instant::now());
+                    tick += 1;
+                    if tick == 10 {
+                        b.log.record("sample", b.phase);
+                        tick = 0;
                     }
                 }
             });
@@ -85,6 +92,7 @@ impl Health {
         if beat.actions.len() == 12 {
             beat.actions.pop_front();
         }
+        beat.log.record(what, beat.phase);
         beat.actions.push_back(what);
     }
 
@@ -139,12 +147,12 @@ fn category(error: &str) -> &'static str {
 }
 
 impl Player {
-    pub(crate) fn restart_decoder(&mut self, error: &str) -> bool {
-        let stopped = error.starts_with("Isolated decoder stopped")
-            || error == "Decode worker stopped unexpectedly"
-            || error == "Decoder stopped"
-            || error == "The decoder exceeded its time limit";
-        if !stopped || self.media.as_ref().is_none_or(|m| m.live) {
+    pub(crate) fn restart_decoder(&mut self, error: &engine::Failure) -> bool {
+        if !self
+            .media
+            .as_ref()
+            .is_some_and(|m| error.restartable(m.source.live))
+        {
             return false;
         }
         let Some(path) = self.list.get(self.idx).cloned() else {
@@ -156,7 +164,7 @@ impl Player {
             self.playing = false;
             self.media = None;
             self.loader.cancel();
-            self.msg = self.ui.health.failure(error);
+            self.msg = self.ui.health.failure(&error.to_string());
             return true;
         }
         self.ui.rescue.retry = Some(self.pos);
@@ -193,6 +201,9 @@ impl Player {
             ),
             format!("UI delays over 3 s    {}", beat.count),
         ];
+        if beat.log.failed() {
+            lines.push("Diagnostics log unavailable · Retrying".into());
+        }
         lines.push(self.decoder_status());
         if let Some(m) = &self.media {
             report_playback(&mut lines, m);
@@ -217,11 +228,14 @@ impl Player {
 fn report_playback(lines: &mut Vec<String>, m: &Playback) {
     lines.push(format!(
         "{} × {} · {:.2} fps · {:.1} ms decode",
-        m.w, m.h, m.fps, m.decode_ms
+        m.source.w, m.source.h, m.source.fps, m.stats.decode_ms
     ));
-    lines.push(format!("Dropped {} · Stalls {}", m.dropped, m.stalls));
+    lines.push(format!(
+        "Dropped {} · Stalls {}",
+        m.stats.dropped, m.stats.stalls
+    ));
     #[cfg(windows)]
-    if let Some(frame) = &m.direct {
+    if let Some(frame) = &m.output.direct {
         let format = if frame.depth() == 10 { "P010" } else { "NV12" };
         lines.push(format!("Direct3D 11 shared texture · {format}"));
     }

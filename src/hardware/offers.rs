@@ -1,11 +1,11 @@
 //! Select direct or software presentation for a hardware video frame.
 
 use super::{Sheet, Surface};
-#[cfg(any(windows, target_os = "linux"))]
-use crate::DirectFrame;
 use crate::Media;
 use crate::codec::Shot;
 use crate::color::Signal;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::hardware::direct::DirectFrame;
 use crate::pool::{Crew, Ticket};
 
 type Size = (usize, usize);

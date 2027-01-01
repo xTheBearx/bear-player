@@ -5,15 +5,13 @@ use super::header::{Header, Sequence};
 use super::intra::Place;
 use super::paint::Paint;
 use super::tables::*;
-use super::warp;
-use crate::planar::Plane;
-use crate::simd::{Round, signed, signed_mut, vectorized, weigh, weigh8};
+use crate::simd::vectorized;
 use std::sync::LazyLock;
+mod motion;
 
-/// Row length of predictions and masks.
-const ROW: usize = 128;
-/// Largest reference area: twice the block size and the filter length.
-const EDGE: usize = 2 * ROW + 16;
+mod workspace;
+pub use workspace::Buffers;
+use workspace::ROW;
 
 /// Size of a reference relative to the current frame.
 #[derive(Clone, Copy, Default)]
@@ -44,25 +42,6 @@ impl Scale {
         self.x == 1 << 14 && self.y == 1 << 14
     }
 }
-pub struct Buffers {
-    pred: [[i16; ROW * ROW]; 2],
-    /// A single prediction still to be blended.
-    single: [u16; ROW * ROW],
-    mask: [u8; ROW * ROW],
-    middle: [i16; (EDGE) * ROW],
-    edge: [u16; EDGE * EDGE],
-}
-impl Default for Buffers {
-    fn default() -> Self {
-        Self {
-            pred: [[0; ROW * ROW]; 2],
-            single: [0; ROW * ROW],
-            mask: [0; ROW * ROW],
-            middle: [0; EDGE * ROW],
-            edge: [0; EDGE * EDGE],
-        }
-    }
-}
 /// Where a prediction goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum To {
@@ -79,56 +58,8 @@ struct Area {
     h: usize,
 }
 
-type Wedges = Vec<[[Vec<u8>; 16]; 2]>;
-/// Wedge masks by block size, sign and index.
-static WEDGES: LazyLock<Wedges> = LazyLock::new(|| {
-    const N: usize = 64;
-    let mut master = vec![[[0u8; N]; N]; 6];
-    for i in 0..N {
-        for j in 0..N {
-            let shift = 16 - (i / 2) as i32 - (i & 1) as i32;
-            let at = (j as i32 - shift).clamp(0, 63) as usize;
-            let v = if i & 1 == 0 {
-                WEDGE_EVEN[at]
-            } else {
-                WEDGE_ODD[at]
-            };
-            master[3][i][j] = v;
-            master[2][j][i] = v;
-            master[4][i][N - 1 - j] = 64 - v;
-            master[5][N - 1 - j][i] = 64 - v;
-            master[1][i][j] = WEDGE_VERTICAL[j];
-            master[0][j][i] = WEDGE_VERTICAL[j];
-        }
-    }
-    (0..22)
-        .map(|size| {
-            let mut out: [[Vec<u8>; 16]; 2] = Default::default();
-            if WEDGE_BITS[size] == 0 {
-                return out;
-            }
-            let (w, h) = (MI_W[size] as usize * 4, MI_H[size] as usize * 4);
-            let shape = match h.cmp(&w) {
-                std::cmp::Ordering::Greater => 0,
-                std::cmp::Ordering::Less => 1,
-                _ => 2,
-            };
-            for (i, code) in WEDGE_CODEBOOK[shape].iter().enumerate() {
-                let m = &master[code[0] as usize];
-                let x = 32 - ((code[1] as usize * w) >> 3);
-                let y = 32 - ((code[2] as usize * h) >> 3);
-                let sum: usize = m[y][x..x + w].iter().map(|&v| v as usize).sum::<usize>()
-                    + (1..h).map(|r| m[y + r][x] as usize).sum::<usize>();
-                let average = (sum + (w + h - 1) / 2) / (w + h - 1);
-                let flip = (average < 32) as usize;
-                let mask: Vec<u8> = (y..y + h).flat_map(|r| m[r][x..x + w].to_vec()).collect();
-                out[1 - flip][i] = mask.iter().map(|v| 64 - v).collect();
-                out[flip][i] = mask;
-            }
-            out
-        })
-        .collect()
-});
+mod wedges;
+use wedges::WEDGES;
 #[rustfmt::skip]
 const OVERLAP: [&[u8]; 5] = [
     &[45, 64],
@@ -158,71 +89,109 @@ fn distance_weights(first: i32, second: i32) -> [i32; 2] {
     [w[order] as i32, w[1 - order] as i32]
 }
 
+mod masks;
+impl Area {
+    fn sub(self, s: &Sequence) -> (usize, usize) {
+        if self.plane > 0 { (s.sx, s.sy) } else { (0, 0) }
+    }
+    fn overlap(self, above: bool, at: usize, step: usize, (sx, sy): (usize, usize)) -> Self {
+        let a = self;
+        if above {
+            Area {
+                x: (at * 4) >> sx,
+                w: a.w.min((step * 4) >> sx),
+                h: (a.h / 2).min(32 >> sy),
+                ..a
+            }
+        } else {
+            Area {
+                y: (at * 4) >> sy,
+                h: a.h.min((step * 4) >> sy),
+                w: (a.w / 2).min(32 >> sx),
+                ..a
+            }
+        }
+    }
+}
 impl Paint<'_> {
     pub fn predict_inter_block(&mut self) {
-        let b = &self.b;
-        let size = b.mi.size as usize;
-        let (row, col, mi, interintra) = (b.row, b.col, b.mi, b.interintra);
-        for plane in 0..1 + 2 * b.chroma as usize {
-            let (sx, sy) = if plane > 0 {
-                (self.s.sx, self.s.sy)
-            } else {
-                (0, 0)
-            };
-            let area = SUBSAMPLED_SIZE[size][sx][sy] as usize;
-            let (w, h) = (MI_W[area] as usize * 4, MI_H[area] as usize * 4);
-            let a = Area {
-                plane,
-                x: (col >> sx) * 4,
-                y: (row >> sy) * 4,
-                w,
-                h,
-            };
-            if let Some(mode) = interintra {
-                let b = &self.b;
-                let place = Place {
-                    plane,
-                    x: a.x,
-                    y: a.y,
-                    w,
-                    h,
-                    left: if plane == 0 { b.left } else { b.left_uv },
-                    above: if plane == 0 { b.up } else { b.up_uv },
-                };
-                self.predict_intra(place, mode);
+        for plane in 0..1 + 2 * self.b.chroma as usize {
+            let a = self.inter_area(plane);
+            if let Some(mode) = self.b.interintra {
+                self.mixed_intra(a, mode);
             }
-            // Chroma of narrow blocks follows the motion of all of them.
-            let (nx, ny) = (
-                (sx == 1 && self.b.w4 == 1) as usize,
-                (sy == 1 && self.b.h4 == 1) as usize,
-            );
-            let split = nx + ny > 0
-                && (0..=ny).all(|r| (0..=nx).all(|c| self.at(row - r, col - c).refs[0] > 0));
-            if split {
-                for r in 0..=ny {
-                    for c in 0..=nx {
-                        let mi = *self.at(row - ny + r, col - nx + c);
-                        let (w, h) = (w >> nx, h >> ny);
-                        let part = Area {
-                            x: a.x + c * w,
-                            y: a.y + r * h,
-                            w,
-                            h,
-                            ..a
-                        };
-                        self.predict_area(part, &mi);
-                    }
-                }
-            } else {
-                self.predict_area(a, &mi);
-            }
+            self.motion_parts(a);
             if self.b.motion == Motion::Overlapped {
                 self.overlap(a);
             }
         }
     }
+
+    fn inter_area(&self, plane: usize) -> Area {
+        let b = &self.b;
+        let size = b.mi.size as usize;
+        let (row, col) = (b.row, b.col);
+        let (sx, sy) = if plane > 0 {
+            (self.s.sx, self.s.sy)
+        } else {
+            (0, 0)
+        };
+        let area = SUBSAMPLED_SIZE[size][sx][sy] as usize;
+        let (w, h) = (MI_W[area] as usize * 4, MI_H[area] as usize * 4);
+        Area {
+            plane,
+            x: (col >> sx) * 4,
+            y: (row >> sy) * 4,
+            w,
+            h,
+        }
+    }
+    fn mixed_intra(&mut self, a: Area, mode: u8) {
+        let Area { plane, w, h, .. } = a;
+        let b = &self.b;
+        let place = Place {
+            plane,
+            x: a.x,
+            y: a.y,
+            w,
+            h,
+            left: if plane == 0 { b.left } else { b.left_uv },
+            above: if plane == 0 { b.up } else { b.up_uv },
+        };
+        self.predict_intra(place, mode);
+    }
+    // Chroma of narrow blocks follows the motion of all of them.
+
+    fn motion_parts(&mut self, a: Area) {
+        let (sx, sy) = a.sub(self.s);
+        let (w, h) = (a.w, a.h);
+        let (row, col, mi) = (self.b.row, self.b.col, self.b.mi);
+        let (nx, ny) = (
+            (sx == 1 && self.b.w4 == 1) as usize,
+            (sy == 1 && self.b.h4 == 1) as usize,
+        );
+        let split = nx + ny > 0
+            && (0..=ny).all(|r| (0..=nx).all(|c| self.at(row - r, col - c).refs[0] > 0));
+        if split {
+            for r in 0..=ny {
+                for c in 0..=nx {
+                    let mi = *self.at(row - ny + r, col - nx + c);
+                    let (w, h) = (w >> nx, h >> ny);
+                    let part = Area {
+                        x: a.x + c * w,
+                        y: a.y + r * h,
+                        w,
+                        h,
+                        ..a
+                    };
+                    self.predict_area(part, &mi);
+                }
+            }
+        } else {
+            self.predict_area(a, &mi);
+        }
+    }
     fn predict_area(&mut self, a: Area, mi: &Mi) {
-        let Area { plane, x, y, w, h } = a;
         let compound = mi.refs[1] > 0;
         let interintra = self.b.interintra.is_some();
         for list in 0..1 + compound as usize {
@@ -232,516 +201,113 @@ impl Paint<'_> {
                 _ => To::Picture,
             };
             match self.warp_model(a, mi.refs[list]) {
-                Some((model, shear)) => self.warp(a, mi.refs[list], &model, shear, to),
+                Some(model) => self.warp(a, mi.refs[list], model, to),
                 None => self.motion(a, mi, list, to),
             }
         }
+
+        if compound || interintra {
+            self.blend_predictions(a, mi, interintra);
+        }
+    }
+    fn blend_predictions(&mut self, a: Area, mi: &Mi, interintra: bool) {
+        let Area { plane, x, y, w, h } = a;
         let depth = self.s.depth;
-        let (sx, sy) = if plane > 0 {
-            (self.s.sx, self.s.sy)
-        } else {
-            (0, 0)
-        };
         // Fractional bits left in compound predictions.
         let post = if depth == 12 { 2 } else { 4 };
         let max = (1 << depth) - 1;
+
+        let sub = self.build_mask(a, interintra, post);
         let t = &mut self.t.inter;
         let p = &mut self.planes[plane];
         let stride = p.stride;
         let out = p.from(x, y);
-        let [p0, p1] = &t.pred;
         let b = &self.b;
-        let size = b.mi.size as usize;
-        let wedge = |mask: &mut [u8]| {
-            let m = &WEDGES[size][b.wedge_sign][b.wedge];
-            for (o, m) in mask.chunks_mut(ROW).zip(m.chunks_exact(w)) {
-                o[..w].copy_from_slice(m);
-            }
-        };
         if interintra {
-            let whole = b.compound == Compound::Wedge;
-            if whole && plane == 0 {
-                wedge(&mut t.mask);
-            } else if !whole {
-                let scale = ROW / w.max(h);
-                for (i, m) in t.mask.chunks_mut(ROW).take(h).enumerate() {
-                    for (j, m) in m[..w].iter_mut().enumerate() {
-                        *m = match b.interintra {
-                            Some(modes::V) => II_WEIGHTS[i * scale],
-                            Some(modes::H) => II_WEIGHTS[j * scale],
-                            Some(modes::SMOOTH) => II_WEIGHTS[i.min(j) * scale],
-                            _ => 32,
-                        };
-                    }
-                }
-            }
-            let sub = if whole { [sx, sy] } else { [0; 2] };
             blend_intra(out, stride, w, h, &t.single, &t.mask, sub);
-        } else if compound {
+        } else {
             match b.compound {
                 Compound::Average | Compound::Intra => {
-                    average(out, stride, w, h, p0, p1, [1, 1], post + 1, max)
+                    average((out, stride), [w, h], &t.pred, [1, 1], post + 1, max)
                 }
                 Compound::Distance => {
                     let d = |i: usize| self.distance[mi.refs[i] as usize];
                     let weights = distance_weights(d(0), d(1));
-                    average(out, stride, w, h, p0, p1, weights, post + 4, max);
+                    average((out, stride), [w, h], &t.pred, weights, post + 4, max);
                 }
-                kind => {
-                    if plane == 0 && kind == Compound::Wedge {
-                        wedge(&mut t.mask);
-                    } else if plane == 0 {
-                        let shift = depth as u32 - 8 + post;
-                        difference(&mut t.mask, w, h, p0, p1, shift, b.mask_inverse);
-                    }
-                    blend(out, stride, w, h, p0, p1, &t.mask, [sx, sy], post + 6, max);
-                }
-            }
-        }
-    }
-    /// The affine transformation that replaces plain motion, if any.
-    fn warp_model(&self, a: Area, r: i8) -> Option<([i32; 6], warp::Shear)> {
-        let b = &self.b;
-        if a.w < 8 || a.h < 8 || self.h.integer_mv || r <= 0 {
-            return None;
-        }
-        if b.motion == Motion::Warped
-            && let Some(model) = b.warp
-        {
-            return warp::shear(&model).map(|s| (model, s));
-        }
-        let (kind, model) = self.h.gm[r as usize];
-        let global = matches!(b.mi.mode, modes::GLOBAL | modes::GLOBAL_GLOBAL);
-        if !global || kind <= 1 || !self.scales[r as usize - 1].same() {
-            return None;
-        }
-        warp::shear(&model).map(|s| (model, s))
-    }
-    fn warp(&mut self, a: Area, r: i8, model: &[i32; 6], shear: warp::Shear, to: To) {
-        let Some(frame) = self.refs[r as usize - 1].as_deref() else {
-            return;
-        };
-        let depth = self.s.depth;
-        let (sx, sy) = if a.plane > 0 {
-            (self.s.sx, self.s.sy)
-        } else {
-            (0, 0)
-        };
-        let compound = matches!(to, To::List(_));
-        let first = if depth == 12 { 5 } else { 3 };
-        let round = [first, if compound { 7 } else { 14 - first }];
-        let max = (1 << depth) - 1;
-        let t = &mut self.t.inter;
-        for y in (0..a.h).step_by(8) {
-            for x in (0..a.w).step_by(8) {
-                let px = ((a.x + x + 4) << sx) as i64;
-                let py = ((a.y + y + 4) << sy) as i64;
-                let m = model.map(|v| v as i64);
-                let dx = (m[2] * px + m[3] * py + m[0]) >> sx;
-                let dy = (m[4] * px + m[5] * py + m[1]) >> sy;
-                let at = [(dx >> 16) - 7, (dy >> 16) - 7];
-                frame.wait(at[1] + 15, a.plane);
-                let src = frame.planes[a.plane].view();
-                let (view, stride) = window(src, at, [15, 15], &mut t.edge);
-                let mut out = [[0; 8]; 8];
-                let frac = [(dx & 0xffff) as i32, (dy & 0xffff) as i32];
-                warp::block(view, stride, frac, shear, round, &mut out);
-                match to {
-                    To::List(i) => {
-                        for (o, v) in t.pred[i][y * ROW + x..].chunks_mut(ROW).zip(&out) {
-                            for (o, v) in o.iter_mut().zip(v) {
-                                *o = *v as i16;
-                            }
-                        }
-                    }
-                    _ => {
-                        let (o, stride) = match to {
-                            To::Single => (&mut t.single[y * ROW + x..], ROW),
-                            _ => {
-                                let p = &mut self.planes[a.plane];
-                                let stride = p.stride;
-                                (p.from(a.x + x, a.y + y), stride)
-                            }
-                        };
-                        for (o, v) in o.chunks_mut(stride).zip(&out) {
-                            for (o, v) in o.iter_mut().zip(v) {
-                                *o = (*v).clamp(0, max) as u16;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    /// Predict from a reference moved by a motion vector.
-    fn motion(&mut self, a: Area, mi: &Mi, list: usize, to: To) {
-        let (w, h) = (a.w, a.h);
-        let (sx, sy) = if a.plane > 0 {
-            (self.s.sx, self.s.sy)
-        } else {
-            (0, 0)
-        };
-        let mv = mi.mv[list];
-        let depth = self.s.depth;
-        let first = if depth == 12 { 5 } else { 3 };
-        let filter = |kind: u8, n: usize| match (n <= 4, kind) {
-            (true, 0 | 2) => 4,
-            (true, 1) => 5,
-            _ => (kind as usize).min(3),
-        };
-        let (fh, fv) = (filter(mi.filter[1], w), filter(mi.filter[0], h));
-        let x = ((a.x as i64) << 4) + ((2 * mv.x as i64) >> sx);
-        let y = ((a.y as i64) << 4) + ((2 * mv.y as i64) >> sy);
-        let r = mi.refs[list];
-        let t = &mut self.t.inter;
-        let scale = match r {
-            ..=0 => None,
-            _ => Some(&self.scales[r as usize - 1]).filter(|s| !s.same()),
-        };
-        let max = (1 << depth) - 1;
-        if let Some(s) = scale {
-            let Some(frame) = self.refs[r as usize - 1].as_deref() else {
-                return;
-            };
-            let start = |at: i64, scale: i64| {
-                let v = (at + 8) * scale - (8 << 14);
-                let r = (v.abs() + 128) >> 8;
-                (if v < 0 { -r } else { r }) + 32
-            };
-            let (x, y) = (start(x, s.x), start(y, s.y));
-            let [step_x, step_y] = s.step;
-            let cols = (((w as i64 - 1) * step_x + 1023 + 1023) >> 10) as usize + 8;
-            let rows = (((h as i64 - 1) * step_y + 1023) >> 10) as usize + 8;
-            let at = [(x >> 10) - 3, (y >> 10) - 3];
-            frame.wait(at[1] + rows as i64, a.plane);
-            let source = frame.planes[a.plane].view();
-            let (src, stride) = window(source, at, [cols, rows], &mut t.edge);
-            let from = [x & 1023, y & 1023];
-            let second = if matches!(to, To::List(_)) {
-                7
-            } else {
-                14 - first
-            };
-            let mut put = |r: usize, c: usize, v: i32| match to {
-                To::List(i) => t.pred[i][r * ROW + c] = v as i16,
-                To::Single => t.single[r * ROW + c] = v.clamp(0, max) as u16,
-                To::Picture => {
-                    let p = &mut self.planes[a.plane];
-                    let at = (a.y + r) * p.stride + a.x + c;
-                    p.data[at] = v.clamp(0, max) as u16;
-                }
-            };
-            for (r, line) in t.middle.chunks_mut(ROW).take(rows).enumerate() {
-                let src = &src[r * stride..][..cols];
-                for (c, v) in line[..w].iter_mut().enumerate() {
-                    let p = from[0] + step_x * c as i64;
-                    let f = &SUBPEL[fh][(p >> 6 & 15) as usize];
-                    let near = &src[(p >> 10) as usize..][..8];
-                    let s: i32 = f.iter().zip(near).map(|(&f, &v)| f as i32 * v as i32).sum();
-                    *v = ((s + (1 << first >> 1)) >> first) as i16;
-                }
-            }
-            for r in 0..h {
-                let p = from[1] + step_y * r as i64;
-                let f = &SUBPEL[fv][(p >> 6 & 15) as usize];
-                let top = (p >> 10) as usize * ROW;
-                for c in 0..w {
-                    let s: i32 = (0..8)
-                        .map(|i| f[i] as i32 * t.middle[top + i * ROW + c] as i32)
-                        .sum();
-                    put(r, c, (s + (1 << second >> 1)) >> second);
-                }
-            }
-            return;
-        }
-        let at = [(x >> 4) - 3, (y >> 4) - 3];
-        let (cx, cy) = (
-            &SUBPEL[fh][(x & 15) as usize],
-            &SUBPEL[fv][(y & 15) as usize],
-        );
-        let filters = [(x & 15 != 0).then_some(cx), (y & 15 != 0).then_some(cy)];
-        let need = [w + 7, h + 7];
-        let (src, stride) = if r <= 0 {
-            // Intra block copy reads the picture being written.
-            let p = &self.planes[a.plane];
-            let p = Plane {
-                data: &p.data[..],
-                stride: p.stride,
-                w: self.h.mi_cols * 4 >> sx,
-                h: self.h.mi_rows * 4 >> sy,
-            };
-            copy_window(p, at, need, &mut t.edge);
-            (&t.edge[..], EDGE)
-        } else {
-            let Some(frame) = self.refs[r as usize - 1].as_deref() else {
-                return;
-            };
-            frame.wait(at[1] + need[1] as i64, a.plane);
-            window(frame.planes[a.plane].view(), at, need, &mut t.edge)
-        };
-        let size = (w, h);
-        match to {
-            To::List(i) => prepare(
-                depth,
-                src,
-                stride,
-                &mut t.pred[i],
-                size,
-                filters,
-                &mut t.middle,
-            ),
-            To::Single => put(
-                depth,
-                src,
-                stride,
-                &mut t.single,
-                ROW,
-                size,
-                filters,
-                &mut t.middle,
-            ),
-            To::Picture => {
-                let p = &mut self.planes[a.plane];
-                let stride_out = p.stride;
-                let out = p.from(a.x, a.y);
-                put(
-                    depth,
-                    src,
-                    stride,
-                    out,
-                    stride_out,
-                    size,
-                    filters,
-                    &mut t.middle,
-                );
+
+                _ => blend((out, stride), [w, h], &t.pred, &t.mask, sub, post + 6, max),
             }
         }
     }
     /// Blend with the motion of the blocks above and to the left.
     fn overlap(&mut self, a: Area) {
         let b = &self.b;
-        let (row, col, w4, h4, size) = (b.row, b.col, b.w4, b.h4, b.mi.size as usize);
-        let (sx, sy) = if a.plane > 0 {
-            (self.s.sx, self.s.sy)
-        } else {
-            (0, 0)
-        };
-        let (up, left) = (b.up, b.left);
-        for pass in 0..2 {
-            let above = pass == 0;
-            let area = SUBSAMPLED_SIZE[size][sx][sy];
-            if above && (!up || area < 3) || !above && !left {
-                continue;
-            }
-            let (mut at, end, limit) = if above {
-                (col, (col + w4).min(self.h.mi_cols), MI_WIDTH_LOG2[size])
-            } else {
-                (row, (row + h4).min(self.h.mi_rows), MI_HEIGHT_LOG2[size])
-            };
-            let mut left = limit.min(4);
-            while left > 0 && at < end {
-                let mi = if above {
-                    *self.at(row - 1, at | 1)
-                } else {
-                    *self.at(at | 1, col - 1)
-                };
-                let step = if above { MI_W } else { MI_H }[mi.size as usize].clamp(2, 16) as usize;
-                if mi.refs[0] > 0 {
-                    left -= 1;
-                    let part = if above {
-                        Area {
-                            x: at * 4 >> sx,
-                            w: a.w.min(step * 4 >> sx),
-                            h: (a.h / 2).min(32 >> sy),
-                            ..a
-                        }
-                    } else {
-                        Area {
-                            y: at * 4 >> sy,
-                            h: a.h.min(step * 4 >> sy),
-                            w: (a.w / 2).min(32 >> sx),
-                            ..a
-                        }
-                    };
-                    self.motion(part, &mi, 0, To::Single);
-                    let n = if above { part.h } else { part.w };
-                    let mask = OVERLAP[n.ilog2() as usize - 1];
-                    let p = &mut self.planes[a.plane];
-                    let stride = p.stride;
-                    let out = p.from(part.x, part.y);
-                    blend_overlap(
-                        out,
-                        stride,
-                        part.w,
-                        part.h,
-                        &self.t.inter.single,
-                        mask,
-                        above,
-                    );
-                }
-                at += step;
-            }
+
+        let (sx, sy) = a.sub(self.s);
+        let area = SUBSAMPLED_SIZE[b.mi.size as usize][sx][sy];
+        let (above, left) = (b.up && area >= 3, b.left);
+        if above {
+            self.overlap_pass(a, true);
         }
+        if left {
+            self.overlap_pass(a, false);
+        }
+    }
+    fn overlap_pass(&mut self, a: Area, above: bool) {
+        let b = &self.b;
+        let (row, col, w4, h4, size) = (b.row, b.col, b.w4, b.h4, b.mi.size as usize);
+        let (mut at, end, limit) = if above {
+            (col, (col + w4).min(self.h.mi_cols), MI_WIDTH_LOG2[size])
+        } else {
+            (row, (row + h4).min(self.h.mi_rows), MI_HEIGHT_LOG2[size])
+        };
+        let mut left = limit.min(4);
+        while left > 0 && at < end {
+            let mi = if above {
+                *self.at(row - 1, at | 1)
+            } else {
+                *self.at(at | 1, col - 1)
+            };
+            let step = if above { MI_W } else { MI_H }[mi.size as usize].clamp(2, 16) as usize;
+            if mi.refs[0] > 0 {
+                left -= 1;
+
+                let part = a.overlap(above, at, step, a.sub(self.s));
+                self.overlap_part(part, &mi, above);
+            }
+            at += step;
+        }
+    }
+    fn overlap_part(&mut self, part: Area, mi: &Mi, above: bool) {
+        self.motion(part, mi, 0, To::Single);
+        let n = if above { part.h } else { part.w };
+        let mask = OVERLAP[n.ilog2() as usize - 1];
+        let p = &mut self.planes[part.plane];
+        let stride = p.stride;
+        let out = p.from(part.x, part.y);
+        blend_overlap(
+            out,
+            stride,
+            part.w,
+            part.h,
+            &self.t.inter.single,
+            mask,
+            above,
+        );
     }
 }
 
-/// Reference samples starting at a position that may lie outside.
-fn window<'a>(
-    p: Plane<&'a [u16]>,
-    at: [i64; 2],
-    size: [usize; 2],
-    edge: &'a mut [u16; EDGE * EDGE],
-) -> (&'a [u16], usize) {
-    let [x, y] = at;
-    if x >= 0 && y >= 0 && x as usize + size[0] <= p.w && y as usize + size[1] <= p.h {
-        return (&p.data[y as usize * p.stride + x as usize..], p.stride);
-    }
-    copy_window(p, at, size, edge);
-    (&edge[..], EDGE)
-}
-/// Copy reference samples, repeating those at the borders.
-fn copy_window(p: Plane<&[u16]>, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDGE * EDGE]) {
-    let left = (-at[0]).clamp(0, w as i64) as usize;
-    let have = (p.w as i64 - at[0].max(0)).clamp(0, (w - left) as i64) as usize;
-    for (i, line) in edge.chunks_exact_mut(EDGE).take(h).enumerate() {
-        let y = (at[1] + i as i64).clamp(0, p.h as i64 - 1) as usize;
-        let src = &p.row(y)[..p.w];
-        line[..left].fill(src[0]);
-        if have > 0 {
-            let from = at[0].max(0) as usize;
-            line[left..left + have].copy_from_slice(&src[from..from + have]);
-        }
-        line[left + have..w].fill(src[p.w - 1]);
-    }
-}
-type Filters<'a> = [Option<&'a [i16; 8]>; 2];
-type Middle = [i16; EDGE * ROW];
-/// Filter samples of a depth of 8 bits, which fit in smaller sums, or more.
-/// Most filters have only six taps.
-fn sample_filter(
-    depth: usize,
-    src: &[u16],
-    steps: (usize, usize),
-    f: &[i16; 8],
-    (out, stride): (&mut [i16], usize),
-    size: (usize, usize),
-    to: Round,
-) {
-    let [first, six @ .., last] = f;
-    let inner = &src[steps.1..];
-    match (depth == 8, first | last == 0) {
-        (true, true) => weigh8(inner, steps, six, 128, out, stride, size, to),
-        (true, false) => weigh8(src, steps, f, 128, out, stride, size, to),
-        (_, true) => weigh(signed(inner), steps, six, out, stride, size, to),
-        _ => weigh(signed(src), steps, f, out, stride, size, to),
-    }
-}
-/// The second of two passes, from the lines of the first.
-fn second_filter(
-    middle: &Middle,
-    f: &[i16; 8],
-    (out, stride): (&mut [i16], usize),
-    size: (usize, usize),
-    to: Round,
-) {
-    let [first, six @ .., last] = f;
-    if first | last == 0 {
-        weigh(&middle[ROW..], (ROW, ROW), six, out, stride, size, to)
-    } else {
-        weigh(middle, (ROW, ROW), f, out, stride, size, to)
-    }
-}
-/// Interpolate to samples. `src` starts 3 samples before the block.
-#[allow(clippy::too_many_arguments)]
-fn put(
-    depth: usize,
-    src: &[u16],
-    stride: usize,
-    out: &mut [u16],
-    out_stride: usize,
-    (w, h): (usize, usize),
-    filters: Filters,
-    middle: &mut Middle,
-) {
-    let first = if depth == 12 { 5 } else { 3 };
-    let max = ((1 << depth) - 1) as i16;
-    let to = |half: i32, shift: u32| Round {
-        range: [0, max],
-        ..Round::by(half, shift)
-    };
-    let inner = &src[3 * stride + 3..];
-    match filters {
-        [None, None] => {
-            for (o, s) in out.chunks_mut(out_stride).zip(inner.chunks(stride)).take(h) {
-                o[..w].copy_from_slice(&s[..w]);
-            }
-        }
-        [Some(f), None] => {
-            // Both roundings at once.
-            let half = (1 << first >> 1) + 64;
-            let out = (signed_mut(out), out_stride);
-            let src = &src[3 * stride..];
-            sample_filter(depth, src, (stride, 1), f, out, (w, h), to(half, 7))
-        }
-        [None, Some(f)] => {
-            let out = (signed_mut(out), out_stride);
-            let steps = (stride, stride);
-            sample_filter(depth, &src[3..], steps, f, out, (w, h), to(64, 7))
-        }
-        [Some(fx), Some(fy)] => {
-            let round = Round::by(1 << first >> 1, first);
-            let lines = (&mut middle[..], ROW);
-            sample_filter(depth, src, (stride, 1), fx, lines, (w, h + 7), round);
-            let second = 14 - first;
-            let out = (signed_mut(out), out_stride);
-            second_filter(middle, fy, out, (w, h), to(1 << second >> 1, second))
-        }
-    }
-}
-/// Interpolate for a compound prediction, keeping fractional bits.
-#[allow(clippy::too_many_arguments)]
-fn prepare(
-    depth: usize,
-    src: &[u16],
-    stride: usize,
-    out: &mut [i16; ROW * ROW],
-    (w, h): (usize, usize),
-    filters: Filters,
-    middle: &mut Middle,
-) {
-    let first = if depth == 12 { 5 } else { 3 };
-    let round = Round::by(1 << first >> 1, first);
-    let inner = &src[3 * stride + 3..];
-    match filters {
-        [None, None] => {
-            for (o, s) in out.chunks_mut(ROW).zip(inner.chunks(stride)).take(h) {
-                for (o, v) in o[..w].iter_mut().zip(&s[..w]) {
-                    *o = (*v << (7 - first)) as i16;
-                }
-            }
-        }
-        [Some(f), None] => {
-            let src = &src[3 * stride..];
-            sample_filter(depth, src, (stride, 1), f, (out, ROW), (w, h), round)
-        }
-        [None, Some(f)] => {
-            let steps = (stride, stride);
-            sample_filter(depth, &src[3..], steps, f, (out, ROW), (w, h), round)
-        }
-        [Some(fx), Some(fy)] => {
-            let lines = (&mut middle[..], ROW);
-            sample_filter(depth, src, (stride, 1), fx, lines, (w, h + 7), round);
-            second_filter(middle, fy, (out, ROW), (w, h), Round::by(64, 7))
-        }
-    }
-}
 vectorized! {
     fn average(
-        out: &mut [u16], stride: usize, w: usize, h: usize,
-        a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], weights: [i32; 2], shift: u32, max: i32,
+        target: (&mut [u16], usize), size: [usize; 2], predictions: &[[i16; ROW * ROW]; 2],
+        weights: [i32; 2], shift: u32, max: i32,
     ) {
+        let (out, stride) = target;
+        let [w, h] = size;
+        let [a, b] = predictions;
         let half = 1 << shift >> 1;
-        let lines = a.chunks_exact(ROW).zip(b.chunks_exact(ROW));
+        let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
         for (o, (a, b)) in out.chunks_mut(stride).zip(lines).take(h) {
             for ((o, a), b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
                 let v = *a as i32 * weights[0] + *b as i32 * weights[1];
@@ -754,8 +320,8 @@ vectorized! {
         a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], shift: u32, inverse: bool,
     ) {
         let half = 1 << shift >> 1;
-        let lines = a.chunks_exact(ROW).zip(b.chunks_exact(ROW));
-        for (m, (a, b)) in mask.chunks_exact_mut(ROW).zip(lines).take(h) {
+        let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
+        for (m, (a, b)) in mask.as_chunks_mut::<ROW>().0.iter_mut().zip(lines).take(h) {
             for ((m, a), b) in m[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
                 let d = ((*a as i32 - *b as i32).abs() + half) >> shift;
                 let v = (38 + (d >> 4)).min(64) as u8;
@@ -764,12 +330,14 @@ vectorized! {
         }
     }
     fn blend(
-        out: &mut [u16], stride: usize, w: usize, h: usize,
-        a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], mask: &[u8; ROW * ROW],
-        sub: [usize; 2], shift: u32, max: i32,
+        target: (&mut [u16], usize), size: [usize; 2], predictions: &[[i16; ROW * ROW]; 2],
+        mask: &[u8; ROW * ROW], sub: [usize; 2], shift: u32, max: i32,
     ) {
+        let (out, stride) = target;
+        let [w, h] = size;
+        let [a, b] = predictions;
         let half = 1 << shift >> 1;
-        let lines = a.chunks_exact(ROW).zip(b.chunks_exact(ROW));
+        let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
         let mut m = [0u8; ROW];
         for (y, (o, (a, b))) in out.chunks_mut(stride).zip(lines).take(h).enumerate() {
             mask_line(mask, y, sub, &mut m[..w]);
@@ -786,7 +354,8 @@ vectorized! {
         inter: &[u16; ROW * ROW], mask: &[u8; ROW * ROW], sub: [usize; 2],
     ) {
         let mut m = [0u8; ROW];
-        for (y, (o, p)) in out.chunks_mut(stride).zip(inter.chunks_exact(ROW)).take(h).enumerate() {
+        let rows = out.chunks_mut(stride).zip(inter.as_chunks::<ROW>().0);
+        for (y, (o, p)) in rows.take(h).enumerate() {
             mask_line(mask, y, sub, &mut m[..w]);
             for ((o, p), m) in o[..w].iter_mut().zip(&p[..w]).zip(&m[..w]) {
                 let m = *m as u32;
@@ -798,7 +367,8 @@ vectorized! {
         out: &mut [u16], stride: usize, w: usize, h: usize,
         other: &[u16; ROW * ROW], mask: &[u8], above: bool,
     ) {
-        for (y, (o, p)) in out.chunks_mut(stride).zip(other.chunks_exact(ROW)).take(h).enumerate() {
+        let rows = out.chunks_mut(stride).zip(other.as_chunks::<ROW>().0);
+        for (y, (o, p)) in rows.take(h).enumerate() {
             let mix = |o: u16, p: u16, m: u8| {
                 ((m as u32 * o as u32 + (64 - m as u32) * p as u32 + 32) >> 6) as u16
             };
@@ -823,14 +393,18 @@ fn mask_line(mask: &[u8; ROW * ROW], y: usize, sub: [usize; 2], out: &mut [u8]) 
         [0, _] => out.copy_from_slice(&mask[y * ROW..][..w]),
         [_, 0] => {
             let m = &mask[y * ROW..][..2 * w];
-            for (o, m) in out.iter_mut().zip(m.chunks_exact(2)) {
+            for (o, m) in out.iter_mut().zip(m.as_chunks::<2>().0.iter()) {
                 *o = (m[0] + m[1]).div_ceil(2);
             }
         }
         _ => {
             let a = &mask[2 * y * ROW..][..2 * w];
             let b = &mask[(2 * y + 1) * ROW..][..2 * w];
-            for ((o, a), b) in out.iter_mut().zip(a.chunks_exact(2)).zip(b.chunks_exact(2)) {
+            for ((o, a), b) in out
+                .iter_mut()
+                .zip(a.as_chunks::<2>().0.iter())
+                .zip(b.as_chunks::<2>().0.iter())
+            {
                 *o = ((a[0] as u16 + a[1] as u16 + b[0] as u16 + b[1] as u16 + 2) >> 2) as u8;
             }
         }
@@ -843,3 +417,6 @@ pub fn usable(s: &Sequence, h: &Header, r: &Frame) -> Option<Scale> {
     }
     Scale::new(h, &r.header)
 }
+
+#[cfg(test)]
+mod tests;

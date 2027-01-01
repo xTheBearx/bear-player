@@ -1,172 +1,83 @@
 //! Draw video, captions and the decoder inspector in the film viewport.
 
 use super::*;
+mod audio;
+mod inspector;
+type Extent = (i32, i32);
+type Context<'a> = (&'a mut WindowCanvas, &'a Font, Theme);
 
 pub(super) fn stage(
     surface: &mut Surface,
-    c: &mut WindowCanvas,
-    f: &Font,
+    (c, f, theme): Context<'_>,
     p: &Player,
-    (w, h): (i32, i32),
-    lift: i32,
-    theme: Theme,
+    ((w, h), lift): (Extent, i32),
 ) -> Result<(), String> {
     let inside = c.viewport().size();
     let inside = (inside.0 as i32, inside.1 as i32);
     if let Some(m) = &p.media {
-        if m.frames.is_empty() && m.video {
-            // Keep the picture until the one at the new position is ready.
-            if let Some((path, area, place, program)) = &surface.last
-                && p.list.get(p.idx) == Some(path)
-                && area.right() <= inside.0
-                && area.bottom() <= inside.1
-            {
-                match (&surface.cached, &surface.program) {
-                    (_, Some(card)) if *program => card.draw(c, *place, *area)?,
-                    (Some((_, _, _, tex)), _) if !program => place.draw(c, tex, *area)?,
-                    _ => (),
-                }
-            }
-        } else if m.frames.is_empty() {
-            audio(c, f, p, m, (w, h), theme);
-        } else {
-            video(surface, c, f, p, m, (w, h), inside)?;
-        }
+        let view = Viewport {
+            p,
+            m,
+            f,
+            inside,
+            logical: (w, h),
+        };
+        view.draw(surface, c, theme)?;
         if p.cc {
             // Controls over the picture push the captions up.
-            captions::draw(p, c, f, w, h, lift);
+            captions::draw(p, c, f, (w, h, lift));
         }
     } else {
-        fill(c, rect(0, 0, w, h), theme.window);
-        let mut center = |text: &str, y: i32, px: f32, color: Color| {
-            let n = measure(f, text, px).min(w - 24);
-            label(c, f, text, ((w - n) / 2, y), px, color, n + 4)
-        };
-        let name = p.list.get(p.idx).map(|v| filename(v));
-        match name {
-            Some(name) if !p.msg.is_empty() => {
-                center(&name, h / 2 - 8, 18., theme.ink);
-                center(&p.msg, h / 2 + 18, 13., theme.warn)
-            }
-            Some(name) => center(&name, h / 2 - 8, 18., theme.ink),
-            None => {
-                center("Drop media here", h / 2 - 8, 22., theme.ink);
-                let hint = "Files, folders, playlists or subtitles";
-                center(hint, h / 2 + 18, 13., theme.muted)
-            }
-        }
+        empty(c, f, p, ((w, h), theme));
     }
     transitions::draw(surface, c, p)
 }
 
-fn audio(
+fn previous(
+    surface: &Surface,
     c: &mut WindowCanvas,
-    f: &Font,
     p: &Player,
-    m: &Playback,
-    (w, h): (i32, i32),
-    theme: Theme,
-) {
-    fill(c, rect(0, 0, w, h), theme.window);
-    if h < 210 {
-        label(
-            c,
-            f,
-            &filename(&p.list[p.idx]),
-            (24, h / 2),
-            19.,
-            theme.ink,
-            w - 48,
-        )
-    } else {
-        let mut left = 32;
-        if let Some(art) = &m.art {
-            let creator = c.texture_creator();
-            let size = (h / 3).min(w / 3).min(220);
-            if let Ok(mut tex) =
-                creator.create_texture_streaming(PixelFormatEnum::RGB24, art.w as u32, art.h as u32)
-            {
-                let scale = size as f64 / art.w.max(art.h) as f64;
-                if upload(&mut tex, &art.data, art.w * 3).is_ok() {
-                    let place = rect(
-                        24,
-                        h / 3 - size / 2,
-                        (art.w as f64 * scale) as i32,
-                        (art.h as f64 * scale) as i32,
-                    );
-                    let _ = c.copy(&tex, None, zoom::area(place));
-                    left += size + 12;
-                }
+    inside: (i32, i32),
+) -> Result<(), String> {
+    // Keep the picture until the one at the new position is ready.
+    if let Some((path, area, place, program)) = &surface.last
+        && p.list.get(p.idx) == Some(path)
+        && area.right() <= inside.0
+        && area.bottom() <= inside.1
+    {
+        match (&surface.cached, &surface.program) {
+            (_, Some(card)) if *program => card.draw(c, *place, *area)?,
+            (Some((_, _, _, tex)), _) if !program => {
+                place.draw(c, tex, *area)?;
             }
+            _ => (),
         }
-        label(
-            c,
-            f,
-            "NOW PLAYING",
-            (left, h / 3 - 34),
-            13.,
-            theme.muted,
-            w - left - 28,
-        );
-        label(
-            c,
-            f,
-            &p.list[p.idx]
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-            (left, h / 3),
-            26.,
-            theme.ink,
-            w - left - 28,
-        );
-        label(
-            c,
-            f,
-            &p.loader
-                .details()
-                .map_or_else(|| format!("{} Hz", m.rate), |d| d.summary.join("  ·  ")),
-            (left, h / 3 + 33),
-            14.,
-            theme.muted,
-            w - left - 28,
-        );
-
-        spectrum(c, p, m, (w, h), theme);
     }
+    Ok(())
 }
-fn spectrum(c: &mut WindowCanvas, p: &Player, m: &Playback, (w, h): (i32, i32), theme: Theme) {
-    let accent = theme.accent;
-    if p.sound.spectrum {
-        let width = (w - 64) / 31;
-        for (i, &v) in p.sound.bars.iter().enumerate() {
-            let height = (v * h as f32 * 0.32) as i32;
-            fill(
-                c,
-                rect(32 + i as i32 * width, h * 4 / 5 - height, width - 3, height),
-                accent,
-            );
+
+type Stage = ((i32, i32), Theme);
+
+fn empty(c: &mut WindowCanvas, f: &Font, p: &Player, area: Stage) {
+    let ((w, h), theme) = area;
+    fill(c, rect(0, 0, w, h), theme.window);
+    let mut center = |text: &str, y: i32, px: f32, color: Color| {
+        let n = measure(f, text, px).min(w - 24);
+        label(c, text, (((w - n) / 2, y), n + 4), (f, px, color))
+    };
+    let name = p.list.get(p.idx).map(|v| filename(v));
+    match name {
+        Some(name) if !p.msg.is_empty() => {
+            center(&name, h / 2 - 8, 18., theme.ink);
+            center(&p.msg, h / 2 + 18, 13., theme.warn)
         }
-    } else {
-        for i in 0..(w - 64) / 5 {
-            let n = i as usize * 5 * m.samples.len() / (w - 64) as usize;
-            let v = m.samples[n..]
-                .iter()
-                .take(128)
-                .map(|x| x[0].abs())
-                .fold(0., f32::max)
-                .min(1.);
-            let a = (v * 55.) as i32;
-            fill(
-                c,
-                Rect::new(32 + 5 * i, h * 3 / 5 - a, 3, (2 * a + 2) as u32),
-                if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
-                    accent
-                } else {
-                    theme.faint
-                },
-            )
+        Some(name) => center(&name, h / 2 - 8, 18., theme.ink),
+        None if p.ui.full || p.ui.hidden => {
+            center("Drop media here", h / 2 - 8, 22., theme.ink);
+            let hint = "Files, folders, playlists or subtitles";
+            center(hint, h / 2 + 18, 13., theme.muted)
         }
+        None => (),
     }
 }
 
@@ -179,65 +90,108 @@ struct Image<'a> {
     key: (u64, usize, Option<bear_player::Planes>),
 }
 
-fn video(
-    surface: &mut Surface,
-    c: &mut WindowCanvas,
-    f: &Font,
-    p: &Player,
-    m: &Playback,
-    (w, h): (i32, i32),
-    inside: (i32, i32),
-) -> Result<(), String> {
-    let units = h;
-    let reference = p.ui.compare.reference.as_ref();
-    let half = if reference.is_some() { w / 2 } else { w };
-    // The picture takes every pixel of the screen, whatever the size
-    // of the interface.
-    let (w, h) = if reference.is_some() {
-        (zoom::at(half), inside.1)
-    } else {
-        inside
-    };
-    let (data, width, height, ratio) =
-        p.ui.picture
-            .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
-    let area = p.ui.picture.area((w, h), ratio);
-    let place = p.ui.picture.place(m.w, m.h);
-    #[cfg(any(windows, target_os = "linux"))]
-    if direct::show_shared(surface, c, p, (area, place)) {
-        inspect(c, f, p, m, zoom::units(area));
-        return Ok(());
-    }
-    let source = (width, height);
-    let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
-    let program = m.planes.filter(|p| p.basic().is_none());
-
-    let image = Image {
-        data,
-        source,
-        target: texture_size(c, area, source),
-        area,
-        place,
-        key,
-    };
-    let native = deep::show(surface, c, p, area);
-    if let Some(planes) = program {
-        image.program(surface, c, planes);
-        if surface.failed {
-            // draw_film will retry this frame through SDL.
-            return Ok(());
-        }
-    } else if !native {
-        image.sdl(surface, c, p)?;
-    }
-    surface.remember(&p.list[p.idx], area, place, native || program.is_some());
-    navigator::draw(surface, c, p, (area, (w, h)))?;
-    inspect(c, f, p, m, zoom::units(area));
-
-    comparison(surface, c, f, p, m, (half, units), inside)?;
-    Ok(())
+struct Viewport<'a> {
+    p: &'a Player,
+    m: &'a Playback,
+    f: &'a Font,
+    inside: Extent,
+    logical: Extent,
 }
 
+impl Viewport<'_> {
+    fn draw(
+        &self,
+        surface: &mut Surface,
+        c: &mut WindowCanvas,
+        theme: Theme,
+    ) -> Result<(), String> {
+        if !self.m.output.frames.is_empty() {
+            return self.video(surface, c);
+        }
+        if self.m.source.video {
+            return previous(surface, c, self.p, self.inside);
+        }
+        audio::draw(c, self.f, (self.p, self.m), (self.logical, theme));
+        Ok(())
+    }
+
+    /// The picture fills the pixel viewport while overlays use logical coordinates.
+    fn size(&self) -> Extent {
+        if self.p.ui.compare.reference.is_some() {
+            (zoom::at(self.logical.0 / 2), self.inside.1)
+        } else {
+            self.inside
+        }
+    }
+    fn video_key(&self) -> (u64, usize, Option<bear_player::Planes>) {
+        (
+            self.p.ui.generation,
+            self.m.output.shown.unwrap_or_default(),
+            self.m.output.planes,
+        )
+    }
+    fn video_image(&self) -> (&[u8], usize, usize, f64) {
+        let (p, m) = (self.p, self.m);
+        p.ui.picture.image(
+            p.ui.adaptive.pixels(&m.output.frames[0]),
+            m.source.w,
+            m.source.h,
+        )
+    }
+    fn video(&self, surface: &mut Surface, c: &mut WindowCanvas) -> Result<(), String> {
+        let (p, m) = (self.p, self.m);
+        let (w, h) = self.size();
+        let (data, width, height, ratio) = self.video_image();
+        let area = p.ui.picture.area((w, h), ratio);
+        let place = p.ui.picture.place(m.source.w, m.source.h);
+        #[cfg(any(windows, target_os = "linux"))]
+        if direct::show_shared(surface, c, p, (area, place)) {
+            self.inspect(c, zoom::units(area));
+            return Ok(());
+        }
+        let source = (width, height);
+        let image = Image {
+            data,
+            source,
+            target: texture_size(c, area, source),
+            area,
+            place,
+            key: self.video_key(),
+        };
+        if image.present(surface, c, p)? {
+            navigator::draw(surface, c, p, (area, (w, h)))?;
+            self.inspect(c, zoom::units(area));
+            self.comparison(surface, c)?;
+        }
+        Ok(())
+    }
+
+    fn comparison(&self, surface: &mut Surface, c: &mut WindowCanvas) -> Result<(), String> {
+        let (p, m, f) = (self.p, self.m, self.f);
+        let (inside, units) = (self.inside, self.logical.1);
+        let Some(r) = p.ui.compare.reference.as_ref() else {
+            surface.second = None;
+            return Ok(());
+        };
+        let half = self.logical.0 / 2;
+        let (w, h) = (zoom::at(half), inside.1);
+        reference::draw(surface, c, p, (w, h, inside.0 - w))?;
+        fill(c, rect(half - 1, 0, 2, units), GRAY);
+        for (x, title, i) in [
+            (0, filename(&p.list[p.idx]), m.output.shown),
+            (half, p.ui.compare.title.clone(), r.output.shown),
+        ] {
+            fill(c, rect(x, 0, half, 25), PANEL);
+            label(
+                c,
+                &format!("#{}  {}", i.unwrap_or(0), title),
+                ((x + 8, 4), half - 16),
+                (f, 14., WHITE),
+            )
+        }
+        Ok(())
+    }
+}
 // Software rendering otherwise converts the entire source texture first.
 type Size = (usize, usize);
 fn texture_size(c: &WindowCanvas, area: Rect, size: Size) -> Size {
@@ -250,15 +204,30 @@ fn texture_size(c: &WindowCanvas, area: Rect, size: Size) -> Size {
 }
 
 impl Image<'_> {
+    /// Return false if the caller should retry the frame through SDL.
+    fn present(
+        &self,
+        surface: &mut Surface,
+        c: &mut WindowCanvas,
+        p: &Player,
+    ) -> Result<bool, String> {
+        let (area, place) = (self.area, self.place);
+        let program = self.key.2.filter(|p| p.basic().is_none());
+        let native = deep::show(surface, c, p, area);
+        if let Some(planes) = program {
+            self.program(surface, c, planes);
+            if surface.failed {
+                // draw_film will retry this frame through SDL.
+                return Ok(false);
+            }
+        } else if !native {
+            self.sdl(surface, c, p)?;
+        }
+        surface.remember(&p.list[p.idx], area, place, native || program.is_some());
+
+        Ok(true)
+    }
     fn program(&self, surface: &mut Surface, c: &mut WindowCanvas, planes: bear_player::Planes) {
-        let Self {
-            data,
-            target: (width, height),
-            area,
-            place,
-            key,
-            ..
-        } = *self;
         // The processor takes over if the card does not do it.
         let mut show = || {
             if surface.program.as_ref().is_some_and(|p| p.lost(c)) {
@@ -269,11 +238,11 @@ impl Image<'_> {
                 surface.program = Some(card::Card::new(c)?)
             }
             let card = surface.program.as_mut().unwrap();
-            if surface.uploaded != Some(key) {
-                card.load(c, data, planes, (width, height))?;
-                surface.uploaded = Some(key)
+            if surface.uploaded != Some(self.key) {
+                card.load(c, self.data, planes, self.target)?;
+                surface.uploaded = Some(self.key)
             }
-            card.draw(c, place, area)
+            card.draw(c, self.place, self.area)
         };
         if let Err(e) = show() {
             eprintln!("{e}");
@@ -281,23 +250,24 @@ impl Image<'_> {
             surface.uploaded = None
         }
     }
-    fn sdl(&self, surface: &mut Surface, c: &mut WindowCanvas, p: &Player) -> Result<(), String> {
-        let Self {
-            target: (width, height),
-            area,
-            place,
-            key,
-            ..
-        } = *self;
-        let basic = key.2.and_then(|p| p.basic());
-        let format = if basic.is_some() {
+
+    fn format(basic: Option<bear_player::Basic>) -> PixelFormatEnum {
+        if let Some(planes) = basic {
+            colours(planes);
             PixelFormatEnum::IYUV
         } else {
             PixelFormatEnum::RGB24
-        };
-        if let Some(planes) = basic {
-            colours(planes)
         }
+    }
+
+    fn texture(
+        &self,
+        surface: &mut Surface,
+        p: &Player,
+        basic: Option<bear_player::Basic>,
+    ) -> Result<(), String> {
+        let (width, height) = self.target;
+        let format = Self::format(basic);
         if surface
             .cached
             .as_ref()
@@ -313,196 +283,65 @@ impl Image<'_> {
             surface.cached = Some((width, height, basic, tex));
             surface.uploaded = None;
         }
+
+        Ok(())
+    }
+    fn sdl(&self, surface: &mut Surface, c: &mut WindowCanvas, p: &Player) -> Result<(), String> {
+        let key = self.key;
+        let basic = key.2.and_then(|p| p.basic());
+        self.texture(surface, p, basic)?;
         let tex = &mut surface.cached.as_mut().unwrap().3;
         if surface.uploaded != Some(key) {
             self.write(tex, basic.is_some())?;
             surface.uploaded = Some(key);
         }
-        place.draw(c, tex, area)?;
-
-        Ok(())
+        self.place.draw(c, tex, self.area)
     }
 
     fn write(&self, tex: &mut sdl2::render::Texture, yuv: bool) -> Result<(), String> {
-        let Self {
-            data,
-            target: (width, height),
-            source: (source_w, source_h),
-            ..
-        } = *self;
+        let (width, height) = self.target;
         if yuv {
             let half = width.div_ceil(2);
-            let (y, rest) = data.split_at(width * height);
+            let (y, rest) = self.data.split_at(width * height);
             let size = half * height.div_ceil(2);
             let (u, v) = (&rest[..size], &rest[size..2 * size]);
             tex.update_yuv(None, y, width, u, half, v, half)
                 .map_err(|e| e.to_string())?
         } else if self.source != self.target {
-            tex.with_lock(None, |bytes, pitch| {
-                let columns: Vec<_> = (0..width)
-                    .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
-                    .collect();
-                for y in 0..height {
-                    let base = 3 * source_w * ((2 * y + 1) * source_h / (2 * height));
-                    let row = &data[base..base + 3 * source_w];
-                    for (pixel, &offset) in bytes[y * pitch..][..width * 3]
-                        .chunks_exact_mut(3)
-                        .zip(&columns)
-                    {
-                        pixel.copy_from_slice(&row[offset..offset + 3]);
-                    }
-                }
+            tex.with_lock(None, |b, pitch| {
+                scale_rgb((self.data, self.source), self.target, b, pitch)
             })?;
         } else {
-            upload(tex, data, width * 3)?;
+            upload(tex, self.data, width * 3)?;
         }
-
         Ok(())
     }
 }
 
-fn comparison(
-    surface: &mut Surface,
-    c: &mut WindowCanvas,
-    f: &Font,
-    p: &Player,
-    m: &Playback,
-    (half, units): (i32, i32),
-    inside: (i32, i32),
-) -> Result<(), String> {
-    let (w, h) = (zoom::at(half), inside.1);
-    let reference = p.ui.compare.reference.as_ref();
-    if let Some(r) = reference {
-        reference::draw(surface, c, p, (w, h, inside.0 - w))?;
-        fill(c, rect(half - 1, 0, 2, units), GRAY);
-        for (x, title, i) in [
-            (0, filename(&p.list[p.idx]), m.shown),
-            (half, p.ui.compare.title.clone(), r.shown),
-        ] {
-            fill(c, rect(x, 0, half, 25), PANEL);
-            label(
-                c,
-                f,
-                &format!("#{}  {}", i.unwrap_or(0), title),
-                (x + 8, 4),
-                14.,
-                WHITE,
-                half - 16,
-            )
+fn scale_rgb(
+    (data, (source_w, source_h)): (&[u8], Size),
+    (width, height): Size,
+    bytes: &mut [u8],
+    pitch: usize,
+) {
+    let columns: Vec<_> = (0..width)
+        .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
+        .collect();
+    for y in 0..height {
+        let base = 3 * source_w * ((2 * y + 1) * source_h / (2 * height));
+        let row = &data[base..base + 3 * source_w];
+        let target = &mut bytes[y * pitch..][..width * 3];
+        let (pixels, _) = target.as_chunks_mut::<3>();
+        for (pixel, &offset) in pixels.iter_mut().zip(&columns) {
+            pixel.copy_from_slice(&row[offset..offset + 3]);
         }
-    } else {
-        surface.second = None
     }
-
-    Ok(())
 }
 
-fn inspect(c: &mut WindowCanvas, f: &Font, p: &Player, m: &Playback, area: Rect) {
-    let mode = p.ui.inspector;
-    if mode == 0 {
-        return;
-    }
-    let frame = m.shown.unwrap_or_default();
-    let mut desc = format!(
-        "#{}   {:.3} s   {} × {}   {:.3} fps",
-        frame,
-        m.timeline.start(frame, m.fps),
-        m.w,
-        m.h,
-        m.fps
-    );
-    let mut detail = "No AVC block data for this picture".to_string();
-    let x = area.x();
-    let y = area.y();
-    let w = area.width() as i32;
-    let h = area.height() as i32;
-    if let Some(info) = &m.info {
-        let ratio = (m.w * m.h * 3) as f64 / info.bytes.max(1) as f64;
-        desc = format!(
-            "#{}   {}   {} bit   {} bytes   {:.1}× RGB",
-            frame, info.kind, info.depth, info.bytes, ratio
-        );
-        if !p.ui.picture.aligned() {
-            detail = "Reset picture geometry to align the overlay".into()
-        } else if !info.blocks.is_empty() {
-            detail = blocks(c, p, m, area, info);
-        }
-    }
-    let baseline = y + (h - 46).max(0);
-    fill(c, rect(x, baseline, w, 46), PANEL);
-    label(c, f, &desc, (x + 6, baseline + 3), 14., WHITE, w - 12);
-    label(c, f, &detail, (x + 6, baseline + 24), 13., GOLD, w - 12)
-}
-
-fn blocks(
-    c: &mut WindowCanvas,
-    p: &Player,
-    m: &Playback,
-    area: Rect,
-    info: &bear_player::FrameInfo,
-) -> String {
-    let mode = p.ui.inspector;
-    let x = area.x();
-    let y = area.y();
-    let w = area.width() as i32;
-    let h = area.height() as i32;
-    let qp = info.blocks.iter().map(|v| v.qp as f64).sum::<f64>() / info.blocks.len() as f64;
-    let mut detail = format!(
-        "{} MBs   mean QP {:.1}   {}",
-        info.blocks.len(),
-        qp,
-        ["", "Frame", "Motion L0 / L1", "QP grid"][mode]
-    );
-    let scale = |a: i32, size: i32, n: usize| ((a as f64 * size as f64 / n as f64).round()) as i32;
-    for (i, block) in info.blocks.iter().enumerate() {
-        let bx = (i % info.cols * 16) as i32 - info.crop[0] as i32;
-        let by = (i / info.cols * 16) as i32 - info.crop[1] as i32;
-        if bx >= m.w as i32 || by >= m.h as i32 || bx + 16 <= 0 || by + 16 <= 0 {
-            continue;
-        }
-        let l = x + scale(bx.max(0), w, m.w);
-        let t = y + scale(by.max(0), h, m.h);
-        let r = x + scale((bx + 16).min(m.w as i32), w, m.w);
-        let b = y + scale((by + 16).min(m.h as i32), h, m.h);
-        let cell = rect(l, t, r - l, b - t);
-        if mode == 3 {
-            let q = (block.qp.clamp(0, 51) * 5) as u8;
-            look::frame(c, cell, Color::RGB(q, 255 - q, 90))
-        }
-        if mode == 2 {
-            for (list, v) in block.motion.iter().enumerate() {
-                if let Some([dx, dy]) = v {
-                    let a = (l + r) / 2;
-                    let z = (t + b) / 2;
-                    let u = (a + scale(*dx, w, 4 * m.w)).clamp(x, x + w - 1);
-                    let v = (z + scale(*dy, h, 4 * m.h)).clamp(y, y + h - 1);
-                    let color = if list == 0 {
-                        Color::RGB(58, 244, 239)
-                    } else {
-                        GOLD
-                    };
-                    look::line(c, (a, z), (u, v), color)
-                }
-            }
-        }
-        if cell.contains_point(p.ui.mouse) {
-            look::frame(c, cell, WHITE);
-            let mv = |m: Option<[i32; 2]>| {
-                m.map_or_else(
-                    || "–".to_string(),
-                    |[u, v]| format!("{:.2},{:.2}", u as f64 / 4., v as f64 / 4.),
-                )
-            };
-            detail = format!(
-                "MB {}   QP {}   {}   L0 {}   L1 {}",
-                i,
-                block.qp,
-                if block.large { "8×8" } else { "4×4" },
-                mv(block.motion[0]),
-                mv(block.motion[1])
-            );
-        }
-    }
-
-    detail
+#[test]
+fn scaled_rows_skip_the_padding_after_each_scanline() {
+    let mut output = [255; 8];
+    let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    scale_rgb((&input, (2, 2)), (1, 2), &mut output, 4);
+    assert_eq!(output, [4, 5, 6, 255, 10, 11, 12, 255]);
 }

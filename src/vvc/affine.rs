@@ -75,6 +75,18 @@ impl Slope {
         })
     }
 }
+fn field_at(field: &mut Motion, slopes: &[(Slope, bool); 2], u: &Cu, (x, y): (usize, usize)) {
+    for (l, (s, wild)) in slopes.iter().enumerate() {
+        if field.refs[l] >= 0 {
+            let (x, y) = if *wild {
+                (u.w / 2, u.h / 2)
+            } else {
+                (x + 2, y + 2)
+            };
+            field.v[l] = s.at(x as i32, y as i32)
+        }
+    }
+}
 impl Worker<'_> {
     /// Store the motion of every block of a unit with an affine model.
     fn spread(&mut self, u: &mut Cu, m: Model) {
@@ -87,16 +99,7 @@ impl Worker<'_> {
         for y in (0..u.h).step_by(4) {
             let row = self.side.cell(u.x, u.y + y);
             for x in (0..u.w).step_by(4) {
-                for (l, (s, wild)) in slopes.iter().enumerate() {
-                    if field.refs[l] >= 0 {
-                        let (x, y) = if *wild {
-                            (u.w / 2, u.h / 2)
-                        } else {
-                            (x + 2, y + 2)
-                        };
-                        field.v[l] = s.at(x as i32, y as i32)
-                    }
-                }
+                field_at(&mut field, &slopes, u, (x, y));
                 self.pic.motion[row + x / 4] = field
             }
         }
@@ -151,53 +154,64 @@ impl Worker<'_> {
     }
     /// Find the model with a number, without that of an earlier picture.
     fn model(&self, u: &Cu, index: usize, most: usize) -> Model {
-        let mut n = 0;
-        if self.s.affine {
-            let (x, y) = (u.x as isize, u.y as isize);
-            let (w, h) = (u.w as isize, u.h as isize);
-            let left = [(x - 1, y + h), (x - 1, y + h - 1)];
-            let top = [(x + w, y - 1), (x + w - 1, y - 1), (x - 1, y - 1)];
-            for side in [&left[..], &top] {
-                let found = side.iter().find_map(|&(x, y)| {
-                    let m = self.mergeable(u, x, y)?;
-                    let n = self.neighbour(x, y, 0)?;
-                    n.is(Unit::AFFINE).then_some((m, n))
-                });
-                if let Some((motion, v)) = found {
-                    if n == index {
-                        let mut points = Points::default();
-                        for (l, p) in points.iter_mut().enumerate() {
-                            if motion.refs[l] >= 0 {
-                                *p = self.inherit(u, &v, l)
-                            }
-                        }
-                        return Model {
-                            points,
-                            six: v.is(Unit::SIX),
-                            motion,
-                        };
-                    }
-                    n += 1
-                }
-            }
-            let corners = self.corners(u);
-            for kind in if self.s.affine6 { 0 } else { 4 }..6 {
-                if n >= most {
-                    break;
-                }
-                if let Some(m) = construct(&corners, kind, u.w, u.h) {
-                    if n == index {
-                        return m;
-                    }
-                    n += 1
-                }
-            }
+        if self.s.affine
+            && let Some(m) = self.nearby_model(u, index, most)
+        {
+            return m;
         }
         let mut motion = Motion::INTRA;
         motion.refs[..2 - self.sh.kind.min(1)].fill(0);
         Model {
             points: Default::default(),
             six: false,
+            motion,
+        }
+    }
+    fn inherited_neighbor(&self, u: &Cu, x: isize, y: isize) -> Option<(Motion, Unit)> {
+        let m = self.mergeable(u, x, y)?;
+        let n = self.neighbour(x, y, 0)?;
+        n.is(Unit::AFFINE).then_some((m, n))
+    }
+    fn nearby_model(&self, u: &Cu, index: usize, most: usize) -> Option<Model> {
+        let mut n = 0;
+        let [x, y, w, h] = u.area().map(|v| v as isize);
+        let left = [(x - 1, y + h), (x - 1, y + h - 1)];
+        let top = [(x + w, y - 1), (x + w - 1, y - 1), (x - 1, y - 1)];
+        for side in [&left[..], &top] {
+            let found = side
+                .iter()
+                .find_map(|&(x, y)| self.inherited_neighbor(u, x, y));
+            if let Some((motion, v)) = found {
+                if n == index {
+                    return Some(self.inherited_model(u, motion, &v));
+                }
+                n += 1
+            }
+        }
+        let corners = self.corners(u);
+        for kind in if self.s.affine6 { 0 } else { 4 }..6 {
+            if n >= most {
+                break;
+            }
+            if let Some(m) = construct(&corners, kind, u.w, u.h) {
+                if n == index {
+                    return Some(m);
+                }
+                n += 1
+            }
+        }
+        None
+    }
+    fn inherited_model(&self, u: &Cu, motion: Motion, v: &Unit) -> Model {
+        let mut points = Points::default();
+        for (l, p) in points.iter_mut().enumerate() {
+            if motion.refs[l] >= 0 {
+                *p = self.inherit(u, v, l)
+            }
+        }
+        Model {
+            points,
+            six: v.is(Unit::SIX),
             motion,
         }
     }
@@ -230,33 +244,10 @@ impl Worker<'_> {
         let Some(c) = self.refs.collocated.clone().filter(|_| self.h.temporal) else {
             return false;
         };
-        let (x, y) = (u.x as isize, u.y as isize);
-        let mut offset = Vector::ZERO;
-        if let Some(m) = self.mergeable(u, x - 1, y + u.h as isize - 1) {
-            for l in 0..2 - self.sh.kind.min(1) {
-                let i = m.refs[l];
-                if i >= 0 && self.refs.list[l][i as usize].poc == c.poc {
-                    offset = m.v[l].round(4);
-                    break;
-                }
-            }
-        }
-        let size = 1 << self.s.ctb;
-        let (cx, cy) = (u.x & !(size - 1), u.y & !(size - 1));
-        let right = (self.area[2] - 1).min(cx + size + 3);
-        let bottom = (self.p.h - 1).min(cy + size - 1);
-        let find = |x: usize, y: usize| {
-            let x = (x as i32 + offset.x).clamp(cx as i32, right as i32) as usize;
-            let y = (y as i32 + offset.y).clamp(cy as i32, bottom as i32) as usize;
-            let mut m = Motion::INTRA;
-            for l in 0..2 - self.sh.kind.min(1) {
-                if let Some(v) = self.collocated(x, y, l, 0, true) {
-                    m.v[l] = v;
-                    m.refs[l] = 0
-                }
-            }
-            (m.refs != [-1; 2]).then_some(m)
-        };
+
+        let offset = self.earlier_offset(u, c.poc);
+        let origin = (u.x, u.y);
+        let find = |x, y| self.earlier_motion(origin, offset, (x, y));
         let Some(middle) = find(u.x + u.w / 2, u.y + u.h / 2) else {
             return false;
         };
@@ -268,28 +259,67 @@ impl Worker<'_> {
                 let (x, y) = (i % cols * 8 + 4, i / cols * 8 + 4);
                 *m = find(u.x + x, u.y + y).unwrap_or(middle)
             }
-            for y in 0..u.h / 8 {
-                for x in 0..cols {
-                    let m = field[y * cols + x];
-                    let (x, y) = (u.x + 8 * x, u.y + 8 * y);
-                    let cell = self.side.cell(x, y);
-                    let motion = &mut self.pic.motion;
-                    motion[cell..cell + 2].fill(m);
-                    motion[cell + self.side.cols..][..2].fill(m)
-                }
-            }
+            self.store_earlier(u, &field, cols);
             self.plan = Plan::Blocks
         }
         true
     }
+    fn earlier_offset(&self, u: &Cu, poc: i32) -> Vector {
+        let (x, y) = (u.x as isize, u.y as isize);
+        let mut offset = Vector::ZERO;
+        if let Some(m) = self.mergeable(u, x - 1, y + u.h as isize - 1) {
+            for l in 0..2 - self.sh.kind.min(1) {
+                let i = m.refs[l];
+                if i >= 0 && self.refs.list[l][i as usize].poc == poc {
+                    offset = m.v[l].round(4);
+                    break;
+                }
+            }
+        }
+        offset
+    }
+    fn earlier_motion(
+        &self,
+        (ux, uy): (usize, usize),
+        offset: Vector,
+        (x, y): (usize, usize),
+    ) -> Option<Motion> {
+        let size = 1 << self.s.ctb;
+        let (cx, cy) = (ux & !(size - 1), uy & !(size - 1));
+        let right = (self.area[2] - 1).min(cx + size + 3);
+        let bottom = (self.p.h - 1).min(cy + size - 1);
+        let x = (x as i32 + offset.x).clamp(cx as i32, right as i32) as usize;
+        let y = (y as i32 + offset.y).clamp(cy as i32, bottom as i32) as usize;
+        let mut m = Motion::INTRA;
+        for l in 0..2 - self.sh.kind.min(1) {
+            if let Some(v) = self.collocated((x, y), l, 0, true) {
+                m.v[l] = v;
+                m.refs[l] = 0
+            }
+        }
+        (m.refs != [-1; 2]).then_some(m)
+    }
+    fn store_earlier(&mut self, u: &Cu, field: &[Motion], cols: usize) {
+        for y in 0..u.h / 8 {
+            for x in 0..cols {
+                let m = field[y * cols + x];
+                let (x, y) = (u.x + 8 * x, u.y + 8 * y);
+                let cell = self.side.cell(x, y);
+                let motion = &mut self.pic.motion;
+                motion[cell..cell + 2].fill(m);
+                motion[cell + self.side.cols..][..2].fill(m)
+            }
+        }
+    }
+}
+impl Worker<'_> {
     /// Affine unit with differences sent for its corners.
     pub fn sent_affine(
         &mut self,
         u: &mut Cu,
         motion: Motion,
-        count: usize,
+        (count, shift): (usize, u32),
         sent: [([Vector; 3], bool); 2],
-        shift: u32,
     ) {
         let mut points = Points::default();
         for l in 0..2 {
@@ -297,7 +327,7 @@ impl Worker<'_> {
                 continue;
             };
             let (delta, second) = sent[l];
-            let p = self.predicted_corners(u, l, i, count, shift, second as usize);
+            let p = self.predicted_corners(u, (l, i), (count, shift), second as usize);
             for k in 0..count {
                 let mut d = delta[k].map(|v| v << shift);
                 if k > 0 {
@@ -306,26 +336,14 @@ impl Worker<'_> {
                 points[l][k] = (p[k] + d).wrap()
             }
         }
-        self.spread(
-            u,
-            Model {
-                points,
-                six: count == 3,
-                motion,
-            },
-        )
+        let model = Model {
+            points,
+            six: count == 3,
+            motion,
+        };
+        self.spread(u, model)
     }
-    /// Predictions of the vectors at the corners, H.266 8.5.5.7.
-    fn predicted_corners(
-        &self,
-        u: &Cu,
-        l: usize,
-        index: usize,
-        count: usize,
-        shift: u32,
-        choice: usize,
-    ) -> [Vector; 3] {
-        let poc = self.refs.list[l][index].poc;
+    fn inherited_corners(&self, u: &Cu, l: usize, poc: i32, shift: u32) -> (Points, usize) {
         let mut list = [[Vector::ZERO; 3]; 2];
         let mut n = 0;
         let (x, y) = (u.x as isize, u.y as isize);
@@ -346,20 +364,37 @@ impl Worker<'_> {
                 n += 1
             }
         }
-        if n > choice {
-            return list[choice];
-        }
+        (list, n)
+    }
+    fn neighbor_corners(&self, u: &Cu, l: usize, poc: i32, shift: u32) -> [Option<Vector>; 3] {
+        let (x, y) = (u.x as isize, u.y as isize);
+        let (w, h) = (u.w as isize, u.h as isize);
         let first = |places: &[(isize, isize)]| {
             places
                 .iter()
                 .find_map(|&(x, y)| self.towards(&self.motion(x, y, INTER)?, l, poc))
                 .map(|v| v.snap(shift))
         };
-        let corners = [
+        [
             first(&[(x - 1, y - 1), (x, y - 1), (x - 1, y)]),
             first(&[(x + w - 1, y - 1), (x + w, y - 1)]),
             first(&[(x - 1, y + h - 1), (x - 1, y + h)]),
-        ];
+        ]
+    }
+    /// Predictions of the vectors at the corners, H.266 8.5.5.7.
+    fn predicted_corners(
+        &self,
+        u: &Cu,
+        (l, index): (usize, usize),
+        (count, shift): (usize, u32),
+        choice: usize,
+    ) -> [Vector; 3] {
+        let poc = self.refs.list[l][index].poc;
+        let (mut list, mut n) = self.inherited_corners(u, l, poc, shift);
+        if n > choice {
+            return list[choice];
+        }
+        let corners = self.neighbor_corners(u, l, poc, shift);
         if n < 2 && corners[..count].iter().all(Option::is_some) {
             list[n] = corners.map(Option::unwrap_or_default);
             n += 1
@@ -380,43 +415,16 @@ impl Worker<'_> {
 }
 /// Build a model from the motion at three or two corners.
 fn construct(corners: &[Option<Motion>; 4], kind: usize, w: usize, h: usize) -> Option<Model> {
-    const USED: [&[usize]; 6] = [
-        &[0, 1, 2],
-        &[0, 1, 3],
-        &[0, 2, 3],
-        &[1, 2, 3],
-        &[0, 1],
-        &[0, 2],
-    ];
-    let used = USED[kind];
-    let mut c = [Motion::INTRA; 3];
-    for (m, &i) in c.iter_mut().zip(used) {
-        *m = corners[i]?
-    }
+    let (c, count) = used_corners(corners, kind)?;
     let mut points = Points::default();
     let mut motion = Motion::INTRA;
     for (l, p) in points.iter_mut().enumerate() {
         let r = c[0].refs[l];
-        if r < 0 || c[..used.len()].iter().any(|m| m.refs[l] != r) {
+        if r < 0 || c[..count].iter().any(|m| m.refs[l] != r) {
             continue;
         }
         motion.refs[l] = r;
-        let [a, b, d] = c.map(|m| m.v[l]);
-        *p = match kind {
-            0 => [a, b, d],
-            1 => [a, b, (d + a - b).clip()],
-            2 => [a, (d + a - b).clip(), b],
-            3 => [(a + b - d).clip(), a, b],
-            4 => [a, b, Vector::ZERO],
-            _ => {
-                let shift = 7 + w.ilog2() - h.ilog2();
-                let v = Vector {
-                    x: (a.x << 7) + ((b.y - a.y) << shift),
-                    y: (a.y << 7) - ((b.x - a.x) << shift),
-                };
-                [a, v.round(7).clip(), Vector::ZERO]
-            }
-        }
+        *p = control_points(c.map(|m| m.v[l]), kind, w, h);
     }
     if motion.refs == [-1; 2] {
         return None;
@@ -430,6 +438,39 @@ fn construct(corners: &[Option<Motion>; 4], kind: usize, w: usize, h: usize) -> 
         motion,
     })
 }
+fn used_corners(corners: &[Option<Motion>; 4], kind: usize) -> Option<([Motion; 3], usize)> {
+    const USED: [&[usize]; 6] = [
+        &[0, 1, 2],
+        &[0, 1, 3],
+        &[0, 2, 3],
+        &[1, 2, 3],
+        &[0, 1],
+        &[0, 2],
+    ];
+    let used = USED[kind];
+    let mut c = [Motion::INTRA; 3];
+    for (m, &i) in c.iter_mut().zip(used) {
+        *m = corners[i]?
+    }
+    Some((c, used.len()))
+}
+fn control_points([a, b, d]: [Vector; 3], kind: usize, w: usize, h: usize) -> [Vector; 3] {
+    match kind {
+        0 => [a, b, d],
+        1 => [a, b, (d + a - b).clip()],
+        2 => [a, (d + a - b).clip(), b],
+        3 => [(a + b - d).clip(), a, b],
+        4 => [a, b, Vector::ZERO],
+        _ => {
+            let shift = 7 + w.ilog2() - h.ilog2();
+            let v = Vector {
+                x: (a.x << 7) + ((b.y - a.y) << shift),
+                y: (a.y << 7) - ((b.x - a.x) << shift),
+            };
+            [a, v.round(7).clip(), Vector::ZERO]
+        }
+    }
+}
 #[test]
 fn slopes() {
     let p = [Vector { x: 16, y: 0 }, Vector { x: 32, y: 8 }, Vector::ZERO];
@@ -439,4 +480,17 @@ fn slopes() {
     // Four parameters turn and zoom, so that down follows from across.
     assert_eq!(s.at(0, 16), Vector { x: 8, y: 16 });
     assert!(!s.wild(false));
+}
+
+#[test]
+fn affine_models_require_a_common_reference_for_every_used_corner() {
+    let mut first = Motion::INTRA;
+    first.refs = [1, 2];
+    let mut second = first;
+    second.refs[1] = 1;
+    let corners = [Some(first), Some(second), None, None];
+    assert!(construct(&corners, 0, 16, 16).is_none());
+    let model = construct(&corners, 4, 16, 16).unwrap();
+    assert_eq!(model.motion.refs, [1, -1]);
+    assert!(!model.six);
 }

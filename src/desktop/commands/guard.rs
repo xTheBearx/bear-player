@@ -1,8 +1,11 @@
 // Ignore old hits after a keyboard shortcut or drop has changed menus.
-use super::*;
+#[cfg(test)]
+use crate::desktop::view;
+use crate::desktop::{Action, Menu};
 
 pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
-    use Action::{CancelDecoder, Consent};
+    use Action::{CancelDecoder, CheckUpdate, Consent};
+    use Action::{DownloadUpdate, InstallUpdate, OpenDiagnostics, ReleasePage};
     use Menu::{Decoder, Help, Updates};
     match action {
         Action::Edit(_) => menu != Some(Menu::Style),
@@ -11,7 +14,11 @@ pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
         Action::Scan => menu != Some(Menu::Files),
         Action::Decode => menu != Some(Menu::Video),
         Consent(id, _) | CancelDecoder(id) => menu != Some(Decoder(id)),
-        Action::CheckUpdate => !matches!(menu, Some(Help | Updates)),
+        InstallUpdate | DownloadUpdate | ReleasePage => menu != Some(Updates),
+        OpenDiagnostics | CheckUpdate => !matches!(
+            (action, menu),
+            (_, Some(Help)) | (CheckUpdate, Some(Updates))
+        ),
         Action::Repair(choice) => !choice.shown(menu),
         _ => false,
     }

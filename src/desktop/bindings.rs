@@ -40,6 +40,12 @@ pub(super) const COMMANDS: &[(&str, Action)] = &[
 fn action(s: &str) -> Option<Action> {
     COMMANDS.iter().find(|(name, _)| s == *name).map(|v| v.1)
 }
+fn reserved(k: K, ctrl: bool) -> bool {
+    let edit = matches!(k, K::Z | K::Y | K::A);
+    let standard = edit || matches!(k, K::Num1 | K::Num2 | K::Num3);
+    k == K::Escape || ctrl && standard && keys::reserved(k, ctrl)
+}
+
 impl Bindings {
     pub(super) fn parse(s: &str) -> Result<Self, String> {
         let mut bindings = Self::default();
@@ -60,7 +66,7 @@ impl Bindings {
                     let ctrl = name.starts_with("ctrl+");
                     let key = K::from_name(name.strip_prefix("ctrl+").unwrap_or(&name))
                         .ok_or_else(error)?;
-                    if key == K::Escape {
+                    if reserved(key, ctrl) {
                         return Err(error());
                     }
                     bindings.keys.push((key, ctrl, action))
@@ -99,4 +105,35 @@ fn mapping() {
     assert!(b.lookup(K::J, false).is_none());
     assert!(matches!(b.wheel(-1), Some(Action::Key(K::Left))));
     assert!(Bindings::parse("J = junk").is_err());
+}
+
+impl Bindings {
+    pub(super) fn configured(&self, action: Action) -> Option<String> {
+        let custom = self.keys.iter().copied().rev();
+        let aliases = self
+            .aliases
+            .iter()
+            .filter_map(|&(k, ctrl, i)| Some((k, ctrl, COMMANDS.get(i)?.1)));
+        for (key, ctrl, a) in custom.chain(aliases) {
+            let bound = self.lookup(key, ctrl);
+            let current = bound.is_some_and(|b| keys::same(b, a));
+            if current && keys::same(action, a) {
+                let prefix = if ctrl { "Ctrl+" } else { "" };
+                return Some(format!("{prefix}{}", key.name()));
+            }
+        }
+        None
+    }
+}
+
+#[test]
+fn custom_keys_cannot_shadow_queue_edits() {
+    for key in ["Ctrl+Y", "Ctrl+Z", "Ctrl+A", "Ctrl+1"] {
+        assert!(Bindings::parse(&format!("{key} = next")).is_err());
+    }
+    let custom = Bindings::parse("Ctrl+J = next").unwrap();
+    assert_eq!(
+        custom.configured(Action::Key(K::N)).as_deref(),
+        Some("Ctrl+J")
+    );
 }

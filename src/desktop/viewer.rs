@@ -8,7 +8,7 @@ impl Player {
     pub(super) fn is_photo(&self) -> bool {
         self.media
             .as_ref()
-            .is_some_and(|m| m.still || m.photo.is_some())
+            .is_some_and(|m| m.source.still || m.output.photo.is_some())
     }
 
     pub(super) fn menu_title(&self, menu: Menu, name: Title) -> Title {
@@ -19,26 +19,35 @@ impl Player {
         }
     }
 
-    pub(super) fn image_rows(&self) -> Vec<Row> {
-        let compare = if self.ui.compare.active() {
+    fn compare_label(&self) -> Title {
+        if self.ui.compare.active() {
             "Close comparison    F7"
         } else {
             "Compare image…    F7"
-        };
+        }
+    }
+    pub(super) fn image_rows(&self) -> Vec<Row> {
         let mut items = vec![
             (
                 "Image information…".into(),
                 Action::Menu(Menu::Photograph),
                 false,
             ),
-            (compare.into(), Action::Key(K::F7), false),
+            (self.compare_label().into(), Action::Key(K::F7), false),
             ("Save frame PNG    F8".into(), Action::Key(K::F8), false),
             (
-                "Actual pixels    Ctrl+1".into(),
+                "Actual pixels    Ctrl+Shift+1".into(),
                 Action::Pixels,
                 self.ui.picture.native(),
             ),
         ];
+        for (name, key) in [
+            ("Zoom in", K::Equals),
+            ("Zoom out", K::Minus),
+            ("Fit image", K::Num0),
+        ] {
+            items.push((name.into(), Action::PhotoZoom(key), false));
+        }
         self.entries(&mut items);
         items.extend(self.ui.picture.menu());
         self.picture_controls(&mut items);
@@ -47,9 +56,9 @@ impl Player {
 
     fn entries(&self, items: &mut Vec<Row>) {
         if let Some(m) = &self.media
-            && m.pages.1 > 1
+            && m.source.pages.1 > 1
         {
-            let (n, count) = m.pages;
+            let (n, count) = m.source.pages;
             let label = format!("Page or entry    {} of {count}   ›", n + 1);
             let action = Action::Beside(dials::Side::Pages);
             items.push((label, action, false));
@@ -64,7 +73,7 @@ impl Player {
     }
 
     pub(super) fn page_rows(&self) -> Vec<Row> {
-        let (n, count) = self.media.as_ref().map_or((0, 0), |m| m.pages);
+        let (n, count) = self.media.as_ref().map_or((0, 0), |m| m.source.pages);
         (0..count)
             .map(|i| ((i + 1).to_string(), Action::Page(i), i == n))
             .collect()
@@ -90,8 +99,8 @@ impl Player {
 
     pub(super) fn photo_page(&mut self, n: usize) {
         if let Some(m) = &self.media
-            && n < m.pages.1
-            && m.pages.1 > 1
+            && n < m.source.pages.1
+            && m.source.pages.1 > 1
             && let Some(path) = self.list.get(self.idx)
         {
             self.ui.health.opening();
@@ -102,10 +111,10 @@ impl Player {
     pub(super) fn photo_info_rows(&self) -> Vec<Row> {
         let mut items = Vec::new();
         if let Some(m) = &self.media {
-            let bits = m.photo.as_ref().map_or(8, |p| p.depth);
-            let label = format!("{} × {} · {bits} bit", m.w, m.h);
+            let bits = m.output.photo.as_ref().map_or(8, |p| p.depth);
+            let label = format!("{} × {} · {bits} bit", m.source.w, m.source.h);
             items.push((label, Action::Keep, false));
-            if let Some((w, h)) = m.photo_source {
+            if let Some((w, h)) = m.source.photo_source {
                 items.push((
                     format!("Reduced preview · Original {w} × {h}"),
                     Action::Keep,
@@ -113,7 +122,8 @@ impl Player {
                 ));
             }
             items.extend(
-                m.photo_info
+                m.source
+                    .photo_info
                     .iter()
                     .map(|s| (s.clone(), Action::Keep, false)),
             );

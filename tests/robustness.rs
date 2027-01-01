@@ -42,6 +42,46 @@ fn program_without_video_payload() {
     }
 }
 
+fn pcm_header(channels: u16, bits: u16, rate: u32, count: u32) -> Vec<u8> {
+    let align = channels * (bits / 8);
+    let size = count * align as u32;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + size).to_le_bytes());
+    bytes.extend(b"WAVEfmt \x10\0\0\0\x01\0");
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * align as u32).to_le_bytes());
+    bytes.extend(align.to_le_bytes());
+    bytes.extend(bits.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(size.to_le_bytes());
+    bytes
+}
+
+fn pcm_samples(
+    draw: &mut impl FnMut() -> u32,
+    bytes: &mut Vec<u8>,
+    (channels, bits): (u16, u16),
+    count: u32,
+) -> Vec<[f32; 2]> {
+    let mut expected = vec![];
+    for _ in 0..count {
+        let mut pair = [0.; 2];
+        for sample in &mut pair[..channels as usize] {
+            let value = draw() as i32;
+            let signed = value >> (32 - bits);
+            let code = if bits == 8 { signed + 128 } else { signed };
+            bytes.extend(&code.to_le_bytes()[..bits as usize / 8]);
+            *sample = signed as f32 / (1u32 << (bits - 1)) as f32;
+        }
+        if channels == 1 {
+            pair[1] = pair[0]
+        }
+        expected.push(pair)
+    }
+    expected
+}
+
 #[test]
 fn generated_pcm_packets() {
     // Fixed seed so a failing generated case has a stable ordinal in CI.
@@ -54,34 +94,9 @@ fn generated_pcm_packets() {
         let channels = 1 + (draw() >> 31) as u16;
         let bits = [8u16, 16, 24, 32][(draw() >> 30) as usize];
         let rate = [8000u32, 44100, 48000, 96000][(draw() >> 30) as usize];
-        let align = channels * (bits / 8);
         let count = 2 * ((draw() % 100) + 1);
-        let size = count * align as u32;
-        let mut bytes = b"RIFF".to_vec();
-        bytes.extend((36 + size).to_le_bytes());
-        bytes.extend(b"WAVEfmt \x10\0\0\0\x01\0");
-        bytes.extend(channels.to_le_bytes());
-        bytes.extend(rate.to_le_bytes());
-        bytes.extend((rate * align as u32).to_le_bytes());
-        bytes.extend(align.to_le_bytes());
-        bytes.extend(bits.to_le_bytes());
-        bytes.extend(b"data");
-        bytes.extend(size.to_le_bytes());
-        let mut expected = vec![];
-        for _ in 0..count {
-            let mut pair = [0.; 2];
-            for sample in &mut pair[..channels as usize] {
-                let value = draw() as i32;
-                let signed = value >> (32 - bits);
-                let code = if bits == 8 { signed + 128 } else { signed };
-                bytes.extend(&code.to_le_bytes()[..bits as usize / 8]);
-                *sample = signed as f32 / (1u32 << (bits - 1)) as f32;
-            }
-            if channels == 1 {
-                pair[1] = pair[0]
-            }
-            expected.push(pair)
-        }
+        let mut bytes = pcm_header(channels, bits, rate, count);
+        let expected = pcm_samples(&mut draw, &mut bytes, (channels, bits), count);
         let m = Media::decode(&bytes).unwrap();
         assert_eq!(m.rate, rate);
         assert_eq!(m.samples, expected, "generated PCM case {case}");

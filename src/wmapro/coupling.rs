@@ -14,8 +14,8 @@ impl Coupling {
         for _ in 0..size * (size - 1) / 2 {
             angles.push(b.get(6)?)
         }
-        for i in 0..size {
-            matrix[i][i] = if b.flag()? { 1. } else { -1. }
+        for (i, row) in matrix.iter_mut().enumerate().take(size) {
+            row[i] = if b.flag()? { 1. } else { -1. }
         }
         let mut angles = angles.into_iter();
         for i in 1..size {
@@ -44,19 +44,18 @@ impl Coupling {
             {
                 row[..3].copy_from_slice(&values.map(|v| v / 256.));
             }
-        } else {
-            // The fixed transforms use a cosine basis rounded to
-            // eight fraction bits. No fixed basis above six channels.
-            if size > 6 {
-                return None;
-            }
-            for i in 0..size {
-                for j in 0..size {
-                    let beta = if j == 0 { 1. } else { 2. };
-                    let angle = std::f64::consts::PI * ((2 * i + 1) * j) as f64 / (2 * size) as f64;
-                    matrix[i][j] =
-                        (256. * (beta / size as f64).sqrt() * angle.cos()).round() / 256.;
-                }
+            return Some(());
+        }
+        // The fixed transforms use a cosine basis rounded to
+        // eight fraction bits. No fixed basis above six channels.
+        if size > 6 {
+            return None;
+        }
+        for (i, row) in matrix.iter_mut().enumerate().take(size) {
+            for (j, entry) in row.iter_mut().enumerate().take(size) {
+                let beta = if j == 0 { 1. } else { 2. };
+                let angle = std::f64::consts::PI * ((2 * i + 1) * j) as f64 / (2 * size) as f64;
+                *entry = (256. * (beta / size as f64).sqrt() * angle.cos()).round() / 256.;
             }
         }
 
@@ -125,6 +124,25 @@ impl Coupling {
             }
         }
     }
+    fn mode(b: &mut Bits, size: usize) -> Option<Option<usize>> {
+        // US7299190B2, Fig. 25. A pair can use the same signed
+        // unitary matrix as a larger group. Only the sum/difference
+        // mode uses the extra stereo gain on uncoupled bands.
+        let mode = if size == 2 {
+            let pair = b.get(2)?;
+            if pair == 2 {
+                return Some(None);
+            }
+            pair
+        } else {
+            if !b.flag()? {
+                return Some(None);
+            }
+            2 + b.get(1)?
+        };
+        Some(Some(mode))
+    }
+
     pub(super) fn read(
         b: &mut Bits,
         channels: usize,
@@ -142,41 +160,38 @@ impl Coupling {
             if size == 1 {
                 continue;
             }
-            // US7299190B2, Fig. 25. A pair can use the same signed
-            // unitary matrix as a larger group. Only the sum/difference
-            // mode uses the extra stereo gain on uncoupled bands.
-            let mode = if size == 2 {
-                let pair = b.get(2)?;
-                if pair == 2 {
-                    continue;
-                }
-                pair
-            } else {
-                if !b.flag()? {
-                    continue;
-                }
-                2 + b.get(1)?
+            let Some(mode) = Self::mode(b, size)? else {
+                continue;
             };
-            let stereo_sum = stereo && size == 2 && mode < 2;
-
-            let (matrix, all) = Self::transform(b, size, mode, stereo)?;
-            let mut active = [all; 28];
-            if !all {
-                for item in &mut active[..bands] {
-                    *item = b.flag()?
-                }
-            }
-            #[cfg(feature = "wma-trace")]
-            if stereo && size == 2 && mode == 3 && active[..bands].contains(&true) {
-                crate::wma_trace::record("pro-custom-stereo");
-            }
-            groups.push(Self {
-                members,
-                matrix,
-                active,
-                stereo_sum,
-            });
+            groups.push(Self::group(b, members, (mode, stereo), bands)?);
         }
         Some(groups)
+    }
+    fn group(
+        b: &mut Bits,
+        members: Vec<usize>,
+        (mode, stereo): (usize, bool),
+        bands: usize,
+    ) -> Option<Self> {
+        let size = members.len();
+        let stereo_sum = stereo && size == 2 && mode < 2;
+
+        let (matrix, all) = Self::transform(b, size, mode, stereo)?;
+        let mut active = [all; 28];
+        if !all {
+            for item in &mut active[..bands] {
+                *item = b.flag()?
+            }
+        }
+        #[cfg(feature = "wma-trace")]
+        if stereo && size == 2 && mode == 3 && active[..bands].contains(&true) {
+            crate::wma_trace::record("pro-custom-stereo");
+        }
+        Some(Self {
+            members,
+            matrix,
+            active,
+            stereo_sum,
+        })
     }
 }

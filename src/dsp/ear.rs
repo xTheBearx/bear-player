@@ -1,5 +1,5 @@
 // How loud the sound is around each frequency, for the equalizer.
-use super::{BANDS, Pair};
+use super::spectrum::{BANDS, Pair};
 /// Sound that is looked at together, a sixth of a second, and how much of it
 /// is new each time.
 const SPAN: usize = 8192;
@@ -49,7 +49,7 @@ impl Ear {
             self.measure(rate)
         }
     }
-    fn measure(&mut self, rate: f32) {
+    fn prepare_turns(&mut self) {
         let turn = std::f32::consts::TAU / SPAN as f32;
         if self.turns.is_empty() {
             self.turns = (0..SPAN)
@@ -57,6 +57,9 @@ impl Ear {
                 .map(|(s, c)| [c, s])
                 .collect();
         }
+    }
+    fn measure(&mut self, rate: f32) {
+        self.prepare_turns();
         // Left and right as one complex signal. They come apart again below,
         // so sound that differs between them does not cancel out.
         let data = (0..SPAN).map(|i| {
@@ -127,19 +130,24 @@ fn levels_of_tones() {
                 (0.95, [0.1, -0.1], -20.),
                 (1., [0.1, 0.], -23.),
             ] {
-                let mut ear = Ear::default();
-                ear.listen(true);
-                waves(&mut ear, BANDS[i] * shift, gain, rate);
-                let near = (ear.level(i) - want).abs();
-                assert!(near < 0.6, "{rate} {i} {shift} {}", ear.level(i));
-                for j in (0..31).filter(|j| i.abs_diff(*j) > 3) {
-                    assert!(ear.level(j) < want - 30., "{i} {j} {}", ear.level(j))
-                }
-                ear.fall(0.1);
-                assert!((ear.level(i) - want + 4.5).abs() < 0.6);
-                ear.fall(2.);
-                assert!(ear.quiet());
+                check_tone(rate, i, shift, (gain, want));
             }
         }
     }
+}
+
+#[cfg(test)]
+fn check_tone(rate: f32, i: usize, shift: f32, (gain, want): (Pair, f32)) {
+    let mut ear = Ear::default();
+    ear.listen(true);
+    waves(&mut ear, BANDS[i] * shift, gain, rate);
+    let near = (ear.level(i) - want).abs();
+    assert!(near < 0.6, "{rate} {i} {shift} {}", ear.level(i));
+    for j in (0..31).filter(|j| i.abs_diff(*j) > 3) {
+        assert!(ear.level(j) < want - 30., "{i} {j} {}", ear.level(j))
+    }
+    ear.fall(0.1);
+    assert!((ear.level(i) - want + 4.5).abs() < 0.6);
+    ear.fall(2.);
+    assert!(ear.quiet());
 }

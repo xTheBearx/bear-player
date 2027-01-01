@@ -51,48 +51,57 @@ fn scalar(b: &mut Bits, m: usize, gain: usize) -> Option<f64> {
         -bias + (large + 1) as f64 * step
     })
 }
+fn gains(b: &mut Bits, bap: &[usize]) -> Option<[usize; 256]> {
+    let mode = b.get(2)?;
+    let limit = [0, 11, 16, 16][mode];
+    let mut gains = [0; 256];
+    let mut packed = 0;
+    let mut divisor = 0;
+    for (k, &p) in bap.iter().enumerate() {
+        if !(8..=limit).contains(&p) {
+            continue;
+        }
+        if mode != 3 {
+            gains[k] = mode * b.get(1)?;
+            continue;
+        }
+        if divisor == 0 {
+            packed = b.get(5)?;
+            if packed >= 27 {
+                return None;
+            }
+            divisor = 9;
+        }
+        gains[k] = (packed / divisor) % 3;
+        divisor /= 3;
+    }
+    Some(gains)
+}
+
+fn vector(b: &mut Bits, p: usize, gain: usize) -> Option<[f64; 6]> {
+    let mut x = [0.; 6];
+    if p < 8 {
+        let index = OFFSET[p] + b.get(WIDTH[p])?;
+        x = VQ[index].map(|v| v as f64 / 32768.);
+    } else {
+        for v in &mut x {
+            *v = scalar(b, WIDTH[p], gain)?
+        }
+    }
+    Some(x)
+}
+
 pub(super) fn unpack(b: &mut Bits, c: &mut Channel, block: usize) -> Option<()> {
     let data = c.hybrid.as_mut()?;
     if block == 0 {
-        let mode = b.get(2)?;
-        let limit = [0, 11, 16, 16][mode];
-        let mut gains = [0; 256];
-        let mut packed = 0;
-        let mut divisor = 0;
-        for k in c.lo..c.end {
-            if !(8..=limit).contains(&c.bap[k]) {
-                continue;
-            }
-            gains[k] = if mode == 3 {
-                if divisor == 0 {
-                    packed = b.get(5)?;
-                    if packed >= 27 {
-                        return None;
-                    }
-                    divisor = 9;
-                }
-                let digit = (packed / divisor) % 3;
-                divisor /= 3;
-                digit
-            } else {
-                mode * b.get(1)?
-            };
-        }
+        let gains = gains(b, c.bap.get(c.lo..c.end)?)?;
         data.resize(c.end, [0.; 6]);
         for k in c.lo..c.end {
             let p = c.bap[k];
             if p == 0 {
                 continue;
             }
-            let mut x = [0.; 6];
-            if p < 8 {
-                let index = OFFSET[p] + b.get(WIDTH[p])?;
-                x = VQ[index].map(|v| v as f64 / 32768.);
-            } else {
-                for v in &mut x {
-                    *v = scalar(b, WIDTH[p], gains[k])?
-                }
-            }
+            let x = vector(b, p, gains[k - c.lo])?;
             for (out, row) in data[k].iter_mut().zip(BASIS.iter()) {
                 *out = row.iter().zip(x).map(|(a, b)| a * b).sum::<f64>()
             }
@@ -134,6 +143,14 @@ mod tests {
             assert!((c.coeff[0] - expected).abs() < 1e-12);
         }
         assert_eq!(b.pos, 7);
+    }
+    #[test]
+    fn packed_gains_skip_unallocated_and_unscaled_bins() {
+        // Mode three, values 21 = 210 base three, 9 = 100 base three.
+        let mut bits = Bits::new(&[0b11101010, 0b10010000]);
+        let gain = gains(&mut bits, &[8, 0, 9, 16, 17, 8]).unwrap();
+        assert_eq!(&gain[..6], &[2, 0, 1, 0, 0, 1]);
+        assert_eq!(bits.pos, 12);
     }
     #[test]
     fn reject_reserved_gain_group_and_short_vector() {

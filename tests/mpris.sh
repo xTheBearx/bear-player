@@ -8,7 +8,9 @@ PYTHONPATH=tests python3 - "$work/hidden.y4m" <<'PY'
 import sys
 from desktop_check import fixture, Path
 fixture(Path(sys.argv[1]).with_name('cue.avi'))
-open(sys.argv[1],"wb").write(b"YUV4MPEG2 W16 H16 F10:1 C420\n"+(b"FRAME\n"+bytes([128])*384)*500)
+header = b"YUV4MPEG2 W16 H16 F10:1 C420\n"
+frame = b"FRAME\n" + bytes([128]) * 384
+Path(sys.argv[1]).write_bytes(header + frame * 500)
 PY
 gdbus monitor --session --dest org.mpris.MediaPlayer2.bearplayer \
         --object-path /org/mpris/MediaPlayer2 > "$work/signals" &
@@ -43,11 +45,13 @@ call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/0 12000000
 wait_property Position 12000000
 call_player "$prop.Set" "$player" Volume '<0.25>'
 wait_property Volume 0.25
-gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem \
+gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer \
+    --object-path /StatusNotifierItem \
     --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
-gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem \
+gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer \
+    --object-path /StatusNotifierItem \
     --method "$prop.Get" org.kde.StatusNotifierItem IconPixmap |
-    grep -q '(32, 32, \[byte 0x00'
+    grep -F '(32, 32, [byte 0x00' >/dev/null
 wait_property PlaybackStatus Playing
 # Verify command routing on the same stereo/visual cue used on real devices.
 call_player "$player.Next"
@@ -58,7 +62,8 @@ wait_property PlaybackStatus Paused
 # one than python3.
 tray=""
 for python in /usr/bin/python3 /usr/bin/python3.??; do
-    if [[ -z "$tray" ]] && "$python" -c 'from gi.repository import Gio' 2>/dev/null; then
+    if [[ -z "$tray" ]] &&
+        "$python" -c 'from gi.repository import Gio' 2>/dev/null; then
         tray=$python
     fi
 done
@@ -132,7 +137,8 @@ fi
 { read -r address; read -r daemon; } < <(
     dbus-daemon --session --fork --print-address=1 --print-pid=1
 )
-DBUS_SESSION_BUS_ADDRESS=$address target/debug/bear-player --private "$work/hidden.y4m" &
+DBUS_SESSION_BUS_ADDRESS=$address \
+    target/debug/bear-player --private "$work/hidden.y4m" &
 pid=$!
 trap 'kill "$pid" "$daemon" 2>/dev/null || true; rm -rf "$work"' EXIT
 DBUS_SESSION_BUS_ADDRESS=$address wait_property PlaybackStatus Playing

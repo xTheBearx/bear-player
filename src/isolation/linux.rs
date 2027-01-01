@@ -171,7 +171,12 @@ mod policy {
 
     /// Match a syscall, then allow only certain values of one 32-bit argument.
     /// All the arguments inspected here are integer flags or command numbers.
-    fn conditional(code: &mut Vec<sock_filter>, nr: c_long, arg: usize, mask: u32, values: &[u32]) {
+    fn conditional(
+        code: &mut Vec<sock_filter>,
+        nr: c_long,
+        (arg, mask): (usize, u32),
+        values: &[u32],
+    ) {
         let skip = u8::try_from(3 + 2 * values.len()).unwrap();
         code.push(equals(nr as u32, 0, skip));
         code.push(load(offset_of!(seccomp_data, args) + arg * 8));
@@ -182,51 +187,43 @@ mod policy {
         code.push(ret(DENY));
     }
 
-    fn rules() -> Vec<sock_filter> {
-        let mut code = vec![
-            load(offset_of!(seccomp_data, arch)),
-            equals(ARCH, 1, 0),
-            ret(SECCOMP_RET_KILL_PROCESS),
-            load(offset_of!(seccomp_data, nr)),
-        ];
-        // Unknown system calls, including alternate ABIs, are denied. This
-        // also rules out opening files, sockets, process creation and exec.
-        for nr in [
-            SYS_read,
-            SYS_readv,
-            SYS_pread64,
-            SYS_preadv,
-            SYS_lseek,
-            SYS_fstat,
-            SYS_write,
-            SYS_writev,
-            SYS_close,
-            SYS_brk,
-            SYS_munmap,
-            SYS_mremap,
-            SYS_madvise,
-            SYS_clock_gettime,
-            SYS_clock_nanosleep,
-            SYS_nanosleep,
-            SYS_gettimeofday,
-            SYS_getpid,
-            SYS_gettid,
-            SYS_sched_getaffinity,
-            SYS_sched_yield,
-            SYS_futex,
-            SYS_set_robust_list,
-            SYS_rseq,
-            SYS_getrandom,
-            SYS_rt_sigaction,
-            SYS_rt_sigprocmask,
-            SYS_rt_sigreturn,
-            SYS_sigaltstack,
-            SYS_restart_syscall,
-            SYS_exit,
-            SYS_exit_group,
-        ] {
-            code.extend([equals(nr as u32, 0, 1), ret(SECCOMP_RET_ALLOW)]);
-        }
+    // Unknown system calls, including alternate ABIs, are denied. This
+    // also rules out opening files, sockets, process creation and exec.
+    const UNCONDITIONAL: &[c_long] = &[
+        SYS_read,
+        SYS_readv,
+        SYS_pread64,
+        SYS_preadv,
+        SYS_lseek,
+        SYS_fstat,
+        SYS_write,
+        SYS_writev,
+        SYS_close,
+        SYS_brk,
+        SYS_munmap,
+        SYS_mremap,
+        SYS_madvise,
+        SYS_clock_gettime,
+        SYS_clock_nanosleep,
+        SYS_nanosleep,
+        SYS_gettimeofday,
+        SYS_getpid,
+        SYS_gettid,
+        SYS_sched_getaffinity,
+        SYS_sched_yield,
+        SYS_futex,
+        SYS_set_robust_list,
+        SYS_rseq,
+        SYS_getrandom,
+        SYS_rt_sigaction,
+        SYS_rt_sigprocmask,
+        SYS_rt_sigreturn,
+        SYS_sigaltstack,
+        SYS_restart_syscall,
+        SYS_exit,
+        SYS_exit_group,
+    ];
+    fn thread_rules(code: &mut Vec<sock_filter>) {
         // pthread_create falls back to clone when clone3 is unavailable.
         // Only clone exposes its thread flags in a filterable argument.
         code.extend([
@@ -240,39 +237,45 @@ mod policy {
             | CLONE_PARENT_SETTID
             | CLONE_CHILD_CLEARTID
             | CLONE_CHILD_SETTID;
+        conditional(code, SYS_clone, (0, !optional as u32), &[required as u32]);
+    }
+    fn descriptor_rules(code: &mut Vec<sock_filter>) {
         conditional(
-            &mut code,
-            SYS_clone,
-            0,
-            !optional as u32,
-            &[required as u32],
-        );
-        conditional(
-            &mut code,
+            code,
             SYS_prctl,
-            0,
-            u32::MAX,
+            (0, u32::MAX),
             &[PR_SET_NAME as u32, PR_GET_NAME as u32],
         );
         conditional(
-            &mut code,
+            code,
             SYS_fcntl,
-            1,
-            u32::MAX,
+            (1, u32::MAX),
             &[F_DUPFD_CLOEXEC as u32, F_GETFD as u32, F_GETFL as u32],
         );
         // File::metadata can use either statx or newfstatat on a descriptor.
         for (nr, arg) in [(SYS_statx, 2), (SYS_newfstatat, 3)] {
             conditional(
-                &mut code,
+                code,
                 nr,
-                arg,
-                AT_EMPTY_PATH as u32,
+                (arg, AT_EMPTY_PATH as u32),
                 &[AT_EMPTY_PATH as u32],
             );
         }
+    }
+    fn rules() -> Vec<sock_filter> {
+        let mut code = vec![
+            load(offset_of!(seccomp_data, arch)),
+            equals(ARCH, 1, 0),
+            ret(SECCOMP_RET_KILL_PROCESS),
+            load(offset_of!(seccomp_data, nr)),
+        ];
+        for &nr in UNCONDITIONAL {
+            code.extend([equals(nr as u32, 0, 1), ret(SECCOMP_RET_ALLOW)]);
+        }
+        thread_rules(&mut code);
+        descriptor_rules(&mut code);
         for nr in [SYS_mmap, SYS_mprotect] {
-            conditional(&mut code, nr, 2, PROT_EXEC as u32, &[0]);
+            conditional(&mut code, nr, (2, PROT_EXEC as u32), &[0]);
         }
         code.push(ret(DENY));
         code
@@ -302,7 +305,7 @@ mod policy {
         Ok(())
     }
 
-    pub(super) fn install(memory_bytes: usize) -> io::Result<()> {
+    fn install_limits(memory_bytes: usize) -> io::Result<()> {
         let mut ceiling = rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -322,6 +325,10 @@ mod policy {
                 return Err(io::Error::last_os_error());
             }
         }
+        Ok(())
+    }
+    pub(super) fn install(memory_bytes: usize) -> io::Result<()> {
+        install_limits(memory_bytes)?;
         landlock()?;
         let mut code = rules();
         let filter = sock_fprog {
@@ -347,30 +354,30 @@ mod tests {
     use super::*;
     use std::io::{Read, Seek};
 
-    #[test]
-    fn only_the_supplied_file_and_threads_survive() {
-        // Never apply irreversible process restrictions to the test runner.
-        const CHILD: &str = "BEAR_PLAYER_LINUX_SANDBOX_TEST";
-        let path = std::env::current_exe().unwrap();
-        if std::env::var_os(CHILD).is_none() {
-            let mut command = Command::new(&path);
-            command
-                .args(["only_the_supplied_file_and_threads_survive", "--nocapture"])
-                .env(CHILD, "1");
-            inherit(&mut command, &File::open(path).unwrap()).unwrap();
-            let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("worker checked"));
-            return;
-        }
-
+    fn check_limit() {
+        // A reservation the size of the limit cannot fit alongside the
+        // worker's existing address space. No physical memory is touched.
+        // SAFETY: anonymous private mapping with no fixed address.
+        let reserved = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                MEMORY,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_eq!(reserved, libc::MAP_FAILED);
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOMEM)
+        );
+    }
+    fn check_child(path: std::path::PathBuf) {
         close_inherited().unwrap();
         let file = input().unwrap();
-        const MEMORY: usize = 1024 * 1024 * 1024;
+
         restrict(MEMORY).unwrap();
         assert_eq!(
             File::open(&path).unwrap_err().kind(),
@@ -392,24 +399,31 @@ mod tests {
         .join()
         .unwrap();
 
-        // A reservation the size of the limit cannot fit alongside the
-        // worker's existing address space. No physical memory is touched.
-        // SAFETY: anonymous private mapping with no fixed address.
-        let reserved = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                MEMORY,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        assert_eq!(reserved, libc::MAP_FAILED);
-        assert_eq!(
-            io::Error::last_os_error().raw_os_error(),
-            Some(libc::ENOMEM)
-        );
+        check_limit();
+    }
+    const MEMORY: usize = 1024 * 1024 * 1024;
+    #[test]
+    fn only_the_supplied_file_and_threads_survive() {
+        // Never apply irreversible process restrictions to the test runner.
+        const CHILD: &str = "BEAR_PLAYER_LINUX_SANDBOX_TEST";
+        let path = std::env::current_exe().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = Command::new(&path);
+            command
+                .args(["only_the_supplied_file_and_threads_survive", "--nocapture"])
+                .env(CHILD, "1");
+            inherit(&mut command, &File::open(path).unwrap()).unwrap();
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("worker checked"));
+            return;
+        }
+
+        check_child(path);
         println!("worker checked");
     }
 }

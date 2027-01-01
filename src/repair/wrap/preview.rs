@@ -1,6 +1,19 @@
 // Read a bounded sample from a recording that lost its track headers.
-use super::*;
-use crate::repair::scan::Island;
+use super::{
+    formats::split,
+    input::Joint,
+    pictures,
+    streams::{Lost, streams},
+};
+use crate::{
+    demux::{Codec, Input},
+    index,
+    repair::{
+        sample::Sample,
+        scan::{Island, Shape},
+    },
+};
+use std::path::Path;
 
 pub(super) fn payload(input: &mut Input, lost: &Lost) -> Option<Vec<Vec<u8>>> {
     let mut data = vec![];

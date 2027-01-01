@@ -5,9 +5,13 @@ use crate::{Media, codec::Picture, color, hevc::probe::Plan};
 /// Two RGB24 frames, in display order, resized to the same dimensions.
 #[derive(Debug)]
 pub struct RepairPreview {
+    /// Shared preview width in pixels.
     pub width: usize,
+    /// Shared preview height in pixels.
     pub height: usize,
+    /// Packed RGB24 image produced by interpreting the source as 8-bit.
     pub eight: Vec<u8>,
+    /// Packed RGB24 image produced by interpreting the source as 10-bit.
     pub ten: Vec<u8>,
 }
 

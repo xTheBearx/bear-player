@@ -1,91 +1,105 @@
 // What the keys and the picture under the mouse do. Where a key was free, it
 // does the same as in VLC.
 use super::*;
+use WindowCanvas as Canvas;
 use sdl2::keyboard::Mod;
+mod catalog;
+pub(super) use catalog::{SHORTCUTS, same};
+
+pub(super) fn command_name(action: Action) -> Option<&'static str> {
+    catalog::BINDINGS
+        .iter()
+        .zip(SHORTCUTS)
+        .find(|(v, _)| same(v.2, action))
+        .map(|(_, v)| v.1)
+}
+
+pub(super) fn reserved(key: K, ctrl: bool) -> bool {
+    let mods = if ctrl { Mod::LCTRLMOD } else { Mod::NOMOD };
+    catalog::lookup(key, mods).is_some()
+}
+
 impl Player {
-    /// The action of a key when no menu takes it and no custom control has it.
+    /// Resolve a configured key only for its exact modifier combination.
+    pub(super) fn key_binding(&self, k: K, held: Mod) -> Option<Action> {
+        let flags = catalog::modifiers(held);
+        if flags <= catalog::CTRL
+            && let Some(a) = self.ui.bindings.lookup(k, flags == catalog::CTRL)
+        {
+            return Some(a);
+        }
+        catalog::lookup(k, held)
+    }
+
     pub(super) fn shortcut(&self, k: K, held: Mod) -> Action {
-        let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-        let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
-        let alt = held.intersects(Mod::LALTMOD | Mod::RALTMOD);
-        if ctrl && let Some(action) = self.control_shortcut(k) {
-            return action;
-        }
-        match k {
-            K::Left | K::Right => {
-                let seconds = match (ctrl, alt, shift) {
-                    (true, true, _) => 300,
-                    (true, ..) => 60,
-                    (_, true, _) => 10,
-                    (.., true) => 3,
-                    _ => 5,
-                };
-                Action::Skip(if k == K::Left { -seconds } else { seconds })
-            }
+        catalog::lookup(k, held).unwrap_or(Action::Key(k))
+    }
 
-            K::N if shift => Action::Key(K::PageDown),
-            K::P if shift => Action::Key(K::PageUp),
-            K::S if shift => Action::Key(K::F8),
-            K::V if shift => Action::Key(K::C),
-            K::E if shift => Action::Key(K::Comma),
-            K::E => Action::Key(K::Period),
-            K::F11 => Action::Key(K::F),
-            K::L => Action::Key(K::R),
-            K::Plus | K::KpPlus => Action::Key(K::Equals),
-            K::KpMinus => Action::Key(K::Minus),
-            _ => self.view_shortcut(k),
+    pub(super) fn binding_for(&self, action: Action) -> Option<String> {
+        if let Action::RunCommand(i) = action {
+            let key = &self.ui.commands.results.get(i)?.shortcut;
+            return (!key.is_empty()).then(|| key.clone());
         }
-    }
-    fn control_shortcut(&self, k: K) -> Option<Action> {
-        Some(match k {
-            K::K => Action::Menu(Menu::View),
-            K::I | K::J => Action::Details,
-            K::R => Action::Reload,
-            K::L => Action::Menu(Menu::Library),
-            K::F => Action::Menu(Menu::Search),
-            K::B => Action::Menu(Menu::Bookmark),
-            K::T => Action::Tab(None),
-            K::Tab => Action::Tab(Some(self.ui.lib.following())),
-            K::N => Action::Menu(Menu::Network),
-            K::O => Action::Dialog(Dialog::Open),
-            K::S | K::Y => Action::Dialog(Dialog::Save),
-            K::D => Action::Dialog(Dialog::Folder),
-            K::A => Action::Dialog(Dialog::Add),
-            K::E => Action::Menu(Menu::Sound),
-
-            _ => return None,
-        })
-    }
-    fn view_shortcut(&self, k: K) -> Action {
-        match k {
-            K::B => {
-                let count = self.media.as_ref().map_or(0, Playback::audio_tracks);
-                if count > 1 {
-                    Action::Audio((self.ui.audio_index + 1) % count)
-                } else {
-                    Action::Keep
-                }
+        if let Some(label) = self.ui.bindings.configured(action) {
+            return Some(label);
+        }
+        let entries = catalog::BINDINGS.iter().zip(SHORTCUTS);
+        for (&(flags, key, a), &(label, _)) in entries {
+            if !same(a, action) {
+                continue;
             }
-            K::Num1 => Action::View(Layout::Split),
-            K::Num2 => Action::View(Layout::Cinema),
-            K::Num3 => Action::View(Layout::Compact),
-            K::Q => Action::ToggleQueue,
-            K::Delete => Action::Remove,
-            _ => Self::menu_shortcut(k),
+            let overridden = flags <= catalog::CTRL
+                && self
+                    .ui
+                    .bindings
+                    .lookup(key, flags == catalog::CTRL)
+                    .is_some();
+            if !overridden {
+                return Some(label.to_owned());
+            }
+        }
+        None
+    }
+
+    pub(super) fn label_bindings(&self, rows: &mut [(String, Action, bool)]) {
+        for (text, action, _) in rows {
+            if !catalog::BINDINGS.iter().any(|v| same(v.2, *action)) {
+                continue;
+            }
+            if let Some((name, _)) = text.split_once("    ") {
+                text.truncate(name.len());
+            }
+            if let Some(binding) = self.binding_for(*action) {
+                text.push_str("    ");
+                text.push_str(&binding);
+            }
         }
     }
-    fn menu_shortcut(k: K) -> Action {
-        Action::Menu(match k {
-            K::F1 => Menu::Guide,
-            K::F4 => Menu::Find,
-            K::V => Menu::Video,
-            K::J => Menu::Chapters,
-            K::T => Menu::Subtitles,
-            K::A => Menu::Audio,
-            _ => return Action::Key(k),
-        })
+
+    pub(super) fn navigate_queue(&mut self, next: bool) {
+        let lib = &self.ui.lib;
+        let n = lib.tabs(self.list.len()).len();
+        let index = if next {
+            lib.following()
+        } else {
+            (lib.place() + n - 1) % n
+        };
+        self.switch_tab(Some(index));
     }
+
+    pub(super) fn next_audio(&mut self, c: &mut Canvas) -> Result<(), String> {
+        let n = self.media.as_ref().map_or(0, Playback::audio_tracks);
+        if n > 1 {
+            let i = (self.ui.audio_index + 1) % n;
+            self.action(Action::Audio(i), c)?;
+        }
+        Ok(())
+    }
+
     fn scroll_menu(&mut self, y: i32) -> bool {
+        if y == 0 {
+            return true;
+        }
         if self.ui.menu == Some(Menu::Style) {
             self.ui.sub.style_wheel(y);
             return true;
@@ -94,7 +108,11 @@ impl Player {
     }
 
     pub(super) fn wheel(&mut self, y: i32, ctrl: bool) -> Option<Action> {
-        if y == 0 || self.scroll_menu(y) {
+        if self.scroll_menu(y) {
+            return None;
+        }
+        if self.ui.menu.is_some() {
+            self.scroll_panel(y);
             return None;
         }
         if ctrl && self.zoom_wheel(y) {
@@ -102,16 +120,16 @@ impl Player {
         }
         let (x, top) = self.ui.mouse;
         let volume = Action::Key(if y > 0 { K::Up } else { K::Down });
-        if matches!(self.hit(x, top), Some(Action::Volume)) {
-            return Some(volume);
+        match self.hit(x, top) {
+            Some(Action::Seek) => return Some(Action::Skip(5 * y.signum())),
+            Some(Action::Volume) => return Some(volume),
+            _ => (),
         }
-        if self.ui.menu.is_none() {
-            if let Some(binding) = self.ui.bindings.wheel(y) {
-                return Some(binding);
-            }
-            if self.on_film(x, top) {
-                return Some(volume);
-            }
+        if let Some(binding) = self.ui.bindings.wheel(y) {
+            return Some(binding);
+        }
+        if self.on_film(x, top) {
+            return Some(volume);
         }
         self.scroll_panel(y);
         None
@@ -158,6 +176,7 @@ impl Player {
 #[cfg(test)]
 pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     shortcut_keys(p);
+    events::dialog_actions(p, c, font);
     let creator = c.texture_creator();
     let mut surface = view::Surface::new(&creator);
     let mut draw = |p: &mut Player, c: &mut WindowCanvas| {
@@ -170,10 +189,30 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     let (w, h) = c.output_size().unwrap();
     let (w, h) = (w as i32, h as i32);
     draw(p, c);
+    press_cases(p, c, (w, h), &mut draw);
+    help_menu(p, c, font);
+    titles(p, c, &mut draw);
+    dialog_titles(p, c, &mut draw);
+    overlay(p, c, (w, h), &mut draw);
+
+    volume_overlay(p, c, font, w);
+    p.ui.loud = None;
+    p.ui.hidden = false;
+    p.ui.full = false;
+    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
+    draw(p, c);
+}
+
+#[cfg(test)]
+type Draw<'a> = &'a mut dyn FnMut(&mut Player, &mut WindowCanvas);
+
+#[cfg(test)]
+fn press_cases(p: &mut Player, c: &mut Canvas, (w, h): (i32, i32), draw: Draw) {
     // The queue beside the picture and the controls below are not the picture.
     let film = (100, 200);
     assert!(p.on_film(film.0, film.1));
-    assert!(!p.on_film(w - 20, h - 130) && !p.on_film(w / 2, h - 4) && !p.on_film(100, 10));
+    assert!(!p.on_film(w - 20, h - 130));
+    assert!(!p.on_film(w / 2, h - 4) && !p.on_film(100, 10));
     assert!(p.press_film(film.0, film.1, 1).is_none());
     assert!(matches!(
         p.press_film(film.0, film.1, 2),
@@ -188,8 +227,12 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.menu = None;
     draw(p, c);
     assert!(p.press_film(film.0, film.1, 2).is_none());
+}
+
+#[cfg(test)]
+fn titles(p: &mut Player, c: &mut Canvas, draw: Draw) {
+    let film = (100, 200);
     // An open menu follows the mouse along the menu bar.
-    help_menu(p, c, font);
     let (files, video) = (title(p, Menu::Files), title(p, Menu::Video));
     assert_eq!(p.next_title(video.0, video.1), None);
     for (open, at, next) in [
@@ -209,6 +252,11 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         draw(p, c);
         assert_eq!(p.next_title(at.0, at.1), next, "{open:?}");
     }
+}
+
+#[cfg(test)]
+fn dialog_titles(p: &mut Player, c: &mut Canvas, draw: Draw) {
+    let video = title(p, Menu::Video);
     // A press goes to the title itself, whatever is open. The own one closes.
     let cases = [(Menu::Library, Some(Menu::Video)), (Menu::Video, None)];
     for (open, menu) in cases {
@@ -225,6 +273,11 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     }
     p.ui.menu = None;
     draw(p, c);
+}
+
+#[cfg(test)]
+fn overlay(p: &mut Player, c: &mut Canvas, (w, h): (i32, i32), draw: Draw) {
+    let film = (100, 200);
     // Without the release of the button nothing stays held.
     (p.ui.scrub, p.ui.drag, p.ui.dial) = (true, Some(0), Some((0, 9)));
     p.let_go();
@@ -238,13 +291,6 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.hidden = true;
     draw(p, c);
     assert!(p.on_film(w / 2 - 340, h - 30));
-
-    volume_overlay(p, c, font, w);
-    p.ui.loud = None;
-    p.ui.hidden = false;
-    p.ui.full = false;
-    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
-    draw(p, c);
 }
 
 #[cfg(test)]
@@ -298,17 +344,32 @@ fn enter_menu(p: &mut Player, c: &mut WindowCanvas, font: &Font, menu: Menu) {
 
 #[cfg(test)]
 fn shortcut_keys(p: &Player) {
-    let (none, ctrl, shift, alt) = (Mod::NOMOD, Mod::LCTRLMOD, Mod::RSHIFTMOD, Mod::LALTMOD);
-    for (held, seconds) in [
-        (none, 5),
-        (shift, 3),
-        (alt, 10),
-        (ctrl, 60),
-        (ctrl | alt, 300),
-    ] {
+    let (none, ctrl) = (Mod::NOMOD, Mod::LCTRLMOD);
+    let (shift, alt) = (Mod::RSHIFTMOD, Mod::LALTMOD);
+    let jumps = [(none, 5), (shift, 3), (ctrl, 60), (ctrl | shift, 300)];
+    for (held, seconds) in jumps {
         assert!(matches!(p.shortcut(K::Right, held), Action::Skip(v) if v == seconds));
         assert!(matches!(p.shortcut(K::Left, held), Action::Skip(v) if v == -seconds));
     }
+    assert!(p.key_binding(K::Q, ctrl | alt).is_none());
+    assert!(matches!(
+        p.key_binding(K::Right, alt),
+        Some(Action::Navigate(true))
+    ));
+    assert!(matches!(
+        p.key_binding(K::T, ctrl | shift),
+        Some(Action::ReopenTab)
+    ));
+    assert!(matches!(
+        p.key_binding(K::Y, ctrl),
+        Some(Action::Revision(true))
+    ));
+    check_aliases(p, ctrl, shift);
+}
+
+#[cfg(test)]
+fn check_aliases(p: &Player, ctrl: Mod, shift: Mod) {
+    let none = Mod::NOMOD;
     for (k, held, want) in [
         (K::S, none, K::S),
         (K::S, shift, K::F8),

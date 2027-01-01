@@ -11,6 +11,65 @@ fn short(b: &[u8]) -> String {
     let d = Sha256::digest(b);
     d[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
+
+fn frame_order(m: &Media, jumps: usize) -> Vec<usize> {
+    let duration = m.duration();
+    let mut count = 0;
+    while !m.frames.is_empty() && m.timeline.start(count, m.fps) < duration - 1e-9 {
+        count += 1
+    }
+    // Everything in order, or places as a viewer may choose them.
+    let mut seed = 7usize;
+    if jumps == 0 {
+        (0..count).collect()
+    } else {
+        (0..jumps)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223) & 0xffff_ffff;
+                let at = (seed >> 8) % count.max(1);
+                (at..count.min(at + seed % 5 + 1)).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+fn report(m: &Media, i: usize) {
+    let at = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
+    let info = m.info.as_ref().map(|v| short(format!("{v:?}").as_bytes()));
+    println!(
+        "{i} {} {} {:?} {}",
+        short(&m.frames[at]),
+        info.unwrap_or_default(),
+        m.first_field,
+        m.recovered
+    )
+}
+
+fn playback(m: &mut Media, order: &[usize], recover: bool, quiet: bool) {
+    let start = Instant::now();
+    for &i in order {
+        if let Err(e) = m.prepare(i) {
+            println!("error frame {i}: {e}");
+            if !recover {
+                break;
+            }
+            continue;
+        }
+        if quiet {
+            continue;
+        }
+        report(m, i);
+    }
+    if quiet {
+        let time = start.elapsed().as_secs_f64();
+        println!(
+            "{} pictures, {:.1} ms each",
+            order.len(),
+            time * 1000. / order.len().max(1) as f64
+        )
+    }
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut flag = |name: &str| {
@@ -34,52 +93,6 @@ fn main() {
     if recover {
         m.enable_recovery()
     }
-    let duration = m.duration();
-    let mut count = 0;
-    while !m.frames.is_empty() && m.timeline.start(count, m.fps) < duration - 1e-9 {
-        count += 1
-    }
-    // Everything in order, or places as a viewer may choose them.
-    let mut seed = 7usize;
-    let order: Vec<usize> = if jumps == 0 {
-        (0..count).collect()
-    } else {
-        (0..jumps)
-            .flat_map(|_| {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223) & 0xffff_ffff;
-                let at = (seed >> 8) % count.max(1);
-                (at..count.min(at + seed % 5 + 1)).collect::<Vec<_>>()
-            })
-            .collect()
-    };
-    let start = Instant::now();
-    for &i in &order {
-        if let Err(e) = m.prepare(i) {
-            println!("error frame {i}: {e}");
-            if !recover {
-                break;
-            }
-            continue;
-        }
-        if quiet {
-            continue;
-        }
-        let at = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
-        let info = m.info.as_ref().map(|v| short(format!("{v:?}").as_bytes()));
-        println!(
-            "{i} {} {} {:?} {}",
-            short(&m.frames[at]),
-            info.unwrap_or_default(),
-            m.first_field,
-            m.recovered
-        )
-    }
-    if quiet {
-        let time = start.elapsed().as_secs_f64();
-        println!(
-            "{} pictures, {:.1} ms each",
-            order.len(),
-            time * 1000. / order.len().max(1) as f64
-        )
-    }
+    let order = frame_order(&m, jumps);
+    playback(&mut m, &order, recover, quiet);
 }

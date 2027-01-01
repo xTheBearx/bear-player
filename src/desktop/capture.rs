@@ -29,7 +29,7 @@ impl Preview {
                 return Err("Previews and contact sheets require a single local file".into());
             }
             let playback = engine::for_preview(path)?;
-            if !playback.video || playback.live {
+            if !playback.source.video || playback.source.live {
                 return Err("A preview needs a seekable video or image".into());
             }
             return Ok(Self::Isolated(Box::new(playback)));
@@ -59,10 +59,11 @@ impl Preview {
                     }
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                if m.planes.is_some() {
+                if m.output.planes.is_some() {
                     return Err("Expected an RGB preview".into());
                 }
-                Ok((m.frames.first().ok_or("No frame")?, m.w, m.h))
+                let frame = m.output.frames.first().ok_or("No frame")?;
+                Ok((frame, m.source.w, m.source.h))
             }
             Self::Direct(m) => {
                 m.reach(t)?;
@@ -115,22 +116,25 @@ impl Snapshot {
     }
 
     fn frame(p: &Player, m: &Playback) -> Self {
-        let raw = &m.frames[0];
-        if let Some(photo) = &m.photo {
+        let raw = &m.output.frames[0];
+        if let Some(photo) = &m.output.photo {
             // Export the original oriented image, never the UI matte.
             let data = if photo.depth > 8 { vec![] } else { raw.clone() };
             return Self {
                 data,
-                size: (m.w, m.h),
+                size: (m.source.w, m.source.h),
                 photo: Some(photo.clone()),
             };
         }
-        let rgb = m.planes.and_then(|planes| planes.rgb(raw, m.w, m.h));
+        let rgb = m
+            .output
+            .planes
+            .and_then(|planes| planes.rgb(raw, m.source.w, m.source.h));
         let raw = match &rgb {
             Some(rgb) => rgb,
             None => p.ui.adaptive.pixels(raw),
         };
-        let (data, w, h) = p.ui.picture.still(m.w, m.h, raw);
+        let (data, w, h) = p.ui.picture.still(m.source.w, m.source.h, raw);
         Self::video(w, h, data)
     }
 
@@ -162,7 +166,7 @@ fn sheet(path: &Path) -> Result<String, String> {
     for i in 0..12 {
         let t = m.duration() * (i as f64 + 0.5) / 12.;
         let data = tile(&mut m, t, 320, 180)?;
-        for (y, row) in data.chunks_exact(960).enumerate() {
+        for (y, row) in data.as_chunks::<960>().0.iter().enumerate() {
             let at = 3 * ((i / 4 * 180 + y) * 1280 + i % 4 * 320);
             pixels[at..at + 960].copy_from_slice(row)
         }
@@ -188,6 +192,37 @@ impl Capture {
         self.failed = None;
         self.requested = None;
     }
+
+    // True when a finished request leaves us ready to consider another one.
+    fn poll_preview(&mut self, index: usize, t: f64, message: &mut String) -> bool {
+        let Some(pending) = &self.preview else {
+            return true;
+        };
+        match pending.result.try_recv() {
+            Ok(Ok(tile)) => {
+                if tile.time == t {
+                    self.tile = Some(tile)
+                }
+                self.preview = None
+            }
+            Err(TryRecvError::Empty) => return false,
+            error => {
+                // Do not relaunch a failed decoder repeatedly while the
+                // pointer is still hovering over the same frame.
+                if pending.index == index {
+                    self.failed = Some(index);
+                    *message = match error {
+                        Ok(Err(e)) => format!("Preview unavailable · {e}"),
+                        _ => "Preview interrupted".into(),
+                    };
+                }
+                self.preview = None;
+                return false;
+            }
+        }
+
+        true
+    }
 }
 type Export = Box<dyn FnOnce(&Path) -> Result<String, String> + Send>;
 
@@ -196,8 +231,8 @@ fn export_job(p: &Player, m: &Playback, contact: bool) -> Export {
         return Box::new(sheet);
     }
     #[cfg(any(windows, target_os = "linux"))]
-    if let Some(frame) = m.direct.clone() {
-        let (w, h) = (m.w, m.h);
+    if let Some(frame) = m.output.direct.clone() {
+        let (w, h) = (m.source.w, m.source.h);
         return Box::new(move |path| {
             let rgb = frame.rgb().ok_or("Cannot read GPU frame")?;
             Snapshot::video(w, h, rgb).save(path, "frame")
@@ -208,12 +243,21 @@ fn export_job(p: &Player, m: &Playback, contact: bool) -> Export {
 }
 
 impl Player {
+    pub(super) fn can_export_frame(&self) -> bool {
+        self.ui.capture.export.is_none()
+            && self.list.get(self.idx).is_some()
+            && self
+                .media
+                .as_ref()
+                .is_some_and(|m| !m.output.frames.is_empty())
+    }
+
     pub(super) fn export(&mut self, contact: bool) {
         if self.ui.capture.export.is_some() {
             self.msg = "Export already running".into();
             return;
         }
-        let Some(m) = self.media.as_ref().filter(|m| !m.frames.is_empty()) else {
+        let Some(m) = self.media.as_ref().filter(|m| !m.output.frames.is_empty()) else {
             self.msg = "Wait for video".into();
             return;
         };
@@ -259,54 +303,38 @@ impl Player {
         Some((x - left) as f64 / width as f64)
     }
 
+    fn preview_target(&self, w: i32, h: i32) -> Option<(usize, f64)> {
+        let position = self.preview_position(w, h)?;
+        let m = self
+            .media
+            .as_ref()
+            .filter(|m| m.source.video && !m.source.still)?;
+        let path = self.list.get(self.idx)?;
+        if engine::isolated::enabled() && !local_preview(path) {
+            return None;
+        }
+        let t = position * m.duration();
+        // The timeline may not reach that far yet.
+        let index = (t * m.source.fps) as usize;
+        Some((index, t))
+    }
     pub(super) fn update_capture(&mut self, w: i32, h: i32) {
         self.poll_export();
-        let position = self.preview_position(w, h);
-        let cap = &mut self.ui.capture;
-        if position.is_none()
-            || !self.media.as_ref().is_some_and(|m| m.video && !m.still)
-            || self
-                .list
-                .get(self.idx)
-                .is_none_or(|path| engine::isolated::enabled() && !local_preview(path))
-        {
+        let Some((index, t)) = self.preview_target(w, h) else {
+            let cap = &mut self.ui.capture;
             cap.tile = None;
             cap.failed = None;
             cap.requested = None;
             return;
-        }
-        let m = self.media.as_ref().unwrap();
-        let t = position.unwrap() * m.duration();
-        // The timeline may not reach that far yet.
-        let index = (t * m.fps) as usize;
+        };
+        let cap = &mut self.ui.capture;
         if cap.requested.is_none_or(|(n, _)| n != index) {
             cap.requested = Some((index, Instant::now()));
             cap.failed = None;
             cap.tile = None;
         }
-        if let Some(pending) = &cap.preview {
-            match pending.result.try_recv() {
-                Ok(Ok(tile)) => {
-                    if tile.time == t {
-                        cap.tile = Some(tile)
-                    }
-                    cap.preview = None
-                }
-                Err(TryRecvError::Empty) => return,
-                error => {
-                    // Do not relaunch a failed decoder repeatedly while the
-                    // pointer is still hovering over the same frame.
-                    if pending.index == index {
-                        cap.failed = Some(index);
-                        self.msg = match error {
-                            Ok(Err(e)) => format!("Preview unavailable · {e}"),
-                            _ => "Preview interrupted".into(),
-                        };
-                    }
-                    cap.preview = None;
-                    return;
-                }
-            }
+        if !cap.poll_preview(index, t, &mut self.msg) {
+            return;
         }
         if cap.tile.is_some()
             || cap.failed == Some(index)
@@ -398,9 +426,26 @@ pub(super) fn thumbnail(path: &Path) -> Result<Vec<u8>, String> {
         return Err("No test worker".into());
     }
     let media = engine::for_preview(path)?;
-    if !media.video || media.live {
+    if !media.source.video || media.source.live {
         return Err("Expected an image".into());
     }
     let mut preview = Preview::Isolated(Box::new(media));
     tile(&mut preview, 0., 160, 90)
+}
+
+#[test]
+fn stale_preview_failure_does_not_block_current_frame() {
+    let mut cap = Capture::default();
+    let mut message = String::new();
+    for index in [3, 4] {
+        let (send, result) = mpsc::channel();
+        cap.preview = Some(Pending { index, result });
+        assert!(!cap.poll_preview(4, 1., &mut message));
+        assert!(cap.preview.is_some());
+        send.send(Err("decode".into())).unwrap();
+        assert!(!cap.poll_preview(4, 1., &mut message));
+        assert!(cap.preview.is_none());
+        assert_eq!(cap.failed, (index == 4).then_some(4));
+        assert_eq!(message.is_empty(), index == 3);
+    }
 }

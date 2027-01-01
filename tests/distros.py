@@ -35,9 +35,13 @@ if [ "$ID" = debian ] && [ "${VERSION_ID%%.*}" -le 11 ]; then
     printf 'deb [trusted=yes] http://archive.debian.org/%s main\n' \
         "debian $name" "debian-security $safe" > /etc/apt/sources.list
 fi
-apt-get -o Acquire::Check-Valid-Until=false update >/tmp/log 2>&1 || { tail -5 /tmp/log; exit 3; }
+apt-get -o Acquire::Check-Valid-Until=false update >/tmp/log 2>&1 || {
+    tail -5 /tmp/log
+    exit 3
+}
 # The first apt that installs files came with 1.1.
-if ! apt-get install -qy --no-install-recommends /test/player.deb >/tmp/log 2>&1; then
+if ! apt-get install -qy --no-install-recommends /test/player.deb >/tmp/log 2>&1
+then
     dpkg -i /test/player.deb >>/tmp/log 2>&1
     apt-get install -qyf --no-install-recommends >>/tmp/log 2>&1
 fi
@@ -50,85 +54,133 @@ exit $((PIPESTATUS[0] == 124 ? 0 : 5))
 """
 
 
+def package_path():
+    version = re.search(
+        r'^version = "(.*)"', (ROOT / "Cargo.toml").read_text(), re.M
+    )[1]
+    arch = subprocess.check_output(
+        ["dpkg", "--print-architecture"], text=True
+    ).strip()
+    return ROOT / f"target/release/bear-player_{version}_{arch}.deb"
+
+
+def _container(folder):
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--quiet",
+        "--network",
+        "host",
+        "-v",
+        f"{folder}:/test:ro",
+        "-e",
+        "SDL_AUDIODRIVER=dummy",
+    ]
+
+
+def _launch(at, folder, screenshots):
+    command = _container(folder)
+    screen = None
+    if screenshots:
+        screen = subprocess.Popen(
+            ["Xvfb", f":{150 + at}", "-ac", "-screen", "0", "1100x680x24"],
+            stderr=subprocess.DEVNULL,
+        )
+        command += [
+            "-v",
+            "/tmp/.X11-unix:/tmp/.X11-unix",
+            "-e",
+            f"DISPLAY=:{150 + at}",
+            "-e",
+            "SECONDS_TO_PLAY=12",
+        ]
+    else:
+        command += [
+            "-e",
+            "SDL_VIDEODRIVER=dummy",
+            "-e",
+            "SECONDS_TO_PLAY=6",
+        ]
+    return command, screen
+
+
+def _execute(command, system):
+    return subprocess.Popen(
+        [
+            *command, system,
+            "timeout", "-k", "5", "400", "bash", "-c", SCRIPT,
+        ],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _run(at, system, folder, args):
+    command, screen = _launch(at, folder, args.screens)
+    process = _execute(command, system)
+    text = ""
+    for line in process.stdout:
+        text += line
+        if screen and line.startswith("glibc"):
+            time.sleep(8)
+            name = args.screens / (
+                system.replace(":", "-").replace("/", "-") + ".png"
+            )
+            subprocess.run(
+                ["import", "-window", "root", name],
+                env=dict(os.environ, DISPLAY=f":{150 + at}"),
+            )
+    code = process.wait()
+    if screen:
+        screen.terminate()
+    return code, " / ".join(text.strip().splitlines())
+
+
+def _prepare(folder, package):
+    folder.chmod(0o755)
+    (folder / "player.deb").write_bytes(package.read_bytes())
+    make = (
+        "-f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi "
+        "-i sine=d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac"
+    )
+    subprocess.run(
+        ["ffmpeg", "-v", "error", *make.split(), folder / "film.mp4"],
+        check=True,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("systems", nargs="*", default=SYSTEMS)
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--screens", type=pathlib.Path)
     args = parser.parse_args()
-    version = re.search(r'^version = "(.*)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
-    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
-    package = ROOT / f"target/release/bear-player_{version}_{arch}.deb"
+    package = package_path()
     if args.screens:
         args.screens.mkdir(parents=True, exist_ok=True)
 
-    def run(at, system, folder):
-        command = [
-            "docker",
-            "run",
-            "--rm",
-            "--quiet",
-            "--network",
-            "host",
-            "-v",
-            f"{folder}:/test:ro",
-            "-e",
-            "SDL_AUDIODRIVER=dummy",
-        ]
-        screen = None
-        if args.screens:
-            screen = subprocess.Popen(
-                ["Xvfb", f":{150 + at}", "-ac", "-screen", "0", "1100x680x24"],
-                stderr=subprocess.DEVNULL,
-            )
-            command += [
-                "-v",
-                "/tmp/.X11-unix:/tmp/.X11-unix",
-                "-e",
-                f"DISPLAY=:{150 + at}",
-                "-e",
-                "SECONDS_TO_PLAY=12",
-            ]
-        else:
-            command += ["-e", "SDL_VIDEODRIVER=dummy", "-e", "SECONDS_TO_PLAY=6"]
-        process = subprocess.Popen(
-            [*command, system, "timeout", "-k", "5", "400", "bash", "-c", SCRIPT],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        text = ""
-        for line in process.stdout:
-            text += line
-            if screen and line.startswith("glibc"):
-                time.sleep(8)
-                name = args.screens / (system.replace(":", "-").replace("/", "-") + ".png")
-                subprocess.run(
-                    ["import", "-window", "root", name],
-                    env=dict(os.environ, DISPLAY=f":{150 + at}"),
-                )
-        code = process.wait()
-        if screen:
-            screen.terminate()
-        return code, " / ".join(text.strip().splitlines())
-
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
-        folder.chmod(0o755)
-        (folder / "player.deb").write_bytes(package.read_bytes())
-        make = (
-            "-f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi "
-            "-i sine=d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac"
-        )
-        subprocess.run(["ffmpeg", "-v", "error", *make.split(), folder / "film.mp4"], check=True)
+        _prepare(folder, package)
         bad = 0
         with cf.ThreadPoolExecutor(args.jobs) as pool:
-            jobs = [pool.submit(run, i, s, folder) for i, s in enumerate(args.systems)]
+            jobs = [
+                pool.submit(_run, i, s, folder, args)
+                for i, s in enumerate(args.systems)
+            ]
             for system, job in zip(args.systems, jobs):
                 code, text = job.result()
                 bad += code != 0
-                print("ok  " if code == 0 else f"FAIL {code}", f"{system:14}", text, flush=True)
+                print(
+                    "ok  " if code == 0 else f"FAIL {code}",
+                    f"{system:14}",
+                    text,
+                    flush=True,
+                )
     sys.exit(bool(bad))
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -8,7 +8,14 @@ mod dsp;
 mod engine;
 mod isolation;
 mod output;
+mod playback_failure;
+mod texture;
 mod transition;
+mod ui_type;
+use texture::upload;
+use ui_type::label;
+#[path = "main/shortcuts.rs"]
+mod shortcuts;
 #[path = "main/transport.rs"]
 mod transport;
 #[path = "main/video.rs"]
@@ -126,13 +133,13 @@ impl Player {
             self.rescue(e)
         }
     }
-    fn rescue(&mut self, error: String) {
+    fn rescue(&mut self, error: engine::Failure) {
         self.audio.clear();
         self.audio.pause();
         if self.restart_decoder(&error) {
             return;
         }
-        self.pass_damage(error)
+        self.pass_damage(error.into())
     }
     fn pass_damage(&mut self, error: String) {
         let last = &mut self.ui.rescue;
@@ -143,8 +150,8 @@ impl Player {
             last.from = self.pos
         }
         let place = self.pos + f64::from(1 << last.tries);
-        let begun = |m: &Playback| m.shown.is_some() || self.pos > 0.;
-        let useful = |m: &&Playback| !m.live && place < m.duration() && begun(m);
+        let begun = |m: &Playback| m.output.shown.is_some() || self.pos > 0.;
+        let useful = |m: &&Playback| !m.source.live && place < m.duration() && begun(m);
         let path = self.list.get(self.idx).cloned();
         if last.tries < 6
             && self.media.as_ref().filter(useful).is_some()
@@ -170,7 +177,7 @@ impl Player {
         let pos = self.pos;
         let Some(m) = &self.media else { return };
         let end = m.duration();
-        let mut gaps = m.missing.iter();
+        let mut gaps = m.source.missing.iter();
         let Some(&(from, to)) = gaps.find(|g| g.0 <= pos + 0.02 && pos < g.1 - 0.5) else {
             return;
         };
@@ -192,14 +199,14 @@ impl Player {
         self.take_switch();
         self.discard_mark();
         // A live source cannot rewind. Release it now and reconnect on Play.
-        if self.media.as_ref().is_some_and(|m| m.live) {
+        if self.media.as_ref().is_some_and(|m| m.source.live) {
             self.media = None;
         }
         self.seek(0.);
         self.stopped = true;
     }
     fn seek(&mut self, t: f64) {
-        if self.media.as_ref().is_some_and(|m| m.live) {
+        if self.media.as_ref().is_some_and(|m| m.source.live) {
             self.msg = "Live radio cannot seek".into();
             return;
         }
@@ -217,7 +224,7 @@ impl Player {
         if self.pos > 0. {
             self.stopped = false;
         }
-        if let Some(m) = self.media.as_mut().filter(|m| !m.still) {
+        if let Some(m) = self.media.as_mut().filter(|m| !m.source.still) {
             m.delay = self.sound.delay;
             m.seek(self.pos)
         }
@@ -232,7 +239,7 @@ impl Player {
         self.marks = [None; 2];
         self.ui.rescue = Default::default();
         self.ui.compare.close();
-        if self.media.as_ref().is_some_and(|m| m.live) {
+        if self.media.as_ref().is_some_and(|m| m.source.live) {
             self.media = None
         }
         self.idx = i % self.list.len();
@@ -262,7 +269,7 @@ impl Player {
                 self.prepare_track(&mut media);
                 let switching = changed || self.media.is_some();
                 if !switching {
-                    self.ui.picture.turn(media.turns, media.pixel)
+                    self.ui.picture.turn(media.source.turns, media.source.pixel)
                 }
                 self.watch_growth(&media);
                 media.decode_on_card(self.hardware_requested());
@@ -274,30 +281,33 @@ impl Player {
                     self.tracks(restore);
                 }
             }
-            Err(e) => {
-                self.msg = self.ui.health.failure(&e);
-                if self.ui.rescue.opening {
-                    self.media = None;
-                }
-                if self.media.is_none() {
-                    self.playing = false
-                }
-            }
+            Err(e) => self.failed_open(&e),
+        }
+    }
+
+    fn failed_open(&mut self, error: &str) {
+        self.msg = self.ui.health.failure(error);
+        if self.ui.rescue.opening {
+            self.media = None;
+        }
+        if self.media.is_none() {
+            self.playing = false
         }
     }
     fn prepare_track(&mut self, media: &mut Playback) {
-        if media.live {
+        if media.source.live {
             self.marks = [None; 2];
         }
         self.open_slide(media);
         self.sound.set_track(media.replay);
-        if !media.still && self.sound.delay != 0 {
+        if !media.source.still && self.sound.delay != 0 {
             media.delay = self.sound.delay;
             media.seek(0.);
         }
     }
     #[cfg(test)]
     fn wait_ready(&mut self) {
+        self.drain_storage().unwrap();
         let start = Instant::now();
         loop {
             self.poll_open();
@@ -317,75 +327,6 @@ fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
     c.set_draw_color(col);
     let _ = c.fill_rect(desktop::zoom::area(r));
 }
-fn label(
-    c: &mut WindowCanvas,
-    font: &Font,
-    s: &str,
-    (x, y): (i32, i32),
-    size: f32,
-    col: Color,
-    width: i32,
-) {
-    // Draw a whole line in one SDL copy. Per-pixel SDL calls made even
-    // a paused playlist expensive on software renderers.
-    if width <= 0 || s.is_empty() {
-        return;
-    }
-    // Everything from here on is counted in pixels.
-    use desktop::zoom;
-    let (x, y, width, size) = (
-        zoom::at(x),
-        zoom::at(y),
-        zoom::at(width),
-        size * zoom::get(),
-    );
-    let height = (size * 1.6) as usize;
-    let baseline = (size * 1.15) as i32;
-    let mut rgba = vec![0u8; width as usize * height * 4];
-    let mut pen = 0;
-    for ch in s.chars().take(300) {
-        let letter = font.letter(ch, size);
-        let (m, mask) = &*letter;
-        if pen + m.width as i32 > width {
-            break;
-        }
-        for (i, &a) in mask.iter().enumerate() {
-            if a == 0 {
-                continue;
-            }
-            let dx = pen + m.xmin + (i % m.width) as i32;
-            let dy = baseline - m.ymin - m.height as i32 + (i / m.width) as i32;
-            if (0..width).contains(&dx) && (0..height as i32).contains(&dy) {
-                let at = ((dy * width + dx) as usize) * 4;
-                rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
-            }
-        }
-        pen += zoom::advance(m);
-    }
-    let creator = c.texture_creator();
-    if let Ok(mut tex) =
-        creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
-    {
-        tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
-        if upload(&mut tex, &rgba, width as usize * 4).is_ok() {
-            let _ = c.copy(
-                &tex,
-                None,
-                Rect::new(x, y - baseline, width as u32, height as u32),
-            );
-        }
-    }
-}
-/// Give a whole picture to the graphics card. SDL reads as much as the size of
-/// the texture says, so the data must not be shorter.
-fn upload(tex: &mut sdl2::render::Texture, data: &[u8], line: usize) -> Result<(), String> {
-    let q = tex.query();
-    let bytes = q.width as usize * q.format.byte_size_per_pixel();
-    if line < bytes || data.len() < line * q.height as usize {
-        return Err("The picture does not have its size".into());
-    }
-    tex.update(None, data, line).map_err(|e| e.to_string())
-}
 fn clock(t: f64) -> String {
     let n = t as usize;
     if n >= 3600 {
@@ -397,7 +338,9 @@ fn clock(t: f64) -> String {
 fn main() -> Result<(), String> {
     bear_player::system::harden();
     if isolation::child_requested() {
-        return isolation::child();
+        return isolation::child(|file| {
+            engine::isolated::serve(file, std::io::stdin().lock(), std::io::stdout().lock())
+        });
     }
     antivirus::set(std::env::args_os().any(|s| s == "--scan"));
     let (p, c, ctx, font) = initialize()?;
@@ -406,22 +349,8 @@ fn main() -> Result<(), String> {
     result
 }
 fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
-    let font = std::env::var("BEAR_FONT")
-        .into_iter()
-        .chain(
-            [
-                "C:/Windows/Fonts/segoeui.ttf",
-                "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-            ]
-            .map(String::from),
-        )
-        .find_map(|p| Font::from_bytes(fs::read(p).ok()?))
-        .ok_or("Set BEAR_FONT to a TrueType font")?;
+    let font = ui_type::regular()?;
+    ui_type::prepare();
     // The click that brings the window to the front counts as well. Otherwise
     // a double click there is only a single one if another program was active.
     sdl2::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
@@ -432,52 +361,43 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
     let video = ctx.video()?;
-    let mut window = window::create(&video)?;
-    // Windows takes the icon of the program file, which has more sizes.
-    #[cfg(not(windows))]
-    if let Some((mut rgba, n)) = desktop::icon()
-        && let Ok(s) = sdl2::surface::Surface::from_data(
-            &mut rgba,
-            n as u32,
-            n as u32,
-            4 * n as u32,
-            sdl2::pixels::PixelFormatEnum::RGBA32,
-        )
-    {
-        window.set_icon(s)
-    }
-    let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
-    c.set_blend_mode(sdl2::render::BlendMode::BLEND);
-    let audio = output::Output::start(&ctx);
-    let p = Player {
-        ui: Default::default(),
-        loader: Default::default(),
-        diagnostics: false,
-        next: Default::default(),
-        fade: 0,
-        sound: Default::default(),
-        boost: Default::default(),
-        stretch: Default::default(),
-        device: None,
-        list: vec![],
-        idx: 0,
-        media: None,
-        cues: vec![],
-        playing: false,
-        stopped: true,
-        repeat: false,
-        marks: [None; 2],
-        cc: true,
-        volume: 0.8,
-        speed: 1.,
-        delay: 0.,
-        pos: 0.,
-        head: 0.,
-        msg: String::new(),
-        audio,
-    };
+    let c = window::canvas(&video)?;
+    let p = Player::idle(output::Output::start(&ctx));
     Ok((p, c, ctx, font))
 }
+
+impl Player {
+    fn idle(audio: output::Output) -> Self {
+        Self {
+            ui: Default::default(),
+            loader: Default::default(),
+            diagnostics: false,
+            next: Default::default(),
+            fade: 0,
+            sound: Default::default(),
+            boost: Default::default(),
+            stretch: Default::default(),
+            device: None,
+            list: vec![],
+            idx: 0,
+            media: None,
+            cues: vec![],
+            playing: false,
+            stopped: true,
+            repeat: false,
+            marks: [None; 2],
+            cc: true,
+            volume: 0.8,
+            speed: 1.,
+            delay: 0.,
+            pos: 0.,
+            head: 0.,
+            msg: String::new(),
+            audio,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "main/tests.rs"]
 mod tests;

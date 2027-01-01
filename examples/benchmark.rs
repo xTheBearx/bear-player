@@ -46,6 +46,50 @@ fn main() -> Result<(), String> {
     }
     Ok(())
 }
+
+fn read_sample(m: &mut Media, samples: usize) -> Result<(), String> {
+    black_box(
+        m.sample(samples)
+            .map_err(|e| format!("Sample {samples} {e}"))?,
+    );
+    Ok(())
+}
+
+fn read_frame(m: &mut Media, frames: usize) -> Result<(), String> {
+    m.prepare(frames)
+        .map_err(|e| format!("Frame {frames} {e}"))?;
+    black_box(&m.frames);
+    Ok(())
+}
+
+fn decode(
+    m: &mut Media,
+    duration: f64,
+    (audio, video): (bool, bool),
+) -> Result<(usize, usize), String> {
+    let (mut frames, mut samples) = (0, 0);
+    loop {
+        let next = if video {
+            m.timeline.start(frames, m.fps)
+        } else {
+            f64::INFINITY
+        };
+        if audio
+            && (samples as f64 / m.rate as f64) < next.min(duration) - 1e-9
+            && samples < (duration * m.rate as f64).round() as usize
+        {
+            read_sample(m, samples)?;
+            samples += 1;
+        } else if video && next < duration - 1e-9 {
+            read_frame(m, frames)?;
+            frames += 1;
+        } else {
+            break;
+        }
+    }
+    Ok((frames, samples))
+}
+
 fn scan(mut m: Media, start: Instant) -> Result<(), String> {
     let duration = m.duration();
     let audio = !m.samples.is_empty();
@@ -58,34 +102,7 @@ fn scan(mut m: Media, start: Instant) -> Result<(), String> {
     );
     let t = Instant::now();
     let c = cpu();
-    let mut frames = 0;
-    let mut samples = 0;
-    while video && m.timeline.start(frames, m.fps) < duration - 1e-9
-        || audio && samples < (duration * m.rate as f64).round() as usize
-    {
-        let next = if video {
-            m.timeline.start(frames, m.fps)
-        } else {
-            f64::INFINITY
-        };
-        if audio
-            && (samples as f64 / m.rate as f64) < next.min(duration) - 1e-9
-            && samples < (duration * m.rate as f64).round() as usize
-        {
-            black_box(
-                m.sample(samples)
-                    .map_err(|e| format!("Sample {samples} {e}"))?,
-            );
-            samples += 1;
-        } else if video && next < duration - 1e-9 {
-            m.prepare(frames)
-                .map_err(|e| format!("Frame {frames} {e}"))?;
-            black_box(&m.frames);
-            frames += 1;
-        } else {
-            break;
-        }
-    }
+    let (frames, samples) = decode(&mut m, duration, (audio, video))?;
     let elapsed = t.elapsed().as_secs_f64();
     println!(
         "{frames} frames, {samples} sample pairs, {elapsed:.3}s elapsed, \

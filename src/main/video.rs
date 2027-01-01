@@ -15,13 +15,13 @@ fn sharing(m: &mut Playback, card: Option<Card>, ui: &Desktop) -> Option<bool> {
     let available = !m.isolated() && ui.picture.aligned() && supported;
     let on = available && card == Some(Card::Any);
     m.prefer_direct(on);
-    m.direct.as_ref().map(|_| !on)
+    m.output.direct.as_ref().map(|_| !on)
 }
 
 impl Player {
     #[cfg(any(windows, target_os = "linux"))]
     pub(super) fn retry_pixels(&mut self) -> bool {
-        if let Some(m) = self.media.as_mut().filter(|m| m.direct.is_some()) {
+        if let Some(m) = self.media.as_mut().filter(|m| m.output.direct.is_some()) {
             m.stop_direct();
             self.seek(self.pos);
             return true;
@@ -29,17 +29,20 @@ impl Player {
         false
     }
 
-    pub(super) fn prepare_video(&mut self) -> Result<(), String> {
+    fn video_card(&mut self) -> Option<Card> {
         let card = self.ui.history.card.then_some(self.ui.card);
         self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
         let plain = !self.ui.picture.toned() && !self.ui.compare.active();
-        let card = card.filter(|_| plain);
+        card.filter(|_| plain)
+    }
+    pub(super) fn prepare_video(&mut self) -> Result<(), engine::Failure> {
+        let card = self.video_card();
         if let Some(m) = self.media.as_mut()
-            && m.poll(self.pos)?
-            && !m.frames.is_empty()
+            && m.frame_ready(self.pos)?
+            && !m.output.frames.is_empty()
         {
             self.ui.health.ready();
-            let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
+            let card = card.filter(|_| !self.ui.adaptive.wanted(m.output.first_field));
             m.keep_planes(card.unwrap_or_default());
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(retry) = sharing(m, card, &self.ui) {
@@ -50,10 +53,12 @@ impl Player {
                 }
                 return Ok(());
             }
-            let i = m.timeline.frame(self.pos, m.fps);
-            let index = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
-            let raw = &m.frames[index];
-            self.ui.adaptive.update(i, m.first_field, m.w, m.h, raw);
+            let i = m.timeline.frame(self.pos, m.source.fps);
+            let index = i.saturating_sub(m.origin()).min(m.output.frames.len() - 1);
+            let raw = &m.output.frames[index];
+            self.ui
+                .adaptive
+                .update(i, m.output.first_field, (m.source.w, m.source.h), raw);
             self.ui.picture.reveal(i, m, self.ui.adaptive.pixels(raw));
         }
         Ok(())

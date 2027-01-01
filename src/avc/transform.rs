@@ -47,7 +47,12 @@ fn turn<const N: usize>(a: [[i32; N]; N]) -> [[i32; N]; N] {
     o
 }
 /// Add a 4x4 residual. `single` marks a block with nothing but a DC value.
-pub fn add4<P: Sample>(out: &mut [P], stride: usize, c: &mut [i32; 16], single: bool, max: i32) {
+pub fn add4<P: Sample>(
+    (out, stride): (&mut [P], usize),
+    c: &mut [i32; 16],
+    single: bool,
+    max: i32,
+) {
     if single {
         flat::<P, 4>(out, stride, c[0], max);
         c[0] = 0;
@@ -84,7 +89,12 @@ fn pass8(a: [[i32; 8]; 8]) -> [[i32; 8]; 8] {
     }
     o
 }
-pub fn add8<P: Sample>(out: &mut [P], stride: usize, c: &mut [i32; 64], single: bool, max: i32) {
+pub fn add8<P: Sample>(
+    (out, stride): (&mut [P], usize),
+    c: &mut [i32; 64],
+    single: bool,
+    max: i32,
+) {
     if single {
         flat::<P, 8>(out, stride, c[0], max);
         c[0] = 0;
@@ -117,7 +127,7 @@ pub fn inverse4<P: Sample>(out: &mut [P], stride: usize, c: &[i32; 16], max: i32
     for line in out.chunks_mut(stride).take(4) {
         line[..4].fill(P::default())
     }
-    add4(out, stride, &mut c.clone(), false, max)
+    add4((out, stride), &mut c.clone(), false, max)
 }
 /// Luma DC values of an Intra 16x16 macroblock in raster order.
 pub fn luma_dc(c: &[i32; 16], scale: i32) -> [i32; 16] {
@@ -141,17 +151,7 @@ pub fn luma_dc(c: &[i32; 16], scale: i32) -> [i32; 16] {
 pub fn chroma_dc(c: &[i32; 8], scale: i32, tall: bool) -> [i32; 8] {
     let mut out = [0; 8];
     if !tall {
-        let (a, b) = (c[0].wrapping_add(c[1]), c[0].wrapping_sub(c[1]));
-        let (d, e) = (c[2].wrapping_add(c[3]), c[2].wrapping_sub(c[3]));
-        for (o, v) in out.iter_mut().zip([
-            a.wrapping_add(d),
-            b.wrapping_add(e),
-            a.wrapping_sub(d),
-            b.wrapping_sub(e),
-        ]) {
-            *o = v.wrapping_mul(scale) >> 5
-        }
-        return out;
+        return square_chroma(c, scale);
     }
     // The coefficient order follows a column-first scan of a 2x4 matrix.
     let m = [[c[0], c[2]], [c[1], c[5]], [c[3], c[6]], [c[4], c[7]]];
@@ -172,13 +172,25 @@ pub fn chroma_dc(c: &[i32; 8], scale: i32, tall: bool) -> [i32; 8] {
     }
     out
 }
+fn square_chroma(c: &[i32; 8], scale: i32) -> [i32; 8] {
+    let mut out = [0; 8];
+    let (a, b) = (c[0].wrapping_add(c[1]), c[0].wrapping_sub(c[1]));
+    let (d, e) = (c[2].wrapping_add(c[3]), c[2].wrapping_sub(c[3]));
+    for (o, v) in out.iter_mut().zip([
+        a.wrapping_add(d),
+        b.wrapping_add(e),
+        a.wrapping_sub(d),
+        b.wrapping_sub(e),
+    ]) {
+        *o = v.wrapping_mul(scale) >> 5
+    }
+    out
+}
 /// Add an untransformed residual. Horizontal and vertical intra prediction
 /// accumulate the residual along the prediction direction.
 pub fn bypass<P: Sample>(
-    out: &mut [P],
-    stride: usize,
-    c: &mut [i32],
-    n: usize,
+    (out, stride): (&mut [P], usize),
+    (c, n): (&mut [i32], usize),
     direction: Option<bool>,
     max: i32,
 ) {

@@ -1,6 +1,9 @@
 // Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun
 // audio. Parsing works on any reader so that whole files and streams agree.
-use crate::{LIMIT, Media, Pcm, be, le, mix, mix::Speaker, short, wave_format};
+use crate::{
+    Media, binary::LIMIT, binary::be, binary::le, binary::short, binary::wave_format, mix,
+    mix::Speaker, surround::Pcm,
+};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Sample layout of one interleaved frame or of one ADPCM block.
@@ -25,14 +28,20 @@ const IMA: usize = 17;
 const QT: usize = 0x10011;
 /// Samples of 24 bits with four flags on both sides.
 const AES: usize = 0x10012;
-impl Format {
-    pub fn new(
-        rate: usize,
-        bits: usize,
-        tag: usize,
-        big: bool,
-        speakers: &[Speaker],
-    ) -> Option<Self> {
+/// Container-defined sample representation before channel selection.
+#[derive(Clone, Copy)]
+pub(super) struct Encoding {
+    bits: usize,
+    tag: usize,
+    big: bool,
+}
+
+impl Encoding {
+    pub fn new(bits: usize, tag: usize, big: bool) -> Self {
+        Self { bits, tag, big }
+    }
+    pub fn format(self, rate: usize, speakers: &[Speaker]) -> Option<Format> {
+        let Self { bits, tag, big } = self;
         let channels = speakers.len();
         if !(1..=64).contains(&channels)
             || !(1..=1536000).contains(&rate)
@@ -43,7 +52,7 @@ impl Format {
         {
             return None;
         }
-        Some(Self {
+        Some(Format {
             rate,
             channels,
             size: bits / 8,
@@ -56,15 +65,8 @@ impl Format {
         })
     }
     /// Two of several interleaved channels.
-    pub fn pair(
-        rate: usize,
-        bits: usize,
-        tag: usize,
-        big: bool,
-        channels: usize,
-        first: usize,
-    ) -> Option<Self> {
-        let mut f = Self::new(rate, bits, tag, big, &mix::mask_order(0, channels))?;
+    pub fn pair(self, rate: usize, channels: usize, first: usize) -> Option<Format> {
+        let mut f = self.format(rate, &mix::mask_order(0, channels))?;
         f.weights = vec![mix::Gains::default(); channels];
         f.weights.get_mut(first)?[0] = 1.;
         match f.weights.get_mut(first + 1) {
@@ -73,9 +75,12 @@ impl Format {
         }
         Some(f)
     }
+}
+
+impl Format {
     /// Two of the eight channels in the words of AES3, SMPTE ST 331.
     pub fn digital(rate: usize, first: usize) -> Option<Self> {
-        let mut f = Self::pair(rate, 32, 1, false, 8, first)?;
+        let mut f = Encoding::new(32, 1, false).pair(rate, 8, first)?;
         f.tag = AES;
         Some(f)
     }
@@ -87,6 +92,9 @@ impl Format {
     }
     fn adpcm(rate: usize, tag: usize, stride: usize, speakers: &[Speaker]) -> Option<Self> {
         let c = speakers.len();
+        if c == 0 {
+            return None;
+        }
         let unit = match tag {
             MS => stride.checked_sub(7 * c)? * 2 / c + 2,
             QT => 64,
@@ -95,7 +103,7 @@ impl Format {
         if !(1..=2).contains(&c) && tag == MS || c > 8 || stride > 65536 {
             return None;
         }
-        let mut f = Self::new(rate, 16, 1, false, speakers)?;
+        let mut f = Encoding::new(16, 1, false).format(rate, speakers)?;
         f.tag = tag;
         f.stride = stride;
         f.unit = unit;
@@ -129,7 +137,7 @@ impl Format {
             bits if bits > stride / channels * 8 => return None,
             _ => stride / channels * 8,
         };
-        Self::new(rate, bits, tag, false, &speakers)
+        Encoding::new(bits, tag, false).format(rate, &speakers)
     }
     /// Append every complete frame or block of `data`.
     pub fn decode(&self, data: &[u8], out: &mut Pcm) -> Option<()> {
@@ -137,16 +145,7 @@ impl Format {
             return None;
         }
         if self.split {
-            let (mut left, mut right) = (Pcm::default(), Pcm::default());
-            let (a, b) = data.split_at(data.len() / 2);
-            let one = Self {
-                split: false,
-                ..self.clone()
-            };
-            one.decode(a, &mut left)?;
-            one.decode(b, &mut right)?;
-            out.extend(left.iter().zip(right.iter()).map(|(l, r)| [l[0], r[0]]));
-            return Some(());
+            return self.split_samples(data, out);
         }
         if self.unit > 1 {
             for block in data.chunks(self.stride) {
@@ -154,169 +153,88 @@ impl Format {
             }
             return Some(());
         }
-        fn run<const N: usize>(
-            f: &Format,
-            data: &[u8],
-            out: &mut Pcm,
-            sample: impl Fn([u8; N]) -> f32,
-        ) {
-            let load = |b: &[u8]| {
-                let mut v: [u8; N] = b.try_into().unwrap();
-                if f.big {
-                    v.reverse()
-                }
-                sample(v)
-            };
-            match f.channels {
-                1 => out.extend(data.chunks_exact(N).map(|b| [load(b); 2])),
-                2 => out.extend(
-                    data.chunks_exact(2 * N)
-                        .map(|b| [load(&b[..N]), load(&b[N..])]),
-                ),
-                n => out.add(
-                    mix::wide(&f.weights),
-                    data.chunks_exact(n * N).map(|b| {
-                        let mut sum = mix::Gains::default();
-                        for (b, w) in b.chunks_exact(N).zip(&f.weights) {
-                            let v = load(b);
-                            for (sum, w) in sum.iter_mut().zip(w) {
-                                *sum += v * w
-                            }
-                        }
-                        sum
-                    }),
-                ),
+        self.interleaved(data, out)
+    }
+
+    fn split_samples(&self, data: &[u8], out: &mut Pcm) -> Option<()> {
+        let (mut left, mut right) = (Pcm::default(), Pcm::default());
+        let (a, b) = data.split_at(data.len() / 2);
+        let one = Self {
+            split: false,
+            ..self.clone()
+        };
+        one.decode(a, &mut left)?;
+        one.decode(b, &mut right)?;
+        out.extend(left.iter().zip(right.iter()).map(|(l, r)| [l[0], r[0]]));
+        Some(())
+    }
+
+    fn mix_frame<const N: usize>(&self, b: &[u8], load: &impl Fn(&[u8]) -> f32) -> mix::Gains {
+        let mut sum = mix::Gains::default();
+        for (b, w) in b.as_chunks::<N>().0.iter().zip(&self.weights) {
+            let v = load(b);
+            for (sum, w) in sum.iter_mut().zip(w) {
+                *sum += v * w
             }
         }
+        sum
+    }
+
+    fn run<const N: usize>(&self, data: &[u8], out: &mut Pcm, sample: impl Fn([u8; N]) -> f32) {
+        let load = |b: &[u8]| {
+            let mut v: [u8; N] = b.try_into().unwrap();
+            if self.big {
+                v.reverse()
+            }
+            sample(v)
+        };
+        match self.channels {
+            1 => out.extend(data.as_chunks::<N>().0.iter().map(|b| [load(b); 2])),
+            2 => out.extend(
+                data.chunks_exact(2 * N)
+                    .map(|b| [load(&b[..N]), load(&b[N..])]),
+            ),
+            n => out.add(
+                mix::wide(&self.weights),
+                data.chunks_exact(n * N)
+                    .map(|b| self.mix_frame::<N>(b, &load)),
+            ),
+        }
+    }
+
+    fn interleaved(&self, data: &[u8], out: &mut Pcm) -> Option<()> {
         let clean = |v: f32| if v.is_finite() { v.clamp(-1., 1.) } else { 0. };
         match (self.tag, self.size) {
-            (3, 4) => run(self, data, out, |b| clean(f32::from_le_bytes(b))),
-            (3, 8) => run(self, data, out, |b| clean(f64::from_le_bytes(b) as f32)),
-            (6, _) => run(self, data, out, |[b]| alaw(b)),
-            (7, _) => run(self, data, out, |[b]| ulaw(b)),
-            (_, 1) if self.big => run(self, data, out, |[b]| b as i8 as f32 / 128.),
-            (_, 1) => run(self, data, out, |[b]| (b as f32 - 128.) / 128.),
-            (_, 2) => run(self, data, out, |b| i16::from_le_bytes(b) as f32 / 32768.),
-            (_, 3) => run(self, data, out, |[a, b, c]| {
-                i32::from_le_bytes([0, a, b, c]) as f32 / 2147483648.
-            }),
-            (AES, _) => run(self, data, out, |b| {
+            (3, 4) => self.run(data, out, |b| clean(f32::from_le_bytes(b))),
+            (3, 8) => self.run(data, out, |b| clean(f64::from_le_bytes(b) as f32)),
+            (6, _) => self.run(data, out, |[b]| alaw(b)),
+            (7, _) => self.run(data, out, |[b]| ulaw(b)),
+            (AES, _) => self.run(data, out, |b| {
                 (i32::from_le_bytes(b) << 4 & !255) as f32 / 2147483648.
             }),
-            (_, 4) => run(self, data, out, |b| {
-                i32::from_le_bytes(b) as f32 / 2147483648.
+            _ => return self.integer(data, out),
+        }
+        Some(())
+    }
+
+    fn integer(&self, data: &[u8], out: &mut Pcm) -> Option<()> {
+        match self.size {
+            1 if self.big => self.run(data, out, |[b]| b as i8 as f32 / 128.),
+            1 => self.run(data, out, |[b]| (b as f32 - 128.) / 128.),
+            2 => self.run(data, out, |b| i16::from_le_bytes(b) as f32 / 32768.),
+            3 => self.run(data, out, |[a, b, c]| {
+                i32::from_le_bytes([0, a, b, c]) as f32 / 2147483648.
             }),
-            (_, 8) => run(self, data, out, |b| {
+            4 => self.run(data, out, |b| i32::from_le_bytes(b) as f32 / 2147483648.),
+            8 => self.run(data, out, |b| {
                 i64::from_le_bytes(b) as f32 / 9223372036854775808.
             }),
             _ => return None,
         }
         Some(())
     }
-    // A short final block yields fewer frames. A block which does not hold
-    // its own header is silent.
-    fn block(&self, b: &[u8], out: &mut Pcm) {
-        let c = self.channels;
-        let mut all = vec![];
-        let mut put = |i: usize, ch: usize, v: i32| {
-            if all.len() <= i {
-                all.resize(i + 1, mix::Gains::default())
-            }
-            for (o, w) in all[i].iter_mut().zip(self.weights[ch]) {
-                *o += v as f32 / 32768. * w
-            }
-        };
-        match self.tag {
-            MS => {
-                if b.len() < 7 * c {
-                    return;
-                }
-                let word = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
-                let mut state: Vec<_> = (0..c)
-                    .map(|ch| {
-                        let k = COEFFICIENTS[(b[ch] as usize).min(6)];
-                        let at = |i: usize| word(c + 2 * (i * c + ch));
-                        (k, at(0), at(1), at(2))
-                    })
-                    .collect();
-                for (ch, s) in state.iter().enumerate() {
-                    put(0, ch, s.3);
-                    put(1, ch, s.2);
-                }
-                let nibbles = b[7 * c..].iter().flat_map(|v| [v >> 4, v & 15]);
-                for (n, code) in nibbles.enumerate() {
-                    let (k, delta, a, z) = &mut state[n % c];
-                    let signed = ((code ^ 8) as i32) - 8;
-                    let v = ((*a * k[0] + *z * k[1]) / 256 + signed * *delta).clamp(-32768, 32767);
-                    (*z, *a) = (*a, v);
-                    *delta = (*delta * ADAPT[code as usize] / 256).max(16);
-                    put(2 + n / c, n % c, v);
-                }
-            }
-            QT => {
-                for (ch, b) in b.chunks_exact(34).enumerate() {
-                    let head = i16::from_be_bytes([b[0], b[1]]) as i32;
-                    let mut s = (head & !127, (head & 127).min(88));
-                    for (i, v) in b[2..].iter().flat_map(|v| [v & 15, v >> 4]).enumerate() {
-                        put(i, ch, ima(&mut s, v));
-                    }
-                }
-            }
-            _ => {
-                if b.len() < 4 * c {
-                    return;
-                }
-                for (ch, h) in b.chunks_exact(4).take(c).enumerate() {
-                    let first = i16::from_le_bytes([h[0], h[1]]) as i32;
-                    let mut s = (first, (h[2] as i32).min(88));
-                    put(0, ch, first);
-                    let mut i = 1;
-                    for group in b[4 * c..].chunks_exact(4 * c) {
-                        for v in group[4 * ch..4 * ch + 4]
-                            .iter()
-                            .flat_map(|v| [v & 15, v >> 4])
-                        {
-                            put(i, ch, ima(&mut s, v));
-                            i += 1
-                        }
-                    }
-                }
-            }
-        }
-        out.add(mix::wide(&self.weights), all)
-    }
 }
-const COEFFICIENTS: [[i32; 2]; 7] = [
-    [256, 0],
-    [512, -256],
-    [0, 0],
-    [192, 64],
-    [240, 0],
-    [460, -208],
-    [392, -232],
-];
-const ADAPT: [i32; 16] = [
-    230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
-];
-const STEPS: [i32; 89] = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
-    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
-    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
-    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-];
-fn ima(s: &mut (i32, i32), code: u8) -> i32 {
-    let step = STEPS[s.1 as usize];
-    let mut d = step >> 3;
-    for (bit, shift) in [(4, 0), (2, 1), (1, 2)] {
-        if code & bit != 0 {
-            d += step >> shift
-        }
-    }
-    s.0 = (s.0 + if code & 8 != 0 { -d } else { d }).clamp(-32768, 32767);
-    s.1 = (s.1 + [-1, -1, -1, -1, 2, 4, 6, 8][(code & 7) as usize]).clamp(0, 88);
-    s.0
-}
+mod adpcm;
 // ITU-T G.711 companding.
 fn ulaw(b: u8) -> f32 {
     let a = b as i32 ^ 255;
@@ -412,193 +330,7 @@ impl Hidden {
         })
     }
 }
-impl Source {
-    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let s = Self::find(r)?;
-        if disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?).is_some() {
-            return None;
-        }
-        (s.len > 0).then_some(s)
-    }
-    /// Lengths beyond the end of the file belong to interrupted recordings
-    /// and downloads. Play what is there.
-    fn find<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let end = r.seek(SeekFrom::End(0)).ok()?;
-        let h = read(r, 0, 12)?;
-        let mut s = match &h[..4] {
-            b"RIFF" | b"RF64" | b"BW64" if &h[8..] == b"WAVE" => Self::riff(r, end)?,
-            b"riff" if h[4..] == *b"\x2e\x91\xcf\x11\xa5\xd6\x28\xdb" => Self::wave64(r, end)?,
-            b"FORM" if matches!(&h[8..], b"AIFF" | b"AIFC") => Self::aiff(r, end)?,
-            b".snd" => Self::sun(r)?,
-            _ => return None,
-        };
-        s.len = s.len.min(end.checked_sub(s.pos)?);
-        if let Codec::Wave(f) = &s.codec
-            && matches!(short(f, 0)?, 10 | 0x160..=0x163)
-        {
-            // Windows Media packets are fixed in size.
-            s.len -= s.len % short(f, 12)?.max(1) as u64;
-        }
-        if let Codec::Samples(f) = &s.codec {
-            let stride = f.stride as u64;
-            if f.unit == 1 {
-                s.len -= s.len % stride;
-                s.count = Some(s.len / stride);
-            } else {
-                let all = s.len.div_ceil(stride) * f.unit as u64;
-                s.count = Some(s.count.filter(|n| *n > 0).unwrap_or(all).min(all));
-            }
-        }
-        Some(s)
-    }
-    fn riff<R: Read + Seek>(r: &mut R, end: u64) -> Option<Self> {
-        let (mut p, mut fmt, mut data, mut long, mut fact) = (12, None, None, None, None);
-        while let Some(h) = read(r, p, 8) {
-            crate::index::active()?;
-            let mut n = le(&h, 4)? as u64;
-            p += 8;
-            match &h[..4] {
-                b"ds64" if n >= 24 => {
-                    long = Some(u64::from_le_bytes(read(r, p + 8, 8)?.try_into().ok()?))
-                }
-                b"fmt " if n <= 4096 => fmt = Some(read(r, p, n as usize)?),
-                b"fact" if n >= 4 => fact = le(&read(r, p, 4)?, 0).map(|v| v as u64),
-                b"data" => {
-                    if n == 0xffffffff {
-                        n = long.unwrap_or(end - p.min(end))
-                    } else if n == 0 {
-                        // The writer could not go back to fill in the length.
-                        n = end - p.min(end)
-                    }
-                    data = Some((p, n));
-                    if fmt.is_some() {
-                        break;
-                    }
-                }
-                _ => (),
-            }
-            p = p.checked_add(n + n % 2)?;
-        }
-        Self::wave(&fmt?, data?, fact)
-    }
-    fn wave(fmt: &[u8], (pos, len): (u64, u64), fact: Option<u64>) -> Option<Self> {
-        let codec = match wave_format(fmt) {
-            Some(f) if !matches!(short(&f, 0)?, 1..=3 | 6 | 7 | IMA) => Codec::Wave(f.into_owned()),
-            _ => Codec::Samples(Format::wave(fmt)?),
-        };
-        Some(Self {
-            codec,
-            pos,
-            len,
-            count: fact,
-        })
-    }
-    fn wave64<R: Read + Seek>(r: &mut R, end: u64) -> Option<Self> {
-        let (mut p, mut fmt, mut fact) = (40, None, None);
-        while let Some(h) = read(r, p, 24) {
-            crate::index::active()?;
-            let n = u64::from_le_bytes(h[16..].try_into().ok()?);
-            if h[4..16] != W64 || n < 24 {
-                return None;
-            }
-            match &h[..4] {
-                b"fmt " if n <= 4096 => fmt = Some(read(r, p + 24, n as usize - 24)?),
-                b"fact" if n >= 32 => fact = le(&read(r, p + 24, 4)?, 0).map(|v| v as u64),
-                b"data" => return Self::wave(&fmt?, (p + 24, (n - 24).min(end)), fact),
-                _ => (),
-            }
-            p = p.checked_add(n.checked_next_multiple_of(8)?)?;
-        }
-        None
-    }
-    fn aiff<R: Read + Seek>(r: &mut R, end: u64) -> Option<Self> {
-        let (mut p, mut common, mut data) = (12, None, None);
-        while let Some(h) = read(r, p, 8) {
-            crate::index::active()?;
-            let mut n = be(&h, 4)? as u64;
-            p += 8;
-            match &h[..4] {
-                b"COMM" if (18..=4096).contains(&n) => common = Some(read(r, p, n as usize)?),
-                b"SSND" => {
-                    if n < 8 {
-                        n = end - p.min(end)
-                    }
-                    let skip = 8 + be(&read(r, p, 4)?, 0)? as u64;
-                    data = Some((p + skip, n.checked_sub(skip)?));
-                }
-                _ => (),
-            }
-            p = p.checked_add(n + n % 2)?;
-        }
-        let (d, (pos, len)) = (common?, data?);
-        let channels = be(&d, 0)? >> 16;
-        let bits = (be(&d, 6)? >> 16).next_multiple_of(8);
-        // The rate is an 80-bit extended precision number.
-        let exponent = (be(&d, 8)? >> 16) as i32 - 16383 - 31;
-        let rate = (be(&d, 10)? as f64 * 2f64.powi(exponent)).round() as usize;
-        let speakers = match channels {
-            0 | 65.. => return None,
-            n => mix::mask_order(0, n),
-        };
-        let (tag, bits, big) = match d.get(18..22).unwrap_or(b"NONE") {
-            b"NONE" | b"twos" => (1, bits, true),
-            b"sowt" => (1, bits, false),
-            b"raw " => (1, 8, false),
-            b"in24" => (1, 24, true),
-            b"in32" => (1, 32, true),
-            b"42ni" => (1, 24, false),
-            b"23ni" => (1, 32, false),
-            b"fl32" | b"FL32" => (3, 32, true),
-            b"fl64" | b"FL64" => (3, 64, true),
-            b"ulaw" | b"ULAW" => (7, 8, true),
-            b"alaw" | b"ALAW" => (6, 8, true),
-            b"ima4" => (QT, 16, true),
-            _ => return None,
-        };
-        let format = if tag == QT {
-            Format::adpcm(rate, QT, 34 * channels, &speakers)?
-        } else {
-            // Signed bytes, unlike WAVE.
-            Format::new(rate, bits, tag, big || bits == 8 && tag == 1, &speakers)?
-        };
-        Some(Self {
-            codec: Codec::Samples(format),
-            pos,
-            len,
-            count: None,
-        })
-    }
-    fn sun<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let h = read(r, 0, 24)?;
-        let (tag, bits) = match be(&h, 12)? {
-            1 => (7, 8),
-            n @ 2..=5 => (1, (n - 1) * 8),
-            6 => (3, 32),
-            7 => (3, 64),
-            27 => (6, 8),
-            _ => return None,
-        };
-        let channels = be(&h, 20)?;
-        if !(1..=64).contains(&channels) {
-            return None;
-        }
-        Some(Self {
-            codec: Codec::Samples(Format::new(
-                be(&h, 16)?,
-                bits,
-                tag,
-                true,
-                &mix::mask_order(0, channels),
-            )?),
-            pos: be(&h, 4)?.max(24) as u64,
-            len: match be(&h, 8)? {
-                0 | 0xffffffff => u64::MAX,
-                n => n as u64,
-            },
-            count: None,
-        })
-    }
-}
+mod container;
 pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     let s = Source::open(&mut std::io::Cursor::new(b))?;
     let data = b.get(s.pos as usize..(s.pos + s.len) as usize)?;
@@ -648,4 +380,17 @@ fn aiff_chunk_order() {
     b.extend(b"COMM\0\0\0\x16\0\x02\0\0\0\x01\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0sowt");
     let m = Media::decode(&b).unwrap();
     assert_eq!((m.rate, &m.samples[..]), (44100, &[[0.5, -0.5]][..]));
+}
+
+#[test]
+fn aiff_skips_odd_chunk_padding_and_checks_sound_offset() {
+    use std::io::Cursor;
+    let mut b = b"FORM\0\0\0\0AIFFJUNK\0\0\0\x01X\0".to_vec();
+    b.extend(b"COMM\0\0\0\x12\0\x02\0\0\0\x01\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0");
+    b.extend(b"SSND\0\0\0\x0e\0\0\0\x02\0\0\0\0AB\x40\0\xc0\0");
+    let source = Source::open(&mut Cursor::new(&b)).unwrap();
+    assert_eq!((source.pos, source.len), (b.len() as u64 - 4, 4));
+    let offset = b.len() - 11;
+    b[offset] = 7;
+    assert!(Source::open(&mut Cursor::new(&b)).is_none());
 }

@@ -1,6 +1,6 @@
-"""Reject compiler warnings and new Clippy diagnostics across Cargo targets."""
+"""Reject compiler warnings and Clippy diagnostics across Cargo targets."""
 
-import hashlib
+import argparse
 import json
 import subprocess
 import sys
@@ -8,7 +8,6 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEW = ROOT / "quality" / "clippy.json"
 TOOLCHAIN = "1.101.0"
 CLIPPY = "0.1.101"
 INSTALL = f"rustup toolchain install {TOOLCHAIN} --profile minimal -c clippy"
@@ -31,15 +30,13 @@ def command():
 
 
 def diagnostic(message):
-    """Identify a warning by the receiving source line and lint."""
+    """Identify each warning by lint, path and source coordinates."""
     spans = [span for span in message["spans"] if span["is_primary"]]
     if not spans or not message.get("code"):
         raise ValueError(message["message"])
     span = spans[0]
     name = span["file_name"].replace("\\", "/")
-    text = " ".join(row["text"].strip() for row in span["text"])
-    anchor = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    key = (name, message["code"]["code"], anchor)
+    key = (name, message["code"]["code"])
     return key, span["line_start"], span["column_start"]
 
 
@@ -61,34 +58,33 @@ def warnings(lines, locations=None):
     return Counter(item[0] for item in seen)
 
 
-def compare(current, records):
-    accepted = Counter()
-    for path, code, anchor in records:
-        if not code.startswith("clippy::"):
-            raise ValueError("Compiler diagnostics cannot be baselined")
-        accepted[(path, code, anchor)] += 1
-    return current - accepted
-
-
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw", action="store_true", help="Show all warnings")
+    parser.parse_args(argv)
     args = command()
     if args is None:
         print(f"Clippy {CLIPPY} required. Run {INSTALL}", file=sys.stderr)
         return 2
     print(f"Checking with Clippy {CLIPPY}", flush=True)
     args.extend(["--locked", "--all-targets", "--message-format=json"])
+    args.extend([
+        "--",
+        "--force-warn", "clippy::too_many_arguments",
+        "--force-warn", "clippy::let_unit_value",
+        "--force-warn", "clippy::manual_clamp",
+    ])
     run = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE)
     locations = {}
     current = warnings(run.stdout.splitlines(), locations)
     if run.returncode:
         return run.returncode
-    extra = compare(current, json.loads(REVIEW.read_text(encoding="utf-8")))
-    for key, count in extra.items():
-        path, code, _ = key
+    for key, count in current.items():
+        path, code = key
         rows = ", ".join(map(str, sorted(locations[key])))
-        print(f"{path} lines {rows} {code} ({count} new)")
-    print(f"{current.total()} diagnostics, {extra.total()} new")
-    return int(bool(extra))
+        print(f"{path} lines {rows} {code} ({count} blocking)")
+    print(f"{current.total()} diagnostics, {current.total()} blocking")
+    return int(bool(current))
 
 
 if __name__ == "__main__":

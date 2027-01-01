@@ -1,5 +1,5 @@
 //! Borrow VA-API DMA-BUF planes as ordinary OpenGL textures through EGL.
-use super::{Device, Functions, TEXTURE_2D, TEXTURE0, extension};
+use super::bindings::{Functions, TEXTURE_2D, extension};
 use bear_player::DmaPlane;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::os::fd::AsRawFd;
@@ -248,7 +248,7 @@ impl Importer {
         Ok(ok != 0 && sampled)
     }
 
-    fn bind(&self, gl: &Functions, p: &DmaPlane, id: u32) -> Result<()> {
+    pub(super) fn bind(&self, gl: &Functions, p: &DmaPlane, id: u32) -> Result<()> {
         let display = self.ctx.check()?;
         let list = attributes(p, self.modifiers.is_some())?;
         // SAFETY: the caller owns this texture on the current context.
@@ -268,6 +268,13 @@ impl Importer {
             );
             self.image.attach(display, image, gl.error)
         }
+    }
+
+    pub(super) fn prepare<'a>(slot: &'a mut Option<Self>, planes: &Planes) -> Result<&'a Self> {
+        validate(planes)?;
+        let dma = Self::available(slot)?;
+        dma.ready(planes)?;
+        Ok(dma)
     }
 
     fn available(slot: &mut Option<Self>) -> Result<&mut Self> {
@@ -323,38 +330,6 @@ impl Binding {
             }
         }
         Ok(())
-    }
-}
-
-impl Device {
-    pub fn import(&mut self, planes: &Planes) -> Result<()> {
-        validate(planes)?;
-        let dma = Importer::available(&mut self.dma)?;
-        dma.ready(planes)?;
-        let mut names = [0; 2];
-        let gl = &self.f;
-        // SAFETY: submit a complete pair or discard temporary textures.
-        // Restore the renderer's bindings on either path.
-        unsafe {
-            gl.clear_errors()?;
-            (gl.push)(0x40000);
-            if (gl.error)() != 0 {
-                return Err("Cannot save OpenGL state".into());
-            }
-            (gl.active_texture)(TEXTURE0);
-            (gl.gen_textures)(2, names.as_mut_ptr());
-            let result = planes
-                .iter()
-                .zip(names)
-                .try_for_each(|(p, name)| dma.bind(gl, p, name));
-            (gl.pop)();
-            if result.is_ok() {
-                self.textures[..2].swap_with_slice(&mut names);
-                self.count = 2;
-            }
-            (gl.delete_textures)(2, names.as_ptr());
-            result
-        }
     }
 }
 

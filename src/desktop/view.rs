@@ -2,11 +2,21 @@
 
 use super::*;
 use look::{Icon, Theme};
+mod command_dialog;
 mod controls;
+pub(super) use controls::thumb_rect;
 mod deep;
+mod defaults;
+mod dialog;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
+pub(super) mod feedback;
+mod field;
 mod flyout;
+mod guide;
+mod labels;
+use labels::wrap;
+pub(super) use labels::{TITLES, VERSION};
 mod menus;
 mod navigator;
 mod panel;
@@ -18,31 +28,22 @@ mod reference;
 #[cfg(test)]
 pub(super) mod seek;
 mod stage;
+mod start;
 mod still;
 mod style;
+mod tabs;
+pub(super) mod tooltip;
 mod transitions;
 pub(super) use present::present;
 use stage::stage;
 /// Size of ordinary text.
-const TEXT: f32 = 12.;
-/// Menus over the picture and their titles.
-pub(super) const TITLES: [(super::Menu, &str); 8] = [
-    (super::Menu::Files, "File"),
-    (super::Menu::View, "View"),
-    (super::Menu::Play, "Playback"),
-    (super::Menu::Audio, "Audio"),
-    (super::Menu::Subtitles, "Captions"),
-    (super::Menu::Video, "Video"),
-    (super::Menu::Recent, "Recent"),
-    (super::Menu::Help, "Help"),
-];
-/// Shown at the right end of the status bar.
-pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
-
-fn dialog_name(menu: Menu) -> Option<&'static str> {
+const TEXT: f32 = look::tokens::BODY;
+pub(super) fn dialog_name(menu: Menu) -> Option<&'static str> {
     use Menu::*;
     Some(match menu {
+        Commands => "Search commands",
         Network => "Network address",
+        Unsaved => "Confirm changes",
         Playlist => "Open playlist",
         Servers => "Media servers",
         Find => "Find caption text",
@@ -69,7 +70,7 @@ fn other_dialog(menu: Menu) -> Option<&'static str> {
     })
 }
 
-fn modal(menu: Menu) -> bool {
+pub(super) fn modal(menu: Menu) -> bool {
     use Menu::{Defaults, Preferences, Sound, Style};
     let editor = matches!(menu, Preferences(_) | Style | Sound | Defaults);
     editor || dialog_name(menu).is_some()
@@ -95,8 +96,8 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
     match menu {
         Main | Disc | Video => menu,
         Network | Playlist | Servers | Files | Hevc(_) => Files,
-        Help | Guide | Updates | About | Diagnostics => Help,
-        View | Color | Size | Preferences(_) => View,
+        Help | Guide | Updates | About => Help,
+        Commands | Diagnostics | View | Color | Size | Preferences(_) => View,
         Photograph | Decoder(_) => Video,
         Chapters | Play | Repeat => Play,
         Audio | Sound | Devices => Audio,
@@ -200,80 +201,66 @@ impl<'a> Surface<'a> {
     }
 }
 fn measure(f: &Font, s: &str, px: f32) -> i32 {
-    zoom::width(f, s.chars().take(300), px)
+    crate::ui_type::width(f, s.chars().take(300), px)
 }
-/// Break a text into lines of a limited width, between words if possible.
-fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    let mut used = 0;
-    for word in s.split_inclusive(' ').take(2000) {
-        let n = zoom::width(f, word.chars(), px);
-        if used > 0 && used + n > width {
-            lines.push(String::new());
-            used = 0
+fn playback_diagnostics(p: &Player, m: &Playback) -> String {
+    format!(
+        "{:.1} ms decode   {} frames   {:.1} MiB ready   \
+             {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
+        m.stats.decode_ms,
+        m.buffered(),
+        m.bytes() as f64 / 1048576.,
+        m.stats.stalls,
+        m.stats.dropped,
+        m.stats.recovered,
+        p.queued() as f64 * 1000. / p.audio.spec().freq as f64,
+        if let Some(i) = m.output.shown
+            && m.source.audio
+        {
+            format!(
+                "A−V {:+.1} ms",
+                1000.
+                    * (p.head
+                        - p.speed * p.queued() as f64 / p.audio.spec().freq as f64
+                        - m.timeline.start(i, m.source.fps))
+            )
+        } else {
+            String::new()
         }
-        for ch in word.chars() {
-            let n = zoom::width(f, std::iter::once(ch), px);
-            if used + n > width {
-                lines.push(String::new());
-                used = 0
-            }
-            lines.last_mut().unwrap().push(ch);
-            used += n
-        }
-    }
-    lines
+    )
 }
 /// What the player is doing, or what it has to say.
-fn status(p: &Player) -> String {
+pub(super) fn status(p: &Player) -> String {
     if p.loader.busy() {
         "Opening media…".into()
     } else if p.diagnostics
         && let Some(m) = &p.media
     {
-        format!(
-            "{:.1} ms decode   {} frames   {:.1} MiB ready   \
-             {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
-            m.decode_ms,
-            m.buffered(),
-            m.bytes() as f64 / 1048576.,
-            m.stalls,
-            m.dropped,
-            m.recovered,
-            p.queued() as f64 * 1000. / p.audio.spec().freq as f64,
-            if let Some(i) = m.shown
-                && m.audio
-            {
-                format!(
-                    "A−V {:+.1} ms",
-                    1000.
-                        * (p.head
-                            - p.speed * p.queued() as f64 / p.audio.spec().freq as f64
-                            - m.timeline.start(i, m.fps))
-                )
-            } else {
-                String::new()
-            }
-        )
+        playback_diagnostics(p, m)
     } else if p.media.as_ref().is_some_and(|m| m.waiting) {
         "Buffering…".into()
     } else if !p.msg.is_empty() {
         p.msg.clone()
-    } else if let Some(notice) = p.media.as_ref().and_then(|m| m.notice.as_ref()) {
+    } else if let Some(notice) = p.media.as_ref().and_then(|m| m.source.notice.as_ref()) {
         notice.clone()
-    } else if p.media.is_none() {
-        "Ctrl+O opens files, Ctrl+D a folder".into()
-    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.audio) {
-        "Playing without sound · no sound device found".into()
-    } else if p.playing {
-        "Playing".into()
     } else {
-        "Paused".into()
+        playback_label(p).into()
+    }
+}
+fn playback_label(p: &Player) -> &'static str {
+    if p.media.is_none() {
+        "Ctrl+O opens files, Ctrl+D a folder"
+    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.source.audio) {
+        "Playing without sound · no sound device found"
+    } else if p.playing {
+        "Playing"
+    } else {
+        "Paused"
     }
 }
 /// Whether the status is a message and no plain state.
 fn notable(p: &Player) -> bool {
-    !p.msg.is_empty() || p.media.as_ref().is_some_and(|m| m.notice.is_some())
+    !p.msg.is_empty() || p.media.as_ref().is_some_and(|m| m.source.notice.is_some())
 }
 /// Controls over a picture that fills the screen.
 /// Where the volume shows on a full screen, if it was changed just now.
@@ -293,13 +280,30 @@ fn floating_bar(w: i32, h: i32) -> Rect {
 }
 fn time(p: &Player) -> (String, String) {
     let end = match &p.media {
-        Some(m) if m.live => "LIVE".into(),
-        Some(m) => clock(m.duration()),
-        None => clock(0.),
+        Some(m) if m.source.live => "LIVE".into(),
+        Some(m) => duration(m.duration()),
+        None => return ("—".into(), "—".into()),
     };
     (clock(p.pos), end)
 }
+fn duration(seconds: f64) -> String {
+    if seconds.is_finite() && seconds > 0. {
+        clock(seconds)
+    } else {
+        "—".into()
+    }
+}
+
+#[test]
+fn unknown_duration_does_not_look_like_the_position_at_zero() {
+    assert_eq!(duration(f64::NAN), "—");
+    assert_eq!(duration(0.), "—");
+    assert_ne!(duration(0.), clock(0.));
+    assert_eq!(duration(5.), clock(5.));
+}
+
 struct Bar<'a> {
+    labels: access::Labels,
     c: &'a mut WindowCanvas,
     f: &'a Font,
     buttons: Vec<(Rect, Action)>,

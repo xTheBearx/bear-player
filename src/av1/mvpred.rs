@@ -5,6 +5,8 @@ use super::header::{ALTREF, ALTREF2, BWDREF, GOLDEN, Header, LAST, Sequence};
 use super::tables::*;
 use crate::pool::Field;
 use std::sync::Arc;
+mod fallback;
+mod warp;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Mv {
@@ -67,83 +69,9 @@ fn project(mv: Mv, distance: i32, span: u8) -> Mv {
         x: f(mv.x),
     }
 }
-/// A reference whose motion is carried over to the current frame.
-pub struct Source {
-    motion: Field<Saved>,
-    /// Backward references move the other way.
-    sign: i32,
-    /// Frames from the reference to the current frame, and from each of its
-    /// own references to it.
-    distance: i32,
-    spans: [i32; 8],
-}
-/// Find the references that tell about the motion of a frame, in the order in
-/// which they count.
-pub fn sources(s: &Sequence, h: &Header, refs: &[Option<Arc<Frame>>; 7]) -> Option<Vec<Source>> {
-    let mut out = vec![];
-    let mut add = |src: usize, sign: i32| -> Option<bool> {
-        let r = refs[src - 1].as_ref()?;
-        let same = (r.header.mi_rows, r.header.mi_cols) == (h.mi_rows, h.mi_cols);
-        let Some(motion) = r.motion.clone().filter(|_| same) else {
-            return Some(false);
-        };
-        let distance = s.distance(h.hints[src], h.order);
-        if distance.abs() <= MAX_DISTANCE {
-            out.push(Source {
-                motion,
-                sign,
-                distance,
-                spans: std::array::from_fn(|i| s.distance(h.hints[src], r.header.hints[i])),
-            });
-        }
-        Some(true)
-    };
-    let last_alt = refs[0].as_ref()?.header.hints[ALTREF];
-    if last_alt != h.hints[GOLDEN] {
-        add(LAST, -1)?;
-    }
-    let mut left = 1;
-    for r in [BWDREF, ALTREF2, ALTREF] {
-        if s.distance(h.hints[r], h.order) > 0 && (r != ALTREF || left >= 0) && add(r, 1)? {
-            left -= 1;
-        }
-    }
-    if left >= 0 {
-        add(LAST + 1, -1)?;
-    }
-    Some(out)
-}
-/// Estimate the motion field for 8 rows of 8x8 blocks, which motion never
-/// leaves up or down. The field holds the rows of the whole frame.
-pub fn motion_rows(sources: &[Source], h: &Header, top: usize, field: &mut [Projected]) {
-    let (w8, h8) = (h.mi_cols / 2, h.mi_rows / 2);
-    let end = (top + 8).min(h8);
-    field[top * w8..end * w8].fill(Projected::default());
-    for r in sources {
-        let motion = r.motion.get(end);
-        for (y, row) in motion.chunks_exact(w8).enumerate().take(end).skip(top) {
-            for (x, v) in row.iter().enumerate() {
-                let span = r.spans[v.reference as usize];
-                if v.reference == 0 || !(1..=MAX_DISTANCE).contains(&span) {
-                    continue;
-                }
-                let p = project(v.mv, r.distance * r.sign, span as u8);
-                let place = |at: usize, delta: i16, max: usize, off: i32| {
-                    let base = (at & !7) as i32;
-                    let v = at as i32 + r.sign * (delta as i32 / 64);
-                    (v >= 0 && v < max as i32 && v >= base - off && v < base + 8 + off)
-                        .then_some(v as usize)
-                };
-                if let (Some(py), Some(px)) = (place(y, p.y, h8, 0), place(x, p.x, w8, 8)) {
-                    field[py * w8 + px] = Projected {
-                        span: span as u8,
-                        mv: v.mv,
-                    };
-                }
-            }
-        }
-    }
-}
+
+mod projection;
+pub use projection::{Source, motion_rows, sources};
 
 /// Candidate vectors of a block with the contexts derived from them.
 #[derive(Default)]
@@ -264,33 +192,41 @@ impl Tile<'_, '_> {
         if !c.inter {
             return;
         }
-        let wide = MI_W[c.size as usize].min(MI_H[c.size as usize]) >= 2;
-        let global = |mode: u8| matches!(mode, modes::GLOBAL | modes::GLOBAL_GLOBAL);
-        let warped = |r: i8| self.h.gm[r.max(0) as usize].0 > 1;
+
         if refs[1] <= 0 {
-            for i in 0..2 {
-                if c.refs[i] == refs[0] {
-                    let mv = if global(c.mode) && warped(refs[0]) && wide {
-                        s.global[0]
-                    } else {
-                        c.mv[i]
-                    };
-                    s.news += has_new(c.mode) as usize;
-                    s.found = true;
-                    s.push([self.lower(mv), Mv::default()], weight);
-                }
-            }
+            self.single_candidate(s, c, weight);
         } else if c.refs == refs {
             let mv = std::array::from_fn(|i| {
-                self.lower(if c.mode == modes::GLOBAL_GLOBAL && warped(refs[i]) {
-                    s.global[i]
-                } else {
-                    c.mv[i]
-                })
+                self.lower(
+                    if c.mode == modes::GLOBAL_GLOBAL && self.h.gm[refs[i].max(0) as usize].0 > 1 {
+                        s.global[i]
+                    } else {
+                        c.mv[i]
+                    },
+                )
             });
             s.news += has_new(c.mode) as usize;
             s.found = true;
             s.push(mv, weight);
+        }
+    }
+
+    fn single_candidate(&self, s: &mut Stack, c: &Mi, weight: u32) {
+        let refs = self.b.mi.refs;
+        let wide = MI_W[c.size as usize].min(MI_H[c.size as usize]) >= 2;
+        let global = |mode: u8| matches!(mode, modes::GLOBAL | modes::GLOBAL_GLOBAL);
+        let warped = |r: i8| self.h.gm[r.max(0) as usize].0 > 1;
+        for i in 0..2 {
+            if c.refs[i] == refs[0] {
+                let mv = if global(c.mode) && warped(refs[0]) && wide {
+                    s.global[0]
+                } else {
+                    c.mv[i]
+                };
+                s.news += has_new(c.mode) as usize;
+                s.found = true;
+                s.push([self.lower(mv), Mv::default()], weight);
+            }
         }
     }
     fn scan_row(&self, s: &mut Stack, delta: isize) -> bool {
@@ -368,8 +304,7 @@ impl Tile<'_, '_> {
         s.push(mv, 2);
     }
     pub fn find_mv_stack(&self) -> Stack {
-        let b = &self.b;
-        let refs = b.mi.refs;
+        let refs = self.b.mi.refs;
         let compound = refs[1] > 0;
         let mut s = Stack::default();
         let s = &mut s;
@@ -377,6 +312,23 @@ impl Tile<'_, '_> {
         if compound {
             s.global[1] = self.global_mv(refs[1]);
         }
+
+        let nearest = self.scan_neighbours(s);
+        s.sort(0, nearest);
+        s.sort(nearest, s.count);
+        if s.count < 2 {
+            self.extra_search(s, compound);
+        }
+        for v in &mut s.mv[..s.count] {
+            for mv in &mut v[..1 + compound as usize] {
+                *mv = self.clamp_mv(*mv);
+            }
+        }
+        std::mem::take(s)
+    }
+
+    fn scan_neighbours(&self, s: &mut Stack) -> usize {
+        let b = &self.b;
         let mut above = self.scan_row(s, -1);
         let mut left = self.scan_col(s, -1);
         if b.w4.max(b.h4) <= 16 {
@@ -388,26 +340,7 @@ impl Tile<'_, '_> {
             *w += NEAR;
         }
         if self.h.ref_mvs {
-            let step = |n: usize| if n >= 16 { 4 } else { 2 };
-            for dr in (0..b.h4.min(16)).step_by(step(b.h4)) {
-                for dc in (0..b.w4.min(16)).step_by(step(b.w4)) {
-                    self.temporal(s, dr, dc as isize);
-                }
-            }
-            if (2..16).contains(&b.h4) && (2..16).contains(&b.w4) {
-                let (row, col) = (b.row & 15, b.col & 15);
-                if row + b.h4 < 16 {
-                    if col >= 2 {
-                        self.temporal(s, b.h4, -2);
-                    }
-                    if col + b.w4 < 16 {
-                        self.temporal(s, b.h4, b.w4 as isize);
-                    }
-                }
-                if col + b.w4 < 16 && row + b.h4 - 2 < 16 {
-                    self.temporal(s, b.h4 - 2, b.w4 as isize);
-                }
-            }
+            self.temporal_candidates(s);
         }
         above |= self.scan_point(s, -1, -1);
         above |= self.scan_row(s, -3);
@@ -419,22 +352,32 @@ impl Tile<'_, '_> {
             left |= self.scan_col(s, -5);
         }
         let total = above as usize + left as usize;
-        s.sort(0, nearest);
-        s.sort(nearest, s.count);
-        if s.count < 2 {
-            self.extra_search(s, compound);
-        }
-        for v in &mut s.mv[..s.count] {
-            for mv in &mut v[..1 + compound as usize] {
-                *mv = self.clamp_mv(*mv);
+
+        s.contexts(close, news, total);
+        nearest
+    }
+    fn temporal_candidates(&self, s: &mut Stack) {
+        let b = &self.b;
+        let step = |n: usize| if n >= 16 { 4 } else { 2 };
+        for dr in (0..b.h4.min(16)).step_by(step(b.h4)) {
+            for dc in (0..b.w4.min(16)).step_by(step(b.w4)) {
+                self.temporal(s, dr, dc as isize);
             }
         }
-        (s.new_ctx, s.ref_ctx) = match close {
-            0 => (total.min(1), total),
-            1 => (3 - news, 2 + total),
-            _ => (5 - news, 5),
-        };
-        std::mem::take(s)
+        if (2..16).contains(&b.h4) && (2..16).contains(&b.w4) {
+            let (row, col) = (b.row & 15, b.col & 15);
+            if row + b.h4 < 16 {
+                if col >= 2 {
+                    self.temporal(s, b.h4, -2);
+                }
+                if col + b.w4 < 16 {
+                    self.temporal(s, b.h4, b.w4 as isize);
+                }
+            }
+            if col + b.w4 < 16 && row + b.h4 - 2 < 16 {
+                self.temporal(s, b.h4 - 2, b.w4 as isize);
+            }
+        }
     }
     fn clamp_mv(&self, mv: Mv) -> Mv {
         let f = |v: i16, at: usize, n: usize, total: usize| {
@@ -449,167 +392,31 @@ impl Tile<'_, '_> {
             x: f(mv.x, b.col, b.w4, self.h.mi_cols),
         }
     }
-    fn extra_search(&self, s: &mut Stack, compound: bool) {
-        let b = &self.b;
-        let refs = b.mi.refs;
-        let bias = |r: i8| self.h.sign_bias[r.max(0) as usize];
-        let mut same = [[Mv::default(); 2]; 2];
-        let mut other = [[Mv::default(); 2]; 2];
-        let mut same_n = [0; 2];
-        let mut other_n = [0; 2];
-        let w4 = b.w4.min(16).min(self.h.mi_cols - b.col);
-        let h4 = b.h4.min(16).min(self.h.mi_rows - b.row);
-        let n = w4.min(h4);
-        for pass in 0..2 {
-            let mut i = 0;
-            while i < n && s.count < 2 {
-                let (row, col) = if pass == 0 {
-                    (b.row as isize - 1, (b.col + i) as isize)
-                } else {
-                    ((b.row + i) as isize, b.col as isize - 1)
-                };
-                if !self.inside(row, col) {
-                    break;
-                }
-                let c = self.at(row as usize, col as usize);
-                for k in 0..2 {
-                    let r = c.refs[k];
-                    if r <= 0 {
-                        continue;
-                    }
-                    let turned = |to: i8| {
-                        if bias(r) != bias(to) {
-                            c.mv[k].negate()
-                        } else {
-                            c.mv[k]
-                        }
-                    };
-                    if compound {
-                        for list in 0..2 {
-                            if r == refs[list] && same_n[list] < 2 {
-                                same[list][same_n[list]] = c.mv[k];
-                                same_n[list] += 1;
-                            } else if other_n[list] < 2 {
-                                other[list][other_n[list]] = turned(refs[list]);
-                                other_n[list] += 1;
-                            }
-                        }
-                    } else {
-                        let mv = [turned(refs[0]), Mv::default()];
-                        if !s.mv[..s.count].contains(&mv) {
-                            s.mv[s.count] = mv;
-                            s.weight[s.count] = 2;
-                            s.count += 1;
-                        }
-                    }
-                }
-                let size = c.size as usize;
-                i += if pass == 0 { MI_W[size] } else { MI_H[size] } as usize;
-            }
-        }
-        if compound {
-            let mut both = [[Mv::default(); 2]; 2];
-            for list in 0..2 {
-                let found = same[list][..same_n[list]]
-                    .iter()
-                    .chain(&other[list][..other_n[list]])
-                    .copied()
-                    .chain([s.global[list]; 2]);
-                for (v, mv) in both.iter_mut().zip(found) {
-                    v[list] = mv;
-                }
-            }
-            if s.count == 1 {
-                s.mv[1] = both[(both[0] == s.mv[0]) as usize];
-                s.weight[1] = 2;
-            } else {
-                s.mv[..2].copy_from_slice(&both);
-                s.weight[..2].fill(2);
-            }
-            s.count = 2;
-        } else {
-            for v in &mut s.mv[s.count..2.max(s.count)] {
-                v[0] = s.global[0];
-            }
-        }
-    }
-    pub fn overlappable(&self) -> bool {
-        let b = &self.b;
-        b.up && (b.col..self.h.mi_cols.min(b.col + b.w4))
-            .step_by(2)
-            .any(|c| self.at(b.row - 1, c | 1).refs[0] > 0)
-            || b.left
-                && (b.row..self.h.mi_rows.min(b.row + b.h4))
-                    .step_by(2)
-                    .any(|r| self.at(r | 1, b.col - 1).refs[0] > 0)
-    }
-    /// Positions of neighbours before and after motion, for local warping.
-    pub fn warp_samples(&self) -> ([[i32; 4]; 8], usize) {
-        let b = &self.b;
-        let mut list = [[0; 4]; 8];
-        let (mut count, mut scanned) = (0, 0);
-        let (mut top_left, mut top_right) = (true, true);
-        let mut add = |dr: isize, dc: isize| {
-            let (row, col) = (b.row as isize + dr, b.col as isize + dc);
-            if scanned >= 8 || !self.inside(row, col) {
-                return;
-            }
-            let c = self.at(row as usize, col as usize);
-            if !c.written() || c.refs != [b.mi.refs[0], -1] {
-                return;
-            }
-            let (w, h) = (MI_W[c.size as usize] as i32, MI_H[c.size as usize] as i32);
-            let y = ((row as i32 & !(h - 1)) * 4 + h * 2 - 1) * 8;
-            let x = ((col as i32 & !(w - 1)) * 4 + w * 2 - 1) * 8;
-            let (my, mx) = (c.mv[0].y as i32, c.mv[0].x as i32);
-            let own = b.mi.mv[0];
-            let limit = (b.w4.max(b.h4) as i32 * 4).clamp(16, 112);
-            let valid = (my - own.y as i32).abs() + (mx - own.x as i32).abs() <= limit;
-            scanned += 1;
-            if valid || scanned == 1 {
-                list[count] = [y, x, y + my, x + mx];
-                count += valid as usize;
-            }
+}
+
+#[test]
+fn motion_candidates_merge_duplicates_and_preserve_tie_order() {
+    let mut stack = Stack::default();
+    let pair = |x| [Mv { x, y: 0 }, Mv::default()];
+    stack.push(pair(1), 2);
+    stack.push(pair(2), 4);
+    stack.push(pair(1), 2);
+    stack.push(pair(3), NEAR);
+    stack.sort(0, stack.count);
+    assert_eq!(stack.count, 3);
+    assert_eq!(stack.mv[..3], [pair(3), pair(1), pair(2)]);
+    assert_eq!(
+        [stack.drl_ctx(0), stack.drl_ctx(1), stack.drl_ctx(2)],
+        [1, 2, 0]
+    );
+}
+
+impl Stack {
+    fn contexts(&mut self, close: usize, news: usize, total: usize) {
+        (self.new_ctx, self.ref_ctx) = match close {
+            0 => (total.min(1), total),
+            1 => (3 - news, 2 + total),
+            _ => (5 - news, 5),
         };
-        if b.up {
-            let n = MI_W[self.at(b.row - 1, b.col).size as usize] as usize;
-            if b.w4 <= n {
-                let off = b.col & (n - 1);
-                top_left &= off == 0;
-                top_right &= n - off <= b.w4;
-                add(-1, 0);
-            } else {
-                let mut i = 0;
-                while i < b.w4.min(self.h.mi_cols - b.col) {
-                    let n = MI_W[self.at(b.row - 1, b.col + i).size as usize] as usize;
-                    add(-1, i as isize);
-                    i += n.min(b.w4);
-                }
-            }
-        }
-        if b.left {
-            let n = MI_H[self.at(b.row, b.col - 1).size as usize] as usize;
-            if b.h4 <= n {
-                top_left &= b.row & (n - 1) == 0;
-                add(0, -1);
-            } else {
-                let mut i = 0;
-                while i < b.h4.min(self.h.mi_rows - b.row) {
-                    let n = MI_H[self.at(b.row + i, b.col - 1).size as usize] as usize;
-                    add(i as isize, -1);
-                    i += n.min(b.h4);
-                }
-            }
-        }
-        if top_left {
-            add(-1, -1);
-        }
-        if top_right && b.w4.max(b.h4) <= 16 {
-            add(-1, b.w4 as isize);
-        }
-        if count == 0 && scanned > 0 {
-            count = 1;
-        }
-        (list, count)
     }
 }

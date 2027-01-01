@@ -3,7 +3,9 @@ use super::pulse::offset;
 use super::*;
 fn bytes(s: &str) -> Vec<u8> {
     s.as_bytes()
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|b| b.iter().fold(0u8, |acc, &x| 2 * acc + (x - b'0')))
         .collect()
 }
@@ -95,15 +97,7 @@ fn longest_noise_code_split_inside_gain() {
     fmt[37] = 16;
     // Assign the terminal fourteen-bit code to comfort noise.
     let table = (0..17)
-        .map(|i| {
-            format!(
-                "{:03b}",
-                match i {
-                    0 => 7,
-                    _ => i / 3,
-                }
-            )
-        })
+        .map(|i| format!("{:03b}", if i == 0 { 7 } else { i / 3 }))
         .collect::<String>();
     fmt[40..47].copy_from_slice(&bytes(&format!("{table}00000")));
     let g = format!(
@@ -121,10 +115,7 @@ fn longest_noise_code_split_inside_gain() {
     data[8] ^= 16; // Corrupt the first escape pair.
     assert!(decode(&mut m, &fmt, &data).is_none());
 }
-#[test]
-fn postfilter_seek_restores_noise_and_speech_history() {
-    let mut fmt = format(23);
-    fmt[36..40].copy_from_slice(&0x4edu32.to_le_bytes());
+fn speech_noise_sequence() -> Vec<u8> {
     let mut data = Vec::new();
     for i in 0..132 {
         let noise = format!("{:024b}00{:08b}", 0x123456, 92);
@@ -139,6 +130,14 @@ fn postfilter_seek_restores_noise_and_speech_history() {
         let g = format!("10{speech}{noise}{speech}");
         data.extend(bytes(&format!("{:04b}000000100000000{g:0<165}", i % 16)));
     }
+    data
+}
+
+#[test]
+fn postfilter_seek_restores_noise_and_speech_history() {
+    let mut fmt = format(23);
+    fmt[36..40].copy_from_slice(&0x4edu32.to_le_bytes());
+    let data = speech_noise_sequence();
     let mut full = Media::default();
     decode(&mut full, &fmt, &data).unwrap();
     let mut track = Track::new(&fmt, data.len() as u64, &mut Cursor::new(&data), 0).unwrap();
@@ -317,7 +316,7 @@ fn calibrated_tables_are_unchanged() {
     let banks = [
         (
             include_str!("../generated/wmavoice_tables.rs"),
-            "10cee8124a05d781fc191fcf8e3e2ec1e6c2f835eca611e4ed89c9ace1cfd396",
+            "548364c19c43f402d6915e5758e572bbd6ca6de7b08d5eaf14a30b8d070c00bc",
         ),
         (
             include_str!("../generated/wmavoice_adaptive.rs"),
@@ -325,7 +324,7 @@ fn calibrated_tables_are_unchanged() {
         ),
         (
             include_str!("../generated/wmavoice_residual.rs"),
-            "81ebf687f574a6f5d2aa7513bdeb3794c0a4c038f9a41dd978f9b8468327c457",
+            "c0cd0bf20ae658133cb77d57abbc2dc87cd8f527543c935cb2bd21ce4e968427",
         ),
     ];
     for (source, expected) in banks {

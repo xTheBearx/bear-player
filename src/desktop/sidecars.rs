@@ -168,6 +168,21 @@ impl Player {
         }
     }
 
+    fn preferred_index(&self, lang: &str) -> usize {
+        let code = lang.split(['_', '-', '.']).next().unwrap_or("");
+        let iso = language_code(code);
+        self.ui
+            .captions
+            .iter()
+            .position(|(name, _)| {
+                code.len() >= 2
+                    && name
+                        .to_lowercase()
+                        .split(['.', ' ', '-', '_'])
+                        .any(|v| v == code || v == iso)
+            })
+            .unwrap_or(0)
+    }
     fn prefer_caption(&mut self) {
         if self.ui.sidecars.chosen {
             // A toggle while opening preserves visibility. Still install the
@@ -183,31 +198,7 @@ impl Player {
             .or_else(|_| std::env::var("LANG"))
             .unwrap_or_default()
             .to_lowercase();
-        let code = lang.split(['_', '-', '.']).next().unwrap_or("");
-        let iso = match code {
-            "en" => "eng",
-            "fr" => "fra",
-            "de" => "deu",
-            "it" => "ita",
-            "es" => "spa",
-            "ja" => "jpn",
-            "pt" => "por",
-            "zh" => "zho",
-            "ko" => "kor",
-            _ => code,
-        };
-        let index = self
-            .ui
-            .captions
-            .iter()
-            .position(|(name, _)| {
-                code.len() >= 2
-                    && name
-                        .to_lowercase()
-                        .split(['.', ' ', '-', '_'])
-                        .any(|v| v == code || v == iso)
-            })
-            .unwrap_or(0);
+        let index = self.preferred_index(&lang);
         if let Some((_, cues)) = self.ui.captions.get(index)
             && (self.ui.caption != index || self.cues.is_empty())
         {
@@ -273,18 +264,34 @@ fn discovery_bounds_and_orders_candidates() {
     assert!(discover(&media, &AtomicBool::new(true)).is_empty());
 }
 
-#[cfg(test)]
-pub(super) fn exercise(p: &mut Player, dir: &Path, c: &mut WindowCanvas) {
-    fn wait(p: &mut Player) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let idle = |w: &Worker| w.running.is_none() && w.pending.is_empty();
-        while !idle(&p.ui.sidecars.auto) || !idle(&p.ui.sidecars.manual) {
-            p.poll_sidecars();
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+fn language_code(code: &str) -> &str {
+    match code {
+        "en" => "eng",
+        "fr" => "fra",
+        "de" => "deu",
+        "it" => "ita",
+        "es" => "spa",
+        "ja" => "jpn",
+        "pt" => "por",
+        "zh" => "zho",
+        "ko" => "kor",
+        _ => code,
     }
+}
 
+#[cfg(test)]
+fn wait(p: &mut Player) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let idle = |w: &Worker| w.running.is_none() && w.pending.is_empty();
+    while !idle(&p.ui.sidecars.auto) || !idle(&p.ui.sidecars.manual) {
+        p.poll_sidecars();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+fn exercise_cancellation(p: &mut Player, c: &mut WindowCanvas) {
     // Hold a read open until the user has paused, opened a menu and closed
     // the media. No time-based assumptions about the worker or filesystem.
     let (entered, reading) = mpsc::channel();
@@ -308,18 +315,28 @@ pub(super) fn exercise(p: &mut Player, dir: &Path, c: &mut WindowCanvas) {
     release.send(()).unwrap();
     wait(p);
     assert!(p.ui.captions.is_empty());
-
+}
+#[cfg(test)]
+pub(super) fn exercise(p: &mut Player, dir: &Path, c: &mut WindowCanvas) {
+    exercise_cancellation(p, c);
     // An explicit drop during the new open takes precedence over discovery.
     let manual = dir.join("other.srt");
     fs::write(&manual, "1\n00:00:00,000 --> 00:00:03,000\nManual").unwrap();
     p.ingest(vec![dir.into(), manual.clone()], true);
+    p.drain_storage().unwrap();
+    assert_eq!(p.ui.menu, Some(Menu::Unsaved));
+    p.action(Action::Resolve(library::Decision::Discard), c)
+        .unwrap();
     p.poll_sidecars();
     assert!(p.ui.captions.is_empty());
     p.wait_ready();
     wait(p);
     assert_eq!(p.ui.captions.len(), 2);
     assert_eq!(p.cues[0].2, "Manual");
-
+    exercise_selection(p, c, manual);
+}
+#[cfg(test)]
+fn exercise_selection(p: &mut Player, c: &mut WindowCanvas, manual: PathBuf) {
     // A still newer menu choice and visibility toggle outrank a pending read.
     let i =
         p.ui.captions
@@ -327,6 +344,7 @@ pub(super) fn exercise(p: &mut Player, dir: &Path, c: &mut WindowCanvas) {
             .position(|(n, _)| n == "a.en.srt")
             .unwrap();
     p.ingest(vec![manual.clone()], false);
+    p.drain_storage().unwrap();
     p.poll_sidecars();
     p.action(Action::Subtitle(i), c).unwrap();
     p.key(K::C);

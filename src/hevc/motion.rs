@@ -75,234 +75,57 @@ fn difference(r: &mut Cabac) -> [i32; 2] {
         if r.bypass() { -v } else { v }
     })
 }
+mod candidates;
+
+#[derive(Clone, Copy)]
+struct Sampling {
+    c: usize,
+    sub: (usize, usize),
+    depth: usize,
+}
+// Vectors are in units of a quarter luma sample.
+fn split(at: usize, v: i32, sub: usize) -> (i32, i32) {
+    let shift = 2 + sub.ilog2();
+    let eighths = if sub == 1 { 2 * (v & 3) } else { v & 7 };
+    ((at / sub) as i32 + (v >> shift), eighths)
+}
 impl Worker<'_> {
-    fn neighbour(&self, p: &Part, x: isize, y: isize) -> Option<Motion> {
-        let (cx, cy, n) = p.cb;
-        if x < 0 || y < 0 {
-            return None;
-        }
-        let (ux, uy) = (x as usize, y as usize);
-        let inside = ux >= cx && uy >= cy && ux < cx + n && uy < cy + n;
-        let known = if inside {
-            // The third quarter follows the second one.
-            !(2 * p.w == n && 2 * p.h == n && p.index == 1 && p.y + p.h <= uy && p.x + p.w > ux)
-        } else {
-            self.known(p.x, p.y, x, y)
-        };
-        let m = known.then(|| self.pic.motion.all()[self.pic.cell(ux, uy)])?;
-        m.inter().then_some(m)
-    }
-    fn temporal(&self, p: &Part, list: usize, index: usize) -> Option<Vector> {
-        let (from, i) = self.h.col?;
-        let source = self.refs[from].get(i)?;
-        let current = self.refs[list].get(index)?;
-        let read = |x: usize, y: usize| -> Option<Vector> {
-            let (x, y) = (x & !15, y & !15);
-            let cell = source.pic.cell(x, y);
-            if cell >= source.pic.motion.len() {
-                return None;
-            }
-            source.pic.rows.wait((y >> source.pic.ctb) + 1);
-            let m = *source.pic.motion.get(cell);
-            if !m.inter() {
-                return None;
-            }
-            let side = if m.refs[0] < 0 {
-                1
-            } else if m.refs[1] < 0 {
-                0
-            } else if self.forward {
-                list
-            } else {
-                1 - from
-            };
-            let slice = source.pic.slice_at(x, y)?;
-            let (poc, long) = slice.refs[side][m.refs[side] as usize];
-            if long != current.long {
-                return None;
-            }
-            let (a, b) = (
-                source.pic.poc.wrapping_sub(poc),
-                self.h.poc.wrapping_sub(current.pic.poc),
-            );
-            Some(if long || a == b {
-                m.v[side]
-            } else {
-                m.v[side].scale(a, b)
-            })
-        };
-        let (x, y) = (p.x + p.w, p.y + p.h);
-        let near = p.y >> self.s.ctb == y >> self.s.ctb && x < self.s.w && y < self.s.h;
-        near.then(|| read(x, y))
-            .flatten()
-            .or_else(|| read(p.x + p.w / 2, p.y + p.h / 2))
-    }
-    fn merge(&self, part: &Part, index: usize) -> Motion {
-        let mut p = *part;
-        let level = self.p.parallel;
-        if level > 2 && p.cb.2 == 8 {
-            (p.x, p.y, p.w, p.h) = (p.cb.0, p.cb.1, 8, 8);
-            p.index = 0;
-            p.mode = 0
-        }
-        let (x, y, w, h) = (p.x as isize, p.y as isize, p.w as isize, p.h as isize);
-        let get = |nx: isize, ny: isize| {
-            if x >> level == nx >> level && y >> level == ny >> level {
-                return None;
-            }
-            self.neighbour(&p, nx, ny)
-        };
-        let second = p.index == 1;
-        let mut list = [Motion::INTRA; 6];
-        let mut n = 0;
-        let mut push = |m: Motion| {
-            list[n] = m;
-            n += 1;
-            n > index
-        };
-        let a1 = if second && matches!(p.mode, 2 | 6 | 7) {
-            None
-        } else {
-            get(x - 1, y + h - 1)
-        };
-        if let Some(m) = a1
-            && push(m)
-        {
-            return m;
-        }
-        let b1 = if second && matches!(p.mode, 1 | 4 | 5) {
-            None
-        } else {
-            get(x + w - 1, y - 1)
-        };
-        if let Some(m) = b1
-            && b1 != a1
-            && push(m)
-        {
-            return m;
-        }
-        let b0 = get(x + w, y - 1);
-        if let Some(m) = b0
-            && b0 != b1
-            && push(m)
-        {
-            return m;
-        }
-        let a0 = get(x - 1, y + h);
-        if let Some(m) = a0
-            && a0 != a1
-            && push(m)
-        {
-            return m;
-        }
-        let four = [
-            a1.is_some(),
-            b1.is_some() && b1 != a1,
-            b0.is_some() && b0 != b1,
-        ]
-        .iter()
-        .all(|&v| v)
-            && a0.is_some()
-            && a0 != a1;
-        if !four
-            && let Some(m) = get(x - 1, y - 1)
-            && Some(m) != a1
-            && Some(m) != b1
-            && push(m)
-        {
-            return m;
-        }
-        let both = self.h.kind == 0;
-        if self.h.col.is_some() {
-            let mut m = Motion::INTRA;
-            for i in 0..if both { 2 } else { 1 } {
-                if let Some(v) = self.temporal(&p, i, 0) {
-                    m.v[i] = v;
-                    m.refs[i] = 0
-                }
-            }
-            if m.inter() && push(m) {
-                return m;
-            }
-        }
-        if both && n > 1 && n < self.h.merge {
-            let base = n;
-            for (a, b) in [
-                (0, 1),
-                (1, 0),
-                (0, 2),
-                (2, 0),
-                (1, 2),
-                (2, 1),
-                (0, 3),
-                (3, 0),
-                (1, 3),
-                (3, 1),
-                (2, 3),
-                (3, 2),
-            ]
-            .into_iter()
-            .take(base * (base - 1))
-            {
-                let (p, q) = (list[a], list[b]);
-                if p.refs[0] < 0 || q.refs[1] < 0 {
-                    continue;
-                }
-                if self.count(0, p.refs[0]) != self.count(1, q.refs[1]) || p.v[0] != q.v[1] {
-                    let m = Motion {
-                        v: [p.v[0], q.v[1]],
-                        refs: [p.refs[0], q.refs[1]],
-                    };
-                    list[n] = m;
-                    n += 1;
-                    if n > index {
-                        return m;
-                    }
-                    if n == self.h.merge {
-                        break;
-                    }
-                }
-            }
-        }
-        let refs = if both {
-            self.h.count[0].min(self.h.count[1])
-        } else {
-            self.h.count[0]
-        };
-        let i = index - n;
-        let i = if i < refs { i as i8 } else { 0 };
-        Motion {
-            v: Default::default(),
-            refs: [i, if both { i } else { -1 }],
-        }
-    }
     /// Picture order count of a reference in the current slice.
     fn count(&self, list: usize, index: i8) -> i32 {
         self.table[list][index as usize & 15].0
     }
-    fn predictor(&self, p: &Part, list: usize, index: usize, second: bool) -> Vector {
+
+    fn scaled_prediction(
+        &self,
+        m: &Motion,
+        list: usize,
+        (poc, long): (i32, bool),
+    ) -> Option<Vector> {
+        [list, 1 - list]
+            .into_iter()
+            .find(|&l| m.refs[l] >= 0 && self.table[l][m.refs[l] as usize & 15].1 == long)
+            .map(|l| {
+                if long {
+                    return m.v[l];
+                }
+                m.v[l].scale(
+                    self.h.poc.wrapping_sub(self.count(l, m.refs[l])),
+                    self.h.poc.wrapping_sub(poc),
+                )
+            })
+    }
+    fn direct_prediction(&self, m: &Motion, list: usize, poc: i32) -> Option<Vector> {
+        [list, 1 - list]
+            .into_iter()
+            .find(|&l| m.refs[l] >= 0 && self.count(l, m.refs[l]) == poc)
+            .map(|l| m.v[l])
+    }
+    fn spatial_prediction(&self, p: &Part, list: usize, index: usize) -> [Option<Vector>; 2] {
         let (poc, long) = self.table[list][index];
         let (x, y, w, h) = (p.x as isize, p.y as isize, p.w as isize, p.h as isize);
-        let same = |m: &Motion| {
-            [list, 1 - list]
-                .into_iter()
-                .find(|&l| m.refs[l] >= 0 && self.count(l, m.refs[l]) == poc)
-                .map(|l| m.v[l])
-        };
-        let scaled = |m: &Motion| {
-            [list, 1 - list]
-                .into_iter()
-                .find(|&l| m.refs[l] >= 0 && self.table[l][m.refs[l] as usize & 15].1 == long)
-                .map(|l| {
-                    if long {
-                        return m.v[l];
-                    }
-                    m.v[l].scale(
-                        self.h.poc.wrapping_sub(self.count(l, m.refs[l])),
-                        self.h.poc.wrapping_sub(poc),
-                    )
-                })
-        };
+
+        let same = |m: &Motion| self.direct_prediction(m, list, poc);
+        let scaled = |m: &Motion| self.scaled_prediction(m, list, (poc, long));
         let left = [
             self.neighbour(p, x - 1, y + h),
             self.neighbour(p, x - 1, y + h - 1),
@@ -324,9 +147,10 @@ impl Worker<'_> {
             }
             b = above.iter().flatten().find_map(scaled)
         }
-        if b == a {
-            b = None
-        }
+        [a, b.filter(|v| Some(*v) != a)]
+    }
+    fn predictor(&self, p: &Part, list: usize, index: usize, second: bool) -> Vector {
+        let [a, b] = self.spatial_prediction(p, list, index);
         let mut list_of = [Vector::default(); 3];
         let mut n = 0;
         for v in [a, b].into_iter().flatten() {
@@ -342,9 +166,10 @@ impl Worker<'_> {
         }
         list_of[second as usize]
     }
-    fn explicit(&mut self, p: &Part, depth: usize) -> Option<Motion> {
+
+    fn motion_lists(&mut self, p: &Part, depth: usize) -> [bool; 2] {
         let both = self.h.kind == 0;
-        let lists = if !both {
+        if !both {
             [true, false]
         } else if p.w + p.h != 12 && self.r.bin(IDC + depth) {
             [true; 2]
@@ -352,23 +177,30 @@ impl Worker<'_> {
             [false, true]
         } else {
             [true, false]
-        };
+        }
+    }
+    fn reference_index(&mut self, i: usize) -> usize {
+        let last = self.h.count[i] - 1;
+        let mut index = 0;
+        while index < last
+            && if index < 2 {
+                self.r.bin(REF + index)
+            } else {
+                self.r.bypass()
+            }
+        {
+            index += 1
+        }
+        index
+    }
+    fn explicit(&mut self, p: &Part, depth: usize) -> Option<Motion> {
+        let lists = self.motion_lists(p, depth);
         let mut m = Motion::INTRA;
         for i in 0..2 {
             if !lists[i] {
                 continue;
             }
-            let last = self.h.count[i] - 1;
-            let mut index = 0;
-            while index < last
-                && if index < 2 {
-                    self.r.bin(REF + index)
-                } else {
-                    self.r.bypass()
-                }
-            {
-                index += 1
-            }
+            let index = self.reference_index(i);
             let d = if i == 1 && lists[0] && self.h.mvd_zero {
                 [0; 2]
             } else {
@@ -415,6 +247,8 @@ impl Worker<'_> {
         self.compensate(p, m)?;
         Some(merged)
     }
+}
+impl Worker<'_> {
     fn compensate(&mut self, p: &Part, m: Motion) -> Option<()> {
         let (dx, dy) = self.s.sub();
         for i in 0..2 {
@@ -432,72 +266,74 @@ impl Worker<'_> {
             if depth > 12 {
                 return None;
             }
-            let (w, h) = (p.w / sx, p.h / sy);
-            let mut used = [false; 2];
-            for i in 0..2 {
-                if m.refs[i] < 0 {
-                    continue;
-                }
-                used[i] = true;
-                let reference = self.refs[i].get(m.refs[i] as usize)?;
-                let plane = &reference.pic.planes[c];
-                let source = predict::Source {
-                    data: &plane.data,
-                    stride: plane.stride,
-                    w: plane.w,
-                    h: plane.h,
-                    depth,
-                };
-                let (vx, vy) = (m.v[i].x as i32, m.v[i].y as i32);
-                let room = &mut *self.predicted;
-                if c == 0 {
-                    source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), room, i)
-                } else {
-                    // Vectors are in units of a quarter luma sample.
-                    let split = |at: usize, v: i32, sub: usize| {
-                        let shift = 2 + sub.ilog2();
-                        let eighths = if sub == 1 { 2 * (v & 3) } else { v & 7 };
-                        ((at / sub) as i32 + (v >> shift), eighths)
-                    };
-                    source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), room, i)
-                }
+            let sampling = Sampling {
+                c,
+                sub: (sx, sy),
+                depth,
+            };
+            self.read_prediction(p, m, sampling)?;
+            self.write_prediction(p, m, sampling)?;
+        }
+        Some(())
+    }
+    fn read_prediction(&mut self, p: &Part, m: Motion, sampling: Sampling) -> Option<()> {
+        let Sampling { c, sub, depth } = sampling;
+        let (sx, sy) = sub;
+        let (w, h) = (p.w / sx, p.h / sy);
+        for i in 0..2 {
+            if m.refs[i] < 0 {
+                continue;
             }
-            let plane = &mut self.pic.planes[c];
-            let stride = plane.stride;
-            let out = plane.data.from(p.y / sy * stride + p.x / sx);
-            let [a, b] = &self.predicted.lists;
-            let denom = self.h.denom[c.min(1)];
-            let weight = |i: usize| self.h.weights[i].get(m.refs[i] as usize).map(|w| w[c]);
-            match (used, self.h.weighted) {
-                ([true, true], false) => predict::average(out, stride, a, b, w, h, depth),
-                ([true, true], true) => {
-                    let weights = [weight(0)?, weight(1)?];
-                    predict::blended(out, stride, a, b, w, h, depth, denom, weights)
-                }
-                ([first, _], weighted) => {
-                    let (a, i) = if first { (a, 0) } else { (b, 1) };
-                    if weighted {
-                        predict::weighted(out, stride, a, w, h, depth, denom, weight(i)?)
-                    } else {
-                        predict::single(out, stride, a, w, h, depth)
-                    }
+            let reference = self.refs[i].get(m.refs[i] as usize)?;
+            let plane = &reference.pic.planes[c];
+            let source = predict::Source {
+                data: &plane.data,
+                stride: plane.stride,
+                w: plane.w,
+                h: plane.h,
+                depth,
+            };
+            let (vx, vy) = (m.v[i].x as i32, m.v[i].y as i32);
+            let room = &mut *self.predicted;
+            if c == 0 {
+                source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), (room, i))
+            } else {
+                source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), (room, i))
+            }
+        }
+        Some(())
+    }
+    fn write_prediction(&mut self, p: &Part, m: Motion, sampling: Sampling) -> Option<()> {
+        let used = m.refs.map(|r| r >= 0);
+        let Sampling { c, sub, depth } = sampling;
+        let (sx, sy) = sub;
+        let (w, h) = (p.w / sx, p.h / sy);
+        let plane = &mut self.pic.planes[c];
+        let stride = plane.stride;
+        let out = plane.data.from(p.y / sy * stride + p.x / sx);
+        let [a, b] = &self.predicted.lists;
+        let denom = self.h.denom[c.min(1)];
+        let weight = |i: usize| self.h.weights[i].get(m.refs[i] as usize).map(|w| w[c]);
+        match (used, self.h.weighted) {
+            ([true, true], false) => predict::average(out, stride, a, b, w, h, depth),
+            ([true, true], true) => {
+                let weights = [weight(0)?, weight(1)?];
+                predict::blended(out, stride, (a, b), (w, h), depth, denom, weights)
+            }
+            ([first, _], weighted) => {
+                let (a, i) = if first { (a, 0) } else { (b, 1) };
+                if weighted {
+                    predict::weighted(out, stride, a, (w, h), depth, denom, weight(i)?)
+                } else {
+                    predict::single(out, stride, a, w, h, depth)
                 }
             }
         }
         Some(())
     }
-    /// Prediction units of an inter coding unit. Returns whether residual
-    /// data may follow without a flag and the partition mode.
-    pub fn inter_block(
-        &mut self,
-        x: usize,
-        y: usize,
-        l: usize,
-        depth: usize,
-        skip: bool,
-    ) -> Option<(bool, usize)> {
-        let n = 1 << l;
-        let mode = if skip || self.r.bin(PART) {
+
+    fn partition_mode(&mut self, l: usize, skip: bool) -> usize {
+        if skip || self.r.bin(PART) {
             0
         } else if l == self.s.min {
             if self.r.bin(PART + 1) {
@@ -515,7 +351,19 @@ impl Worker<'_> {
             } else {
                 2 + 2 * mode + self.r.bypass() as usize
             }
-        };
+        }
+    }
+    /// Prediction units of an inter coding unit. Returns whether residual
+    /// data may follow without a flag and the partition mode.
+    pub fn inter_block(
+        &mut self,
+        (x, y): (usize, usize),
+        l: usize,
+        depth: usize,
+        skip: bool,
+    ) -> Option<(bool, usize)> {
+        let n = 1 << l;
+        let mode = self.partition_mode(l, skip);
         let (half, quarter) = (n / 2, n / 4);
         let parts: &[[usize; 4]] = match mode {
             0 => &[[0, 0, n, n]],
@@ -532,6 +380,15 @@ impl Worker<'_> {
             6 => &[[0, 0, quarter, n], [quarter, 0, n - quarter, n]],
             _ => &[[0, 0, n - quarter, n], [n - quarter, 0, quarter, n]],
         };
+        self.decode_parts((x, y, n), parts, mode, (skip, depth))
+    }
+    fn decode_parts(
+        &mut self,
+        (x, y, n): (usize, usize, usize),
+        parts: &[[usize; 4]],
+        mode: usize,
+        (skip, depth): (bool, usize),
+    ) -> Option<(bool, usize)> {
         let mut merged = false;
         for (index, &[dx, dy, w, h]) in parts.iter().enumerate() {
             let p = Part {
@@ -543,9 +400,44 @@ impl Worker<'_> {
                 mode,
                 index,
             };
-            self.pic.mark(p.x, p.y, w, h, Canvas::PARTS);
+            self.pic.mark([p.x, p.y, w, h], Canvas::PARTS);
             merged = self.block(&p, skip, depth)?;
         }
         Some((mode == 0 && merged, mode))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_chroma_vectors_preserve_fractional_position() {
+        assert_eq!(split(8, -1, 2), (3, 7));
+        assert_eq!(split(8, -1, 1), (7, 6));
+        assert_eq!(split(8, -8, 2), (3, 0));
+    }
+
+    #[test]
+    fn scaled_vectors_keep_zero_distance_and_saturate_at_both_limits() {
+        let v = Vector {
+            x: 30000,
+            y: -30000,
+        };
+        assert_eq!(v.scale(0, 20), v);
+        assert_eq!(
+            v.scale(1, 127),
+            Vector {
+                x: i16::MAX,
+                y: i16::MIN
+            }
+        );
+        assert_eq!(
+            v.scale(1, -128),
+            Vector {
+                x: i16::MIN,
+                y: i16::MAX
+            }
+        );
     }
 }

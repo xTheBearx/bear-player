@@ -1,6 +1,6 @@
 // RFC 9639. Frames are located by their checked headers, so seeking works
 // without a table and playback resumes after damaged or missing data.
-use super::{LIMIT, Media, Pcm, be, mix};
+use super::{Media, binary::LIMIT, binary::be, mix, surround::Pcm};
 use std::io::{Read, Seek, SeekFrom};
 #[derive(Clone)]
 pub(crate) struct Bits<'a> {
@@ -57,107 +57,36 @@ impl<'a> Bits<'a> {
             self.skip(z)?;
         }
     }
-    fn subframe(&mut self, count: usize, width: usize) -> Option<Vec<i64>> {
-        if self.read(1)? != 0 {
+    fn frame_number(&mut self) -> Option<u64> {
+        let first = self.read(8)?;
+        let n = (first as u8).leading_ones() as usize;
+        if n == 1 || n == 8 {
             return None;
         }
-        let mode = self.read(6)?;
-        let waste = if self.read(1)? == 1 {
-            1 + self.unary()?
-        } else {
-            0
-        };
-        if waste >= width {
-            return None;
-        }
-        let w = width - waste;
-        let mut v = Vec::with_capacity(count);
-        match mode {
-            0 => v.resize(count, self.signed(w)?),
-            1 => {
-                for _ in 0..count {
-                    v.push(self.signed(w)?)
-                }
+        let mut number = (first & (0x7f >> n)) as u64;
+        for _ in 1..n {
+            let v = self.read(8)?;
+            if v >> 6 != 2 {
+                return None;
             }
-            8..=12 | 32..=63 => {
-                let order = if mode < 32 { mode - 8 } else { mode - 31 };
-                if order > count {
-                    return None;
-                }
-                for _ in 0..order {
-                    v.push(self.signed(w)?)
-                }
-                let mut coeff = [0i64; 32];
-                let mut shift = 0;
-                if mode < 32 {
-                    const FIXED: [&[i64]; 5] = [&[], &[1], &[2, -1], &[3, -3, 1], &[4, -6, 4, -1]];
-                    coeff[..order].copy_from_slice(FIXED[order]);
-                } else {
-                    let precision = self.read(4)? + 1;
-                    shift = self.signed(5)?;
-                    if precision > 15 || shift < 0 {
-                        return None;
-                    }
-                    for c in &mut coeff[..order] {
-                        *c = self.signed(precision)?
-                    }
-                }
-                self.residual(&mut v, count, order)?;
-                // Reversed so that both slices run forward in time.
-                coeff[..order].reverse();
-                let coeff = &coeff[..order];
-                for i in order..count {
-                    let sum: i64 = coeff
-                        .iter()
-                        .zip(&v[i - order..i])
-                        .fold(0, |s, (a, b)| s.wrapping_add(a.wrapping_mul(*b)));
-                    v[i] = v[i].wrapping_add(sum >> shift);
-                }
-            }
-            _ => return None,
+            number = number << 6 | (v & 63) as u64
         }
-        if waste > 0 {
-            for x in &mut v {
-                *x <<= waste
-            }
-        }
-        Some(v)
+        Some(number)
     }
-    fn residual(&mut self, v: &mut Vec<i64>, count: usize, order: usize) -> Option<()> {
-        let k = self.read(2)? + 4;
-        if k > 5 {
-            return None;
-        }
-        let parts = 1 << self.read(4)?;
-        let size = count / parts;
-        if count % parts != 0 || size < order {
-            return None;
-        }
-        for p in 1..=parts {
-            let rice = self.read(k)?;
-            let left = p * size - v.len();
-            if rice == (1 << k) - 1 {
-                let n = self.read(5)?;
-                for _ in 0..left {
-                    v.push(self.signed(n)?)
-                }
-                continue;
-            }
-            for _ in 0..left {
-                let word = self.peek();
-                let z = word.leading_zeros() as usize;
-                // Quotient and remainder usually fit one word.
-                let u = if z + 1 + rice <= 56 {
-                    self.skip(z + 1 + rice)?;
-                    let low = (word << (z + 1)) >> 1 >> (63 - rice);
-                    (z as u64) << rice | low
-                } else {
-                    (self.unary()? as u64) << rice | self.read(rice)? as u64
-                };
-                v.push((u >> 1) as i64 ^ -((u & 1) as i64));
-            }
-        }
-        Some(())
+    fn block_samples(&mut self, code: usize, rate: usize) -> Option<usize> {
+        let count = match code {
+            1 => 192,
+            2..=5 => 576 << (code - 2),
+            6 => self.read(8)? + 1,
+            7 => self.read(16)? + 1,
+            _ => 256 << (code - 8),
+        };
+        self.read(match rate {
+            12 => 8,
+            13 | 14 => 16,
+            _ => 0,
+        })?;
+        Some(count)
     }
 }
 fn crc8(b: &[u8]) -> u8 {
@@ -228,12 +157,7 @@ impl Info {
             }
         }
     }
-    fn header(&self, data: &[u8]) -> Option<Header> {
-        let b = data.get(..data.len().min(16))?;
-        if *b.first()? != 0xff || b.get(1)? & 0xfe != 0xf8 {
-            return None;
-        }
-        let mut r = Bits { data: b, pos: 16 };
+    fn parameters(&self, r: &mut Bits) -> Option<(usize, usize, usize, usize)> {
         let (code, rate, mode) = (r.read(4)?, r.read(4)?, r.read(4)?);
         let bits = [self.depth, 8, 12, 0, 16, 20, 24, 32][r.read(3)?];
         if code == 0
@@ -245,31 +169,17 @@ impl Info {
         {
             return None;
         }
-        let first = r.read(8)?;
-        let n = (first as u8).leading_ones() as usize;
-        if n == 1 || n == 8 {
+        Some((code, rate, mode, bits))
+    }
+    fn header(&self, data: &[u8]) -> Option<Header> {
+        let b = data.get(..data.len().min(16))?;
+        if *b.first()? != 0xff || b.get(1)? & 0xfe != 0xf8 {
             return None;
         }
-        let mut number = (first & (0x7f >> n)) as u64;
-        for _ in 1..n {
-            let v = r.read(8)?;
-            if v >> 6 != 2 {
-                return None;
-            }
-            number = number << 6 | (v & 63) as u64
-        }
-        let count = match code {
-            1 => 192,
-            2..=5 => 576 << (code - 2),
-            6 => r.read(8)? + 1,
-            7 => r.read(16)? + 1,
-            _ => 256 << (code - 8),
-        };
-        r.read(match rate {
-            12 => 8,
-            13 | 14 => 16,
-            _ => 0,
-        })?;
+        let mut r = Bits { data: b, pos: 16 };
+        let (code, rate, mode, bits) = self.parameters(&mut r)?;
+        let number = r.frame_number()?;
+        let count = r.block_samples(code, rate)?;
         let len = r.pos / 8;
         if crc8(&b[..len]) != *b.get(len)? {
             return None;
@@ -309,8 +219,12 @@ impl Info {
         if crc != 0 {
             return None;
         }
+        self.output(&h, &ch, out);
+        Some(end)
+    }
+    fn output(&self, h: &Header, ch: &[Vec<i64>], out: &mut Pcm) {
         let scale = 1. / (1u64 << (h.bits - 1)) as f32;
-        match &ch[..] {
+        match ch {
             [a] => out.extend(a.iter().map(|&x| [x as f32 * scale; 2])),
             [a, b] => out.extend(a.iter().zip(b).map(|(&x, &y)| {
                 let (l, r) = match h.mode {
@@ -325,19 +239,21 @@ impl Info {
                 [l as f32 * scale, r as f32 * scale]
             })),
             _ => {
-                let mut all = vec![mix::Gains::default(); h.count];
-                for (c, w) in ch.iter().zip(&self.weights) {
-                    for (o, &v) in all.iter_mut().zip(c) {
-                        let v = v as f32 * scale;
-                        for (o, w) in o.iter_mut().zip(w) {
-                            *o += v * w
-                        }
-                    }
-                }
-                out.add(mix::wide(&self.weights), all)
+                self.surround(ch, h.count, scale, out);
             }
         }
-        Some(end)
+    }
+    fn surround(&self, ch: &[Vec<i64>], count: usize, scale: f32, out: &mut Pcm) {
+        let mut all = vec![mix::Gains::default(); count];
+        for (c, w) in ch.iter().zip(&self.weights) {
+            for (o, &v) in all.iter_mut().zip(c) {
+                let v = v as f32 * scale;
+                for (o, w) in o.iter_mut().zip(w) {
+                    *o += v * w
+                }
+            }
+        }
+        out.add(mix::wide(&self.weights), all)
     }
     /// Offset of the next plausible frame at or after `from`.
     fn find(&self, data: &[u8], from: usize) -> Option<(usize, Header)> {
@@ -389,7 +305,7 @@ pub(super) fn describe(b: &[u8]) -> Option<Vec<u8>> {
     Some(info)
 }
 // Ogg FLAC mapping: unwrap one logical stream, retaining native metadata.
-pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
+fn links(mut b: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut serial = None;
     let mut links: Vec<Vec<u8>> = vec![];
     while let Some(count) = b.get(26) {
@@ -402,10 +318,10 @@ pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
             break;
         };
         if serial.is_none() && body.starts_with(b"\x7fFLAC\x01") {
-            serial = Some(super::le(b, 14)?);
+            serial = Some(super::binary::le(b, 14)?);
             links.push(vec![]);
         }
-        if serial == super::le(b, 14) {
+        if serial == super::binary::le(b, 14) {
             links.last_mut()?.extend_from_slice(body);
             if b[5] & 4 != 0 {
                 serial = None
@@ -413,6 +329,11 @@ pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
         }
         b = &b[offset + size..]
     }
+    Some(links)
+}
+
+pub(super) fn ogg(m: &mut Media, b: &[u8]) -> Option<()> {
+    let links = links(b)?;
     // Chained streams continue the first one at the same rate.
     let mut samples = Pcm::default();
     for (i, link) in links.iter().enumerate() {
@@ -443,162 +364,8 @@ fn read<R: Read + Seek>(r: &mut R, pos: u64, end: u64, n: u64) -> Option<Vec<u8>
     r.read_exact(&mut b).ok()?;
     Some(b)
 }
-const LONGEST: u64 = 1 << 21;
-impl Stream {
-    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let end = r.seek(SeekFrom::End(0)).ok()?;
-        let head = read(r, 0, end, 10)?;
-        let mut pos = super::mp3::offset(&head)? as u64;
-        if read(r, pos, end, 4)? != b"fLaC" {
-            return None;
-        }
-        pos += 4;
-        let mut info: Option<Info> = None;
-        loop {
-            let key = be(&read(r, pos, end, 4)?, 0)?;
-            let n = (key & 0xffffff) as u64;
-            match key >> 24 & 127 {
-                0 => info = Some(Info::new(&read(r, pos + 4, end, n)?)?),
-                4 if n <= 1 << 20 => {
-                    if let Some(i) = &mut info {
-                        i.comment(&read(r, pos + 4, end, n)?)
-                    }
-                }
-                _ => (),
-            }
-            pos += 4 + n;
-            if key >> 31 != 0 {
-                break;
-            }
-        }
-        let mut s = Self {
-            info: info?,
-            first: pos,
-            end,
-            count: 0,
-            pos,
-            sample: 0,
-        };
-        s.count = s.length(r)?;
-        (s.count > 0).then_some(s)
-    }
-    // The last complete frame decides, because the header may lack a length
-    // and the file may be incomplete.
-    fn length<R: Read + Seek>(&self, r: &mut R) -> Option<u64> {
-        let mut scratch = Pcm::default();
-        for size in [1 << 16, LONGEST] {
-            let from = self.end.saturating_sub(size).max(self.first);
-            let data = read(r, from, self.end, size)?;
-            let mut at = data.len();
-            while let Some(i) = data[..at].iter().rposition(|&b| b == 0xff) {
-                at = i;
-                if let Some(h) = self.info.header(&data[i..])
-                    && self.info.frame(&data[i..], &mut scratch).is_some()
-                {
-                    let n = h.start + h.count as u64;
-                    return Some(if self.info.total == 0 {
-                        n
-                    } else {
-                        n.min(self.info.total)
-                    });
-                }
-                scratch.clear();
-            }
-            if from == self.first {
-                break;
-            }
-        }
-        // Keep a large picture or unknown tag at the end from hiding it.
-        (self.info.total > 0).then_some(self.info.total)
-    }
-    // Bisect the file for the frame holding sample `n`.
-    fn seek<R: Read + Seek>(&mut self, r: &mut R, n: u64) -> Option<()> {
-        let (mut lo, mut hi) = (self.first, self.end);
-        self.sample = 0;
-        self.pos = lo;
-        while hi - lo > 1 << 16 {
-            crate::index::active()?;
-            let mid = lo + (hi - lo) / 2;
-            let mut size = 1 << 16;
-            let found = loop {
-                let data = read(r, mid, hi, size)?;
-                let hit = self.info.find(&data, 0).filter(|(_, h)| {
-                    h.start >= self.sample && h.start < self.count.max(self.sample + 1)
-                });
-                if hit.is_some() || size >= LONGEST || mid + size >= hi {
-                    break hit;
-                }
-                size *= 4;
-            };
-            match found {
-                Some((i, h)) if h.start <= n => {
-                    lo = mid + i as u64;
-                    self.pos = lo;
-                    self.sample = h.start;
-                    if h.start + h.count as u64 > n {
-                        break;
-                    }
-                }
-                _ => hi = mid,
-            }
-        }
-        Some(())
-    }
-    pub fn load<R: Read + Seek>(&mut self, r: &mut R, m: &mut Media, n: usize) -> Option<()> {
-        let n = n as u64;
-        m.rate = self.info.rate as u32;
-        if n < self.sample || n - self.sample > 1 << 17 {
-            self.seek(r, n)?
-        }
-        let mut size = 1 << 16;
-        loop {
-            crate::index::active()?;
-            m.samples.clear();
-            let data = read(r, self.pos, self.end, size)?;
-            let Some(used) = self.info.frame(&data, &mut m.samples) else {
-                if self.pos + size < self.end && size < LONGEST {
-                    size *= 4;
-                    continue;
-                }
-                m.samples.clear();
-                // Replace what is missing up to the next good frame.
-                let next = self.info.find(&data, 1).filter(|v| v.1.start > self.sample);
-                if !m.recovery || self.sample >= self.count {
-                    return None;
-                }
-                m.recovered += 1;
-                let (skip, until) = match next {
-                    Some((i, h)) => (i as u64, h.start.min(self.count)),
-                    None => (data.len() as u64, self.count),
-                };
-                self.pos += skip;
-                if n < until {
-                    let gap = (until - self.sample).min(1 << 16);
-                    let from = if n < self.sample + gap {
-                        self.sample
-                    } else {
-                        n
-                    };
-                    m.origin = from as usize;
-                    m.samples.resize((until - from).min(1 << 16) as usize);
-                    self.sample = until;
-                    return Some(());
-                }
-                self.sample = until;
-                continue;
-            };
-            m.origin = self.sample as usize;
-            self.pos += used as u64;
-            self.sample += m.samples.len() as u64;
-            if n < self.sample || self.sample >= self.count {
-                m.samples
-                    .truncate(self.count.saturating_sub(m.origin as u64) as usize);
-                return (!m.samples.is_empty()).then_some(());
-            }
-            size = 1 << 16;
-        }
-    }
-}
+mod stream;
+mod subframe;
 #[test]
 fn frame_headers() {
     let mut info = [0; 34];
@@ -620,4 +387,23 @@ fn frame_headers() {
     assert_eq!(b.unary(), Some(75));
     assert_eq!(b.unary(), Some(11));
     assert_eq!(b.unary(), None);
+}
+
+#[test]
+fn explicit_block_and_rate_follow_variable_sample_address() {
+    let mut info = [0; 34];
+    info[..4].copy_from_slice(&[16, 0, 16, 0]);
+    info[10..18].copy_from_slice(&[0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0, 0]);
+    let info = Info::new(&info).unwrap();
+    let mut bytes = vec![0xff, 0xf9, 0x7d, 0xa8, 0xe0, 0xa0, 0x80, 0, 63, 0xac, 0x44];
+    bytes.push(crc8(&bytes));
+    let h = info.header(&bytes).unwrap();
+    assert_eq!((h.start, h.count, h.mode, h.bits), (2048, 64, 10, 16));
+    for n in 0..bytes.len() {
+        assert!(info.header(&bytes[..n]).is_none());
+    }
+    bytes[5] = 0;
+    bytes.pop();
+    bytes.push(crc8(&bytes));
+    assert!(info.header(&bytes).is_none());
 }

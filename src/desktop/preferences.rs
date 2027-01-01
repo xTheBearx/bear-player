@@ -1,15 +1,17 @@
-//! Stage desktop preferences and keyboard aliases until the user applies them.
-
+//! One staged preferences model. Nothing mutates the live player until saved.
 use super::*;
 use sdl2::keyboard::Mod;
 
+mod input;
 mod keys;
 mod store;
 #[cfg(test)]
 mod tests;
 mod toolbar;
+mod values;
 #[cfg(test)]
 pub(super) use tests::exercise;
+pub(super) use values::Choice;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
@@ -36,37 +38,48 @@ impl Page {
         }
     }
 
-    fn other(self, back: bool) -> Page {
-        let count = PAGES.len();
-        let i = PAGES
+    fn other(self, pages: &[(Page, &str)], back: bool) -> Page {
+        let count = pages.len();
+        if count == 0 {
+            return self;
+        }
+        let i = pages
             .iter()
             .position(|p| p.0 == self.category())
             .unwrap_or(0);
         let step = if back { count - 1 } else { 1 };
-        PAGES[(i + step) % count].0
+        pages[(i + step) % count].0
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Change {
     Go(Page),
     Close,
+    Ok,
     Apply,
-    Palette(Look),
-    Scale(Option<usize>),
+    Search,
+    List(Choice),
+    Pick(Choice, usize),
     Button(usize),
     Reset,
     SkipMissing,
     Clear(usize),
     Card,
+    Recent,
+    Recovery,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Draft {
     pub look: Look,
     pub size: Option<usize>,
+    pub accent: Option<usize>,
     skip: bool,
     card: bool,
+    channels: u8,
+    recent: bool,
+    recovery: bool,
     hidden: Vec<String>,
     aliases: Vec<(K, bool, usize)>,
 }
@@ -75,8 +88,24 @@ pub(super) struct Draft {
 pub(super) struct Preferences {
     pub(super) focus: usize,
     pub(super) draft: Option<Draft>,
-    notice: String,
+    pub(super) query: String,
+    pub(super) searching: bool,
+    pub(super) notice: String,
+    pub(super) listed: Option<(Choice, usize)>,
+    pub(super) saving: bool,
+    read_only: bool,
     hidden: Vec<String>,
+    prefix: String,
+    typed: Option<Instant>,
+}
+
+impl Preferences {
+    fn focus_row(&mut self, index: usize) {
+        self.focus = index;
+        self.listed = None;
+        self.prefix.clear();
+        self.typed = None;
+    }
 }
 
 type Row = (String, Action, bool);
@@ -93,32 +122,48 @@ impl Player {
     pub(super) fn begin_preferences(&mut self) {
         let h = &self.ui.history;
         let prefs = &mut self.ui.preferences;
+        if prefs.saving {
+            return;
+        }
         prefs.draft = Some(Draft {
             look: h.look,
             size: h.size,
+            accent: h.accent,
             skip: h.skip,
             card: h.card,
+            channels: h.channels,
+            recent: h.keep,
+            recovery: self.ui.session.enabled(),
             hidden: prefs.hidden.clone(),
             aliases: self.ui.bindings.aliases.clone(),
         });
-        prefs.focus = 0;
+        prefs.focus_row(0);
+        prefs.searching = false;
+        prefs.query.clear();
         prefs.notice.clear();
     }
 
     pub(super) fn preference_rows(&self, page: Page) -> Vec<Row> {
+        use Change::*;
+        use Choice::*;
         let Some(draft) = self.ui.preferences.draft.as_ref() else {
             return Vec::new();
         };
         match page {
-            Page::Main => draft.appearance_rows(),
-            Page::Playback => {
-                let gpu = "Use GPU for colour conversion";
-                vec![
-                    heading("Playback"),
-                    row("Skip missing parts", Change::SkipMissing, draft.skip),
-                    row(gpu, Change::Card, draft.card),
-                ]
-            }
+            Page::Main => vec![
+                heading("Appearance"),
+                row("Color scheme", List(Scheme), false),
+                row("Interface size", List(Size), false),
+                row("Accent color", List(Accent), false),
+            ],
+            Page::Playback => vec![
+                heading("Playback"),
+                row("Skip missing sections", SkipMissing, draft.skip),
+                row("Use graphics card for colors", Card, draft.card),
+                row("Remember recently played files", Recent, draft.recent),
+                row("Recover interrupted sessions", Recovery, draft.recovery),
+                row("Audio channels", List(Channels), false),
+            ],
             Page::Toolbar => draft.toolbar_rows(),
             Page::Shortcuts => draft.binding_rows(),
             Page::Assign(i) => self.capture_rows(i),
@@ -127,122 +172,68 @@ impl Player {
 
     pub(super) fn preference(&mut self, change: Change) {
         use Change::*;
+        let prefs = &self.ui.preferences;
+        if prefs.saving || prefs.draft.is_none() {
+            return;
+        }
+        self.focus_preference(change);
+        let prefs = &mut self.ui.preferences;
+        prefs.searching = matches!(change, Search);
+        prefs.prefix.clear();
+        if !matches!(change, List(_)) {
+            prefs.listed = None;
+        }
+        match change {
+            Close => {
+                prefs.draft = None;
+                self.ui.menu = None;
+                self.ui.page = 0;
+            }
+            Ok | Apply => self.submit_preferences(matches!(change, Ok)),
+            Go(page) => {
+                prefs.focus_row(0);
+                prefs.notice.clear();
+                self.ui.menu = Some(Menu::Preferences(page));
+            }
+            Search => (),
+            _ => self.change_preference(change),
+        }
+    }
+
+    fn change_preference(&mut self, change: Change) {
+        use Change::*;
         let prefs = &mut self.ui.preferences;
         let Some(draft) = prefs.draft.as_mut() else {
             return;
         };
         let page = match change {
-            Close => return self.close_settings(false),
-            Apply => return self.close_settings(true),
-            Go(page) => {
-                prefs.focus = 0;
-                prefs.notice.clear();
-                page
-            }
             Button(_) | Reset => draft.toggle_button(change),
             Clear(i) => draft.clear_alias(i),
-            Palette(look) => {
-                draft.look = look;
-                Page::Main
-            }
-            Scale(size) => {
-                draft.size = size;
-                Page::Main
-            }
-            SkipMissing | Card => draft.toggle_playback(change),
-        };
-        self.ui.menu = Some(Menu::Preferences(page));
-    }
-
-    fn close_settings(&mut self, apply: bool) {
-        self.ui.menu = None;
-        self.ui.page = 0;
-        let prefs = &mut self.ui.preferences;
-        prefs.focus = 0;
-        let Some(draft) = prefs.draft.take().filter(|_| apply) else {
-            return;
-        };
-        let h = &mut self.ui.history;
-        if draft.card != h.card {
-            self.ui.picture.reset_frame();
-            self.ui.generation = self.ui.generation.wrapping_add(1);
-        }
-        (h.skip, h.card) = (draft.skip, draft.card);
-        (h.look, h.size) = (draft.look, draft.size);
-        let aliases = &mut self.ui.bindings.aliases;
-        if *aliases != draft.aliases || prefs.hidden != draft.hidden {
-            prefs.hidden = draft.hidden;
-            *aliases = draft.aliases;
-            self.save_preferences();
-        }
-        self.store();
-    }
-
-    pub(super) fn preference_key(&mut self, key: K, held: Mod) -> bool {
-        let Some(Menu::Preferences(page)) = self.ui.menu else {
-            return false;
-        };
-        let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-        if let Page::Assign(i) = page {
-            self.capture_key(i, key, held);
-        } else if key == K::Escape {
-            self.preference(Change::Close);
-        } else if matches!(key, K::Return | K::KpEnter) && ctrl {
-            self.preference(Change::Apply);
-        } else if matches!(key, K::Right | K::Left | K::Tab) {
-            let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
-            let back = key == K::Left || key == K::Tab && shift;
-            self.preference(Change::Go(page.other(back)));
-        } else {
-            self.navigate(page, key);
-        }
-        true
-    }
-
-    fn navigate(&mut self, page: Page, key: K) {
-        let choices = self.preference_rows(page);
-        let count = choices.len().saturating_sub(1);
-        if count == 0 {
-            return;
-        }
-        let at = self.ui.preferences.focus.min(count - 1);
-        self.ui.preferences.focus = match key {
-            K::Up => (at + count - 1) % count,
-            K::Down => (at + 1) % count,
-            K::Home => 0,
-            K::End => count - 1,
-            K::Return | K::KpEnter | K::Space => {
-                if let Action::Preference(change) = choices[at + 1].1 {
-                    self.preference(change);
-                }
+            List(choice) => {
+                prefs.listed = prefs
+                    .listed
+                    .is_none()
+                    .then(|| (choice, choice.index(draft)));
                 return;
             }
-            _ => return,
+            Pick(choice, i) => {
+                choice.choose(draft, i);
+                return;
+            }
+            _ => draft.toggle_playback(change),
         };
+        self.ui.menu = Some(Menu::Preferences(page));
     }
 }
 
 impl Draft {
-    fn appearance_rows(&self) -> Vec<Row> {
-        let mut rows = vec![heading("Colour scheme")];
-        for look in Look::ALL {
-            let change = Change::Palette(look);
-            rows.push(row(look.name(), change, look == self.look));
-        }
-        rows.push(row("Automatic", Change::Scale(None), self.size.is_none()));
-        for percent in zoom::SIZES {
-            let size = Some(percent);
-            let label = format!("{percent}%");
-            rows.push(row(label, Change::Scale(size), self.size == size));
-        }
-        rows
-    }
-
     fn toggle_playback(&mut self, change: Change) -> Page {
-        if matches!(change, Change::SkipMissing) {
-            self.skip = !self.skip;
-        } else {
-            self.card = !self.card;
+        match change {
+            Change::Card => self.card = !self.card,
+            Change::SkipMissing => self.skip = !self.skip,
+            Change::Recent => self.recent = !self.recent,
+            Change::Recovery => self.recovery = !self.recovery,
+            _ => (),
         }
         Page::Playback
     }

@@ -2,77 +2,23 @@
 // D-Bus. A thread of its own talks to the bus, so that the window never waits
 // for it. Both sides meet in `Desk`: the window leaves what it plays there and
 // takes the commands of others.
-use super::{Command, State};
-use std::{
-    collections::BTreeMap,
-    future::poll_fn,
-    pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
-    task::{Poll, Waker},
-    time::Duration,
-};
+use super::protocol::{Command, State};
+use std::{collections::BTreeMap, sync::mpsc, time::Duration};
 use zbus::{
-    Connection, MatchRule, MessageStream, ObjectPath, Variant,
+    ObjectPath, Variant,
     connection::Builder,
-    export::futures_core::Stream,
     fdo::{Error, RequestNameFlags},
     interface,
-    message::{Flags, Message, Type},
 };
+
+#[path = "linux/bus.rs"]
+mod bus;
+#[path = "linux/desk.rs"]
+mod desk;
+use desk::{Shared, metadata, status};
+
 const NAME: &str = "org.mpris.MediaPlayer2.bearplayer";
-const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-const PATH: &str = "/org/mpris/MediaPlayer2";
-const ITEM: &str = "/StatusNotifierItem";
-const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-const BUS: &str = "org.freedesktop.DBus";
-#[derive(Default)]
-struct Desk {
-    state: State,
-    commands: Vec<Command>,
-    /// What others have to be told: a jump to a place, and other changes.
-    seeked: Option<i64>,
-    changed: Option<State>,
-    /// The player ends, or the bus is gone.
-    over: bool,
-    waker: Option<Waker>,
-}
-#[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Desk>>);
-impl Shared {
-    fn desk(&self) -> MutexGuard<'_, Desk> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-    fn send(&self, command: Command) {
-        self.desk().commands.push(command)
-    }
-    /// Shows a new value at once, although the window has yet to take it over.
-    fn set(&self, command: Command, change: impl FnOnce(&mut State)) {
-        let mut desk = self.desk();
-        change(&mut desk.state);
-        desk.commands.push(command)
-    }
-    fn get<T>(&self, value: impl FnOnce(&State) -> T) -> T {
-        value(&self.desk().state)
-    }
-}
-fn status(s: &State) -> &'static str {
-    match (s.loaded && !s.stopped, s.playing) {
-        (false, _) => "Stopped",
-        (_, true) => "Playing",
-        _ => "Paused",
-    }
-}
-fn metadata(s: &State) -> BTreeMap<&'static str, Variant<'static>> {
-    let track = ObjectPath::try_from(s.track.clone());
-    match track {
-        Ok(track) if s.loaded => BTreeMap::from([
-            ("mpris:trackid", Variant::from(track)),
-            ("mpris:length", Variant::from(s.length)),
-            ("xesam:title", Variant::from(s.title.clone())),
-        ]),
-        _ => BTreeMap::new(),
-    }
-}
+
 /// A number that the player can use.
 fn finite(v: f64) -> Result<f64, Error> {
     let error = || Error::InvalidArgs("Not a number".into());
@@ -249,24 +195,6 @@ impl Transport {
         position: i64,
     ) -> zbus::Result<()>;
 }
-/// All that can change, for those who listen.
-fn changes(s: &State) -> BTreeMap<&'static str, Variant<'static>> {
-    let pause = s.loaded && !s.stopped;
-    BTreeMap::from([
-        ("PlaybackStatus", Variant::from(status(s))),
-        ("Metadata", Variant::from(metadata(s))),
-        ("Volume", Variant::from(s.volume)),
-        ("Rate", Variant::from(s.speed)),
-        ("LoopStatus", Variant::from(s.repeat)),
-        ("Shuffle", Variant::from(s.shuffle)),
-        ("CanSeek", Variant::from(s.seek)),
-        ("CanPlay", Variant::from(s.can_play)),
-        ("CanPause", Variant::from(pause)),
-        ("CanGoNext", Variant::from(s.next)),
-        ("CanGoPrevious", Variant::from(s.next)),
-    ])
-}
-
 struct Tray(Shared);
 #[interface(name = "org.kde.StatusNotifierItem")]
 impl Tray {
@@ -322,7 +250,7 @@ impl Tray {
 }
 /// The icon in two sizes as rows of alpha, red, green and blue.
 fn pictures() -> Vec<(i32, i32, Vec<u8>)> {
-    let Some((rgba, n)) = super::icon() else {
+    let Some((rgba, n)) = crate::desktop::icon::icon() else {
         return vec![];
     };
     let scaled = |size: usize| {
@@ -340,113 +268,37 @@ fn pictures() -> Vec<(i32, i32, Vec<u8>)> {
     vec![scaled(32), scaled(64)]
 }
 
-/// What the thread of the bus wakes up for.
-enum Task {
-    Tell(Option<i64>, Option<State>),
-    /// Another program shows the tray from now on, or none.
-    Host(String),
-    End,
-}
-async fn task(shared: &Shared, hosts: &mut MessageStream) -> Task {
-    poll_fn(|context| {
-        let mut desk = shared.desk();
-        if desk.over {
-            return Poll::Ready(Task::End);
+#[test]
+fn tray_pixmaps_keep_argb_order_and_rounded_corners_at_both_sizes() {
+    let images = pictures();
+    assert_eq!(images.len(), 2);
+    for ((w, h, data), n) in images.into_iter().zip([32usize, 64]) {
+        assert_eq!((w as usize, h as usize, data.len()), (n, n, 4 * n * n));
+        let pixels = data.as_chunks::<4>().0;
+        for i in [0, n - 1, n * (n - 1), n * n - 1] {
+            assert_eq!(pixels[i][0], 0);
         }
-        if desk.seeked.is_some() || desk.changed.is_some() {
-            return Poll::Ready(Task::Tell(desk.seeked.take(), desk.changed.take()));
-        }
-        desk.waker = Some(context.waker().clone());
-        drop(desk);
-        match Pin::new(&mut *hosts).poll_next(context) {
-            Poll::Ready(Some(Ok(message))) => {
-                let body = message.body();
-                let names = body.deserialize::<(&str, &str, &str)>();
-                Poll::Ready(Task::Host(names.map_or("", |n| n.2).into()))
-            }
-            Poll::Ready(Some(Err(_))) => Poll::Ready(Task::Host(String::new())),
-            Poll::Ready(None) => Poll::Ready(Task::End),
-            Poll::Pending => Poll::Pending,
-        }
-    })
-    .await
+        assert_eq!(pixels[n / 2 * (n + 1)], [255, 232, 115, 12]);
+        assert!(pixels.iter().filter(|p| p[0] == 255).count() * 10 >= 9 * n * n);
+    }
 }
-/// The answer does not matter, and a tray that hangs must not stop this.
-async fn register(bus: &Connection, host: &str) -> zbus::Result<()> {
-    let call = Message::method_call("/StatusNotifierWatcher", "RegisterStatusNotifierItem")
-        .destination(host)
-        .interface(WATCHER)
-        .with_flags(Flags::NO_REPLY_EXPECTED)
-        .build(&ITEM)?;
-    bus.send(&call).await
-}
+
 async fn serve(shared: &Shared) -> zbus::Result<()> {
     let bus = Builder::session()
         // In the order in which they were made.
         .serve_calls_sequentially(true)
-        .serve_at(PATH, Root(shared.clone()))
-        .serve_at(PATH, Transport(shared.clone()))
-        .serve_at(ITEM, Tray(shared.clone()))
+        .serve_at(bus::PATH, Root(shared.clone()))
+        .serve_at(bus::PATH, Transport(shared.clone()))
+        .serve_at(bus::ITEM, Tray(shared.clone()))
         .build()
         .await?;
     // A second player waits for the name until the first one ends.
     bus.request_name_with_flags(NAME, RequestNameFlags::empty())
         .await?;
-    // The tray may start later than the player, or anew. Each one is told once.
-    let rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender(BUS)
-        .interface(BUS)
-        .member("NameOwnerChanged")
-        .arg(0, WATCHER)
-        .build()?;
-    let mut hosts = MessageStream::for_match_rule(rule, &bus, None).await?;
-    let reply = bus
-        .call_method(
-            Some(BUS),
-            "/org/freedesktop/DBus",
-            Some(BUS),
-            "GetNameOwner",
-            &WATCHER,
-        )
-        .await;
-    let mut host = reply
-        .ok()
-        .and_then(|m| m.body().deserialize::<String>().ok())
-        .unwrap_or_default();
-    if !host.is_empty() {
-        register(&bus, &host).await?
-    }
-    loop {
-        match task(shared, &mut hosts).await {
-            Task::Tell(seeked, changed) => {
-                if let Some(position) = seeked {
-                    let none = None::<&str>;
-                    bus.emit_signal(none, PATH, PLAYER, "Seeked", &position)
-                        .await?
-                }
-                if let Some(state) = changed {
-                    let none = None::<&str>;
-                    let body = (PLAYER, changes(&state), Vec::<&str>::new());
-                    let properties = "org.freedesktop.DBus.Properties";
-                    bus.emit_signal(none, PATH, properties, "PropertiesChanged", &body)
-                        .await?
-                }
-            }
-            Task::Host(new) => {
-                if !new.is_empty() && new != host {
-                    register(&bus, &new).await?
-                }
-                host = new
-            }
-            Task::End => break,
-        }
-    }
-    drop(hosts);
-    // After the answers that are still on their way.
-    bus.graceful_shutdown().await;
-    Ok(())
+
+    bus::serve(bus, shared).await
 }
+
 pub(super) struct Native {
     shared: Shared,
     old: State,

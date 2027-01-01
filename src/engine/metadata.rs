@@ -1,7 +1,19 @@
 //! Load covers, slides and sidecar metadata for playback and previews.
 
-use super::*;
+use super::state::{Art, Extras, OpenResult, Playback, Request};
+use bear_player::{Media, font::Font, text::extension};
 use std::sync::OnceLock;
+#[cfg(test)]
+use std::time::Instant;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Sender, SyncSender, TryRecvError},
+    },
+};
 
 /// Recognize stills from the decoded image, even without an extension.
 pub(super) fn slide_time(m: &mut Media, path: &std::path::Path, seconds: f64) -> bool {
@@ -20,9 +32,9 @@ pub(super) fn slide_time(m: &mut Media, path: &std::path::Path, seconds: f64) ->
 pub(super) fn prepare(mut m: Media, job: &Request) -> OpenResult {
     let still = slide_time(&mut m, &job.path, job.slide);
     let mut state = Playback::new(m)?;
-    state.still = still;
-    if state.audio && !state.video {
-        state.art = embedded_cover(&job.path).or_else(|| {
+    state.source.still = still;
+    if state.source.audio && !state.source.video {
+        state.output.art = embedded_cover(&job.path).or_else(|| {
             if bear_player::network::remote(&job.path) || crate::antivirus::enabled() {
                 return None;
             }
@@ -51,34 +63,6 @@ fn fallback() -> Option<Arc<Font>> {
             None
         })
         .clone()
-}
-
-/// Track late metadata from the decoder and the independent sidecar reader.
-#[derive(Default)]
-pub(super) struct Pending {
-    pub isolated: bool,
-    pub facts: Option<Receiver<Facts>>,
-    pub learned: bool,
-    pub brought: usize,
-    #[cfg(test)]
-    pub streamed: bool,
-    extras: Option<Receiver<Extras>>,
-}
-
-impl Pending {
-    pub fn new(brought: usize, _streamed: bool) -> Self {
-        Self {
-            brought,
-            #[cfg(test)]
-            streamed: _streamed,
-            ..Default::default()
-        }
-    }
-}
-
-struct Extras {
-    font: Option<Arc<Font>>,
-    chapters: Vec<(f64, String)>,
 }
 
 fn load_extras(path: &std::path::Path) -> Extras {
@@ -122,7 +106,7 @@ fn lookups() -> Option<&'static SyncSender<Lookup>> {
 impl Playback {
     fn add_extras(&mut self, extras: Extras) {
         self.fonts.extend(extras.font);
-        self.chapters.extend(extras.chapters);
+        self.source.chapters.extend(extras.chapters);
         self.sort_chapters();
     }
 
@@ -144,8 +128,8 @@ impl Playback {
 
 pub(super) fn extras(mut state: Playback, source: &std::path::Path) -> Playback {
     let path = source.with_extension("chapters");
-    if state.video
-        && !state.still
+    if state.source.video
+        && !state.source.still
         && let Some(queue) = lookups()
     {
         let (result, rx) = mpsc::channel();
@@ -177,22 +161,6 @@ impl Request {
             reply: mpsc::channel().0,
         }
     }
-}
-pub(crate) fn for_preview(path: &std::path::Path) -> OpenResult {
-    isolated::load(&Request::preview(path), &Mutex::default(), false)
-}
-/// Apply the playback scanner and decoder restrictions to clip exports.
-pub(crate) fn for_export(
-    path: &std::path::Path,
-    track: usize,
-    cancel: Arc<AtomicBool>,
-) -> OpenResult {
-    let job = Request {
-        track,
-        cancel,
-        ..Request::preview(path)
-    };
-    isolated::load(&job, &Mutex::default(), false)
 }
 pub(super) fn read_cover(file: fs::File) -> Option<Art> {
     use std::io::Read;
@@ -276,13 +244,13 @@ fn video_has_a_first_frame_before_late_chapter_delivery() {
         assert!(start.elapsed().as_secs() < 5);
         std::thread::yield_now();
     }
-    assert!(media.chapters.is_empty());
+    assert!(media.source.chapters.is_empty());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scene.chapters");
     fs::write(&path, "0 Start\n1 Beyond duration").unwrap();
     tx.send(load_extras(&path)).ok().unwrap();
     media.learn();
-    assert_eq!(media.chapters, [(0., "Start".to_string())]);
+    assert_eq!(media.source.chapters, [(0., "Start".to_string())]);
     assert!(media.fresh);
     assert!(media.metadata.extras.is_none());
 }

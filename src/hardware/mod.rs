@@ -11,7 +11,7 @@ pub use d3d11::SharedTexture;
 #[cfg(windows)]
 type DmaBuffers = Arc<SharedTexture>;
 #[cfg(target_os = "linux")]
-type DmaBuffers = [crate::DmaPlane; 2];
+type DmaBuffers = [crate::hardware::direct::DmaPlane; 2];
 use crate::Media;
 mod offers;
 pub(crate) use offers::deliver;
@@ -192,33 +192,34 @@ impl Session {
         let state = self.state.lock().unwrap();
         state.pool.as_ref().map(|_| state.device.clone())
     }
+    fn pool(&self, shape: Shape) -> Option<Arc<Pool>> {
+        let mut state = self.state.lock().unwrap();
+        if let Some(p) = &state.pool
+            && p.shape.suits(&shape)
+        {
+            return Some(p.clone());
+        }
+        state.pool = None;
+        // Each picture under way may keep one that was given up.
+        let count = shape.kept + 2 * AHEAD + 2;
+        let mut devices = self.devices.iter().enumerate();
+        let (machine, device, name) =
+            devices.find_map(|(i, d)| Some((d.make(&shape, count)?, i, d.name())))?;
+        let pool = Arc::new(Pool {
+            shape,
+            device,
+            free: Mutex::new((0..count).rev().collect()),
+            back: Condvar::new(),
+            machine,
+        });
+        state.device = name;
+        state.pool = Some(pool.clone());
+        Some(pool)
+    }
     /// A picture to decode into. The decoder is made anew if the shape is
     /// another one. None if the card cannot do that.
     pub fn surface(&self, shape: Shape) -> Option<Surface> {
-        let pool = {
-            let mut state = self.state.lock().unwrap();
-            match &state.pool {
-                Some(p) if p.shape.suits(&shape) => p.clone(),
-                _ => {
-                    state.pool = None;
-                    // Each picture under way may keep one that was given up.
-                    let count = shape.kept + 2 * AHEAD + 2;
-                    let mut devices = self.devices.iter().enumerate();
-                    let (machine, device, name) =
-                        devices.find_map(|(i, d)| Some((d.make(&shape, count)?, i, d.name())))?;
-                    let pool = Arc::new(Pool {
-                        shape,
-                        device,
-                        free: Mutex::new((0..count).rev().collect()),
-                        back: Condvar::new(),
-                        machine,
-                    });
-                    state.device = name;
-                    state.pool = Some(pool.clone());
-                    pool
-                }
-            }
-        };
+        let pool = self.pool(shape)?;
         let free = pool.free.lock().unwrap();
         // Jobs give theirs back when they have read them. States to go back
         // to do so only when the caller has taken the results before this.
@@ -244,88 +245,7 @@ impl Session {
         })
     }
 }
-impl Sheet {
-    /// A visible part as planes in the form that `Media::picture` takes.
-    pub fn planar(&self, [x, y, w, h]: [usize; 4]) -> Vec<u8> {
-        let size = if self.depth > 8 { 2 } else { 1 };
-        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        // With room for what may follow, so that it need not move.
-        let bytes = (w * h + 2 * cw * ch) * size;
-        let mut out = Vec::with_capacity(bytes + 16);
-        out.resize(bytes, 0);
-        let (luma, chroma) = out.split_at_mut(w * h * size);
-        let line = |at: usize| &self.data[at * self.stride..];
-        if size == 1 {
-            for (r, to) in luma.chunks_exact_mut(w).enumerate() {
-                to.copy_from_slice(&line(y + r)[x..x + w])
-            }
-            let (u, v) = chroma.split_at_mut(cw * ch);
-            for (r, (u, v)) in (u.chunks_exact_mut(cw).zip(v.chunks_exact_mut(cw))).enumerate() {
-                let from = &self.data[self.chroma + (y / 2 + r) * self.stride..][x / 2 * 2..];
-                for ((u, v), p) in u.iter_mut().zip(v).zip(from.chunks_exact(2)) {
-                    (*u, *v) = (p[0], p[1])
-                }
-            }
-            return out;
-        }
-        let shift = 16 - self.depth;
-        let get = |p: &[u8]| (u16::from_le_bytes([p[0], p[1]]) >> shift).to_le_bytes();
-        for (r, to) in luma.chunks_exact_mut(2 * w).enumerate() {
-            let from = line(y + r)[2 * x..].chunks_exact(2);
-            for (to, p) in to.chunks_exact_mut(2).zip(from) {
-                to.copy_from_slice(&get(p))
-            }
-        }
-        let (u, v) = chroma.split_at_mut(2 * cw * ch);
-        let rows = u.chunks_exact_mut(2 * cw).zip(v.chunks_exact_mut(2 * cw));
-        for (r, (u, v)) in rows.enumerate() {
-            let from = &self.data[self.chroma + (y / 2 + r) * self.stride..][x / 2 * 4..];
-            let to = u.chunks_exact_mut(2).zip(v.chunks_exact_mut(2));
-            for ((u, v), p) in to.zip(from.chunks_exact(4)) {
-                u.copy_from_slice(&get(p));
-                v.copy_from_slice(&get(&p[2..]))
-            }
-        }
-        out
-    }
-    /// Queue a picture, whose size may not be that of the video.
-    pub fn show(
-        &self,
-        m: &mut Media,
-        (w, h): (usize, usize),
-        signal: crate::color::Signal,
-    ) -> Option<()> {
-        let chroma = crate::color::Chroma::C420;
-        if (w, h) != (m.w, m.h) {
-            return crate::planar::show(m, &self.planes(w, h), self.depth, chroma, signal);
-        }
-        m.native = Some((self.depth, chroma, signal));
-        m.picture_owned(self.planar([0, 0, w, h]), self.depth, chroma, signal)
-    }
-    /// The planes as wide samples.
-    pub fn planes(&self, w: usize, h: usize) -> [crate::planar::Plane; 3] {
-        let bytes = self.planar([0, 0, w, h]);
-        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let mut at = 0;
-        [(w, h), (cw, ch), (cw, ch)].map(|(w, h)| {
-            let n = w * h;
-            let data = if self.depth > 8 {
-                let part = &bytes[2 * at..2 * (at + n)];
-                let pairs = part.chunks_exact(2);
-                pairs.map(|p| u16::from_le_bytes([p[0], p[1]])).collect()
-            } else {
-                bytes[at..at + n].iter().map(|&v| v as u16).collect()
-            };
-            at += n;
-            crate::planar::Plane {
-                data,
-                stride: w,
-                w,
-                h,
-            }
-        })
-    }
-}
+mod sheet;
 /// A number that tells the pictures sent through Direct3D apart. Not 0.
 pub(crate) fn report() -> u32 {
     static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -441,27 +361,4 @@ impl Buffer {
             data,
         }
     }
-}
-#[test]
-fn sheets_become_planes() {
-    let data: Vec<u8> = (0..16 * 12).map(|v| v as u8).collect();
-    let mut s = Sheet {
-        data,
-        stride: 16,
-        chroma: 128,
-        depth: 8,
-    };
-    let p = s.planar([2, 2, 5, 3]);
-    assert_eq!(p[..5], [34, 35, 36, 37, 38]);
-    assert_eq!(p[10..15], [66, 67, 68, 69, 70]);
-    assert_eq!(
-        p[15..],
-        [146, 148, 150, 162, 164, 166, 147, 149, 151, 163, 165, 167]
-    );
-    s.depth = 10;
-    let p = s.planar([2, 0, 2, 2]);
-    assert_eq!(p.len(), 12);
-    assert_eq!(p[..2], ((5 << 8 | 4u16) >> 6).to_le_bytes());
-    let [y, u, v] = s.planes(4, 4);
-    assert_eq!((y.data.len(), u.data.len(), v.data.len()), (16, 4, 4));
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Every check of the project on this computer, so that nothing has to run on GitHub.
+"""Run the Bear Player checks locally.
 
     python3 tests/local.py            everything
-    python3 tests/local.py --quick    format, unit tests, release build and a few files
+    python3 tests/local.py --quick    format, unit tests, build and samples
     python3 tests/local.py NAME...    only the steps whose name contains a word
     python3 tests/local.py --list     show the steps
 
@@ -37,6 +37,18 @@ def output(*args):
         return ""
 
 
+def coverage_base():
+    """Compare a topic to its fork point unless a base was supplied."""
+    explicit = os.getenv("BEAR_COVERAGE_BASE", "").strip()
+    if explicit:
+        return explicit
+    base = output("git", "merge-base", "HEAD", "origin/main").strip()
+    if base and base != output("git", "rev-parse", "HEAD").strip():
+        return base
+    return None
+
+
+BASE = coverage_base()
 TARGETS = output("rustup", "target", "list", "--installed").split()
 OLD = f"+{MSRV}" if MSRV in output("rustup", "toolchain", "list") else None
 FFMPEG = None if shutil.which("ffmpeg") else "FFmpeg"
@@ -47,16 +59,21 @@ CROSS = (
 )
 WINE = CROSS or (None if shutil.which("wine") else "Wine")
 # Some builds of Wine crash when TMPDIR is set.
-wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine", "WINEDEBUG": "-all"}
+wine = {
+    "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine",
+    "WINEDEBUG": "-all",
+}
+docker_version = output("docker", "info", "--format", "{{.ServerVersion}}")
 DOCKER = (
     None
-    if output("docker", "info", "--format", "{{.ServerVersion}}").strip() and OLD
+    if docker_version.strip() and OLD
     else f"Docker and Rust {MSRV}"
 )
 # Name, command, what is missing, part of the quick run, further environment.
 ISOLATED = (
     "cargo build --locked --release --bin bear-player && "
-    'BEAR_TEST_WORKER="$(realpath "${CARGO_TARGET_DIR:-target}/release/bear-player")" '
+    'BEAR_TEST_WORKER="$(realpath '
+    '"${CARGO_TARGET_DIR:-target}/release/bear-player")" '
     "cargo test --release --locked --bin bear-player -- "
     "--ignored --test-threads=1 isolated::process_tests desktop::decoder::tests"
 )
@@ -70,9 +87,25 @@ STEPS = [
         {},
     ),
     ("code map", [PY, "tools/code_map.py"], None, True, {}),
+    ("notices", [PY, "packaging/notices.py", "--check"], None, False, {}),
+    (
+        "icons",
+        ["sh", "packaging/icons.sh", "--check"],
+        next((tool for tool in ("sh", "magick", "inkscape")
+              if not shutil.which(tool)), None),
+        False,
+        {},
+    ),
+    (
+        "API docs",
+        ["cargo", "rustdoc", "--locked", "--lib", "--", "-D", "missing_docs"],
+        None,
+        False,
+        {},
+    ),
     (
         "source standard",
-        [PY, "tools/quality.py", str(DESIGN)],
+        [PY, "tools/quality.py", str(DESIGN), "--raw"],
         None if (DESIGN / "tools/check_standard.py").is_file()
         else "Bear Design checkout (set BEAR_DESIGN)",
         False,
@@ -80,7 +113,7 @@ STEPS = [
     ),
     (
         "lint",
-        [PY, "tools/lint.py"],
+        [PY, "tools/lint.py", "--raw"],
         None if lint.command() else lint.INSTALL,
         False,
         {},
@@ -88,7 +121,13 @@ STEPS = [
     ("format", ["cargo", "fmt", "--check"], None, True, {}),
     # Without optimization as in the release workflow, where functions need
     # far more of the stack.
-    ("plain tests", ["cargo", *([OLD] if OLD else []), "test", "--locked"], None, True, {}),
+    (
+        "plain tests",
+        ["cargo", *([OLD] if OLD else []), "test", "--locked"],
+        None,
+        True,
+        {},
+    ),
     (
         "tests",
         ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"],
@@ -128,7 +167,10 @@ STEPS = [
     ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),
     (
         "desktop bus",
-        ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
+        [
+            "bash", "-c",
+            "cargo build --locked && dbus-run-session -- bash tests/mpris.sh",
+        ],
         desktop_bus.missing(),
         False,
         {},
@@ -149,55 +191,110 @@ STEPS = [
         False,
         {},
     ),
-    ("windows plain", ["cargo", "test", "--locked", "--target", WINDOWS], WINE, False, wine),
     (
-        "windows tests",
-        ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS],
+        "windows plain",
+        ["cargo", "test", "--locked", "--target", WINDOWS],
         WINE,
         False,
         wine,
     ),
+    (
+        "windows tests",
+        [
+            "cargo", "test", "--release", "--locked", "--lib",
+            "--target", WINDOWS,
+        ],
+        WINE,
+        False,
+        wine,
+    ),
+    (
+        "line coverage",
+        [
+            PY, "tools/coverage.py", "--base", BASE or "<base>",
+            "--json", "target/local/coverage.json",
+            "--measurements", "target/local/measurements.json",
+        ],
+        None if BASE else "the revision to compare (set BEAR_COVERAGE_BASE)",
+        False,
+        {},
+    ),
 ]
+
+
+def selected(words, quick):
+    available = [s for s in STEPS if s[3]] if quick else list(STEPS)
+    return match_steps(available, words)
+
+
+def match_steps(steps, words):
+    """Keep declared order and reject a partial match of the filter list."""
+    if not words:
+        return steps
+    names = set()
+    for word in words:
+        matched = {s[0] for s in steps if word in s[0]}
+        if not matched:
+            return []
+        names.update(matched)
+    return [s for s in steps if s[0] in names]
+
+
+def prerequisite(step):
+    name, _, missing, _, _ = step
+    if not OLD and name in ("plain tests", "tests"):
+        return f"Rust {MSRV}"
+    return missing
+
+
+def run_step(step, logs):
+    name, command, _, _, more = step
+    missing = prerequisite(step)
+    if missing:
+        return "skipped", name, f"needs {missing}"
+    print(f"{name} …", flush=True)
+    log = logs / (name.replace(" ", "-") + ".txt")
+    began = time.monotonic()
+    with log.open("w") as stream:
+        try:
+            code = sp.run(
+                command, cwd=ROOT, env={**ENV, **more},
+                stdout=stream, stderr=sp.STDOUT,
+            ).returncode
+        except OSError as exc:
+            print(exc, file=stream)
+            code = 1
+    note = f"{time.monotonic() - began:.0f} s"
+    if code:
+        note += f", see {log}"
+        print("\n".join(log.read_text(errors="replace").splitlines()[-15:]))
+    return "FAILED" if code else "passed", name, note
+
+
+def summary(results):
+    print()
+    for state, name, note in results:
+        print(f"{state:8} {name:16} {note}")
+    if any(state == "FAILED" for state, _, _ in results):
+        return 1
+    return 2 if any(state == "skipped" for state, _, _ in results) else 0
 
 
 def main():
     words = [a for a in sys.argv[1:] if not a.startswith("-")]
-    chosen = [
-        s
-        for s in STEPS
-        if (not words or any(w in s[0] for w in words)) and (s[3] or "--quick" not in sys.argv)
-    ]
+    chosen = selected(words, "--quick" in sys.argv)
+    if not chosen:
+        print("No matching check for one or more filters")
+        return 2
     if "--list" in sys.argv:
-        for name, command, missing, _, _ in chosen:
-            print(
-                f"{name:16} {' '.join(command)}" + (f"   (needs {missing})" if missing else "")
-            )
+        for step in chosen:
+            missing = prerequisite(step)
+            note = f"   (needs {missing})" if missing else ""
+            print(f"{step[0]:16} {' '.join(step[1])}{note}")
         return 0
-    if not OLD:
-        print(f"Rust {MSRV} is not installed, so the current version is used")
     logs = ROOT / "target/local"
     logs.mkdir(parents=True, exist_ok=True)
-    results = []
-    for name, command, missing, _, more in chosen:
-        if missing:
-            results.append(("skipped", name, f"needs {missing}"))
-            continue
-        print(f"{name} …", flush=True)
-        log = logs / (name.replace(" ", "-") + ".txt")
-        began = time.time()
-        with log.open("w") as f:
-            code = sp.run(
-                command, cwd=ROOT, env={**ENV, **more}, stdout=f, stderr=sp.STDOUT
-            ).returncode
-        note = f"{time.time() - began:.0f} s"
-        if code:
-            note += f", see {log}"
-            print("\n".join(log.read_text(errors="replace").splitlines()[-15:]))
-        results.append(("FAILED" if code else "passed", name, note))
-    print()
-    for state, name, note in results:
-        print(f"{state:8} {name:16} {note}")
-    return int(any(r[0] == "FAILED" for r in results))
+    return summary([run_step(step, logs) for step in chosen])
 
 
 if __name__ == "__main__":

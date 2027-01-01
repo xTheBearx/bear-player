@@ -3,19 +3,8 @@
 use super::*;
 use crate::codec::Queued;
 
-/// Width and height from the frame header of a JPEG picture.
-fn jpeg_size(b: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 2;
-    while b.get(i)? == &0xff {
-        let kind = *b.get(i + 1)?;
-        let word = |p: usize| Some((*b.get(p)? as usize) << 8 | *b.get(p + 1)? as usize);
-        if matches!(kind, 0xc0..=0xcf) && !matches!(kind, 0xc4 | 0xc8 | 0xcc) {
-            return Some((word(i + 7)?, word(i + 5)?));
-        }
-        i += if kind == 0xff { 1 } else { 2 + word(i + 2)? }
-    }
-    None
-}
+mod jobs;
+mod setup;
 
 /// The picture requested and the closest substitute seen before it.
 struct Search {
@@ -51,93 +40,6 @@ impl View {
         }
 
         Ok(false)
-    }
-    /// Decoder and display order. Returns the times of the pictures as well.
-    pub(super) fn new(
-        m: &mut Media,
-        input: &mut Input,
-        t: &Track,
-        holes: &Holes,
-        track: usize,
-    ) -> Option<(Self, Vec<f64>)> {
-        let times = times(t, if t.fps > 0. { t.fps } else { 25. });
-        let lost = lost(t, &times, holes);
-        let mut order: Vec<u32> = (0..t.packets.len() as u32)
-            .filter(|&i| !lost[i as usize] && !t.packets[i as usize].hidden)
-            .collect();
-        order.sort_by(|&a, &b| times[a as usize].total_cmp(&times[b as usize]));
-        let mut ranks = vec![NONE; times.len()];
-        let mut starts: Vec<f64> = Vec::with_capacity(order.len());
-        for (rank, &i) in order.iter().enumerate() {
-            ranks[i as usize] = rank as u32;
-            let time = times[i as usize];
-            // Equal times keep the order of the file.
-            starts.push(starts.last().map_or(time, |&p| time.max(p + 1e-5)))
-        }
-        if order.is_empty() {
-            return None;
-        }
-        let keys = (0..times.len() as u32)
-            .filter(|&i| t.packets[i as usize].key && !lost[i as usize])
-            .collect();
-        m.fps = if t.fps > 0. {
-            t.fps
-        } else {
-            pace(&starts).unwrap_or(25.)
-        };
-        (m.w, m.h) = (t.size[0], t.size[1]);
-        if let Some(s) = t.signal {
-            m.signal = s
-        }
-        match t.codec {
-            // These describe the size in their own headers.
-            Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Prores | Codec::Dnx | Codec::Dv => {
-                (m.w, m.h) = (0, 0)
-            }
-            Codec::Jpeg => {
-                let first = order
-                    .iter()
-                    .find_map(|&i| t.data(input, &t.packets[i as usize]));
-                if let Some((w, h)) = first.and_then(|b| jpeg_size(&b))
-                    && (m.w == 0 || m.w != w || m.h != 2 * h)
-                {
-                    (m.w, m.h) = (w, h)
-                }
-            }
-            _ => (),
-        }
-        // One side may be missing while the other is absurd.
-        if m.w.max(m.h) > 16888 || m.w * m.h > 1 << 26 {
-            return None;
-        }
-        let fps = m.fps;
-        let decoder = Picture::new(m, t)?;
-        m.fps = fps;
-        let view = Self {
-            track,
-            decoder,
-            ranks,
-            places: order,
-            keys,
-            lost,
-            cursor: 0,
-            flights: Default::default(),
-            crew: Crew::new(pool::threads()),
-            entry: 0,
-            next: 0,
-            careful: 0,
-            recovery: false,
-            applied: 0,
-            started: false,
-            shown: None,
-            pending: Default::default(),
-            card: None,
-            refusals: 0,
-            fallen: false,
-            resting: false,
-            failed: Default::default(),
-        };
-        Some((view, starts))
     }
     /// Key packet from which a picture can be reached.
     fn key(&self, index: usize) -> usize {
@@ -207,126 +109,9 @@ impl View {
             self.applied += 1
         }
     }
-    /// Go back to the state before the packets under way.
-    fn recall(&mut self, m: &mut Media) {
-        if let Some(f) = self.flights.pop_front() {
-            (m.w, m.h) = f.size;
-            m.signal = f.signal;
-            self.decoder = f.before;
-            self.applied = f.applied;
-            self.next = f.packet;
-            self.flights.clear()
-        }
-    }
-    /// Let other threads decode packets that are needed for a picture, and
-    /// those after it when the pictures are shown one after the other.
-    fn hurry(&mut self, m: &mut Media, input: &mut Input, t: &Track, index: usize, on: bool) {
-        // Samples of two bytes and colours of one. Large pictures need much
-        // memory, so there are only a few at a time.
-        let room = (320 << 20) / (m.w * m.h * 6).max(1);
-        let alone = self.crew.size() < 2;
-        let limit = if self.card.is_some() {
-            m.hardware.ahead()
-        } else if alone {
-            1
-        } else {
-            room.clamp(2, self.crew.size() + 1)
-        };
-        let end = if on && (!alone || self.card.is_some()) {
-            t.packets.len()
-        } else {
-            self.places[index] as usize + 1
-        };
-        let fps = m.fps;
-        while self.careful == 0 && self.flights.len() < limit && self.next < end {
-            let i = self.next;
-            if self.lost[i] {
-                self.next += 1;
-                continue;
-            }
-            let Some(before) = self.decoder.save() else {
-                break;
-            };
-            let (applied, size, signal) = (self.applied, (m.w, m.h), m.signal);
-            self.ready(m, t, i);
-            let rank = self.ranks[i];
-            let wanted = rank != NONE && rank as usize >= index;
-            let data = t.data(input, &t.packets[i]);
-            m.capture_info = true;
-            let shot = data.as_ref().and_then(|d| {
-                let crew = &self.crew;
-                self.decoder.start(m, d, crew, wanted)
-            });
-            m.fps = fps;
-            let Some(shot) = shot else {
-                self.decoder = before;
-                self.applied = applied;
-                (m.w, m.h) = size;
-                m.signal = signal;
-                break;
-            };
-            self.flights.push_back(Flight {
-                packet: i,
-                bytes: data.map_or(0, |d| d.len()),
-                shot,
-                before,
-                applied,
-                size,
-                signal,
-            });
-            self.next += 1
-        }
-    }
-    /// The result of the packet at the cursor. None if it is damaged.
-    fn land(&mut self, m: &mut Media, input: &mut Input, t: &Track) -> Option<Shot> {
-        let i = self.cursor;
-        if let Some(f) = self.flights.front_mut() {
-            let shot = std::mem::replace(&mut f.shot, Ticket::known(Shot::default()));
-            if let Some(mut shot) = shot.wait() {
-                if let Some(info) = &mut shot.info {
-                    Arc::make_mut(info).bytes = f.bytes
-                }
-                self.flights.pop_front();
-                return Some(shot);
-            }
-            if self.card.is_some() {
-                self.fallen = true;
-                return None;
-            }
-            // Decode it once more as it always was before there were jobs.
-            // Damage seldom comes alone.
-            self.recall(m);
-            self.careful = 8
-        }
-        if self.card.is_some() {
-            // What it has decoded is not in memory, so nobody else can go on.
-            self.fallen = true;
-            return None;
-        }
-        self.careful = self.careful.saturating_sub(1);
-        let fps = m.fps;
-        self.ready(m, t, i);
-        m.frames.clear();
-        m.capture_info = true;
-        m.info = None;
-        let data = t.data(input, &t.packets[i]);
-        let done = data.as_ref().and_then(|d| self.decoder.packet(m, d));
-        m.fps = fps;
-        let mut shot = Shot::default();
-        if done? {
-            if let Some(info) = m.info.as_mut() {
-                Arc::make_mut(info).bytes = data.map_or(0, |d| d.len())
-            }
-            shot.info = m.info.take();
-            shot.field = m.first_field;
-            shot.pixels = Some(Pixels::Ready(Drawn {
-                pixels: m.frames.pop()?,
-                native: m.native,
-            }))
-        }
-        self.next = i + 1;
-        Some(shot)
-    }
+}
+
+impl View {
     pub(super) fn show(
         &mut self,
         m: &mut Media,
@@ -349,9 +134,19 @@ impl View {
             m.first_field = field;
             m.show_picture(pixels.into_pixels())?;
             self.shown = Some(index);
-            self.hurry(m, input, t, index, on);
+            self.hurry(m, input, t, (index, on));
             return Some(());
         }
+        self.uncached(m, (input, t), (index, on), last)
+    }
+
+    fn uncached(
+        &mut self,
+        m: &mut Media,
+        (input, t): (&mut Input, &Track),
+        (index, on): (usize, bool),
+        last: Option<Pixels>,
+    ) -> Option<()> {
         let mut last = last.filter(|_| on);
         if self.failed.contains(&index)
             && let Some(previous) = last.take()
@@ -362,57 +157,90 @@ impl View {
         }
 
         let key = self.restart_if_needed(m, t, index);
-        let mut search = Search {
+        let search = Search {
             index,
             last,
             absent: false,
         };
+
+        self.search(m, (input, t), (key, on), search)
+    }
+
+    fn skip_lost(&mut self, m: &mut Media, input: &mut Input, t: &Track) {
+        let i = self.cursor;
+        // Later pictures may still use what it brings for them.
+        if t.codec == Codec::Vvc
+            && let Some(data) = t.data(input, &t.packets[i])
+        {
+            self.decoder.prepare(m, &data)
+        }
+        self.cursor += 1;
+        self.next = self.next.max(self.cursor);
+    }
+
+    fn retry_on_cpu(&mut self, m: &mut Media, t: &Track, key: usize, search: &mut Search) {
+        // Begin again without the card.
+        self.refusals += 1;
+        self.resting = true;
+        search.last = None;
+        self.begin(m, t, key);
+    }
+
+    fn search(
+        &mut self,
+        m: &mut Media,
+        (input, t): (&mut Input, &Track),
+        (key, on): (usize, bool),
+        mut search: Search,
+    ) -> Option<()> {
+        let index = search.index;
         while self.cursor < t.packets.len() {
             let i = self.cursor;
             if self.lost[i] {
-                // Later pictures may still use what it brings for them.
-                if t.codec == Codec::Vvc
-                    && let Some(data) = t.data(input, &t.packets[i])
-                {
-                    self.decoder.prepare(m, &data)
-                }
-                self.cursor += 1;
-                self.next = self.next.max(self.cursor);
+                self.skip_lost(m, input, t);
                 continue;
             }
-            self.hurry(m, input, t, index, on);
-            let rank = self.ranks[i] as usize;
-            let shot = self.land(m, input, t);
-            if std::mem::take(&mut self.fallen) {
-                // Begin again without the card.
-                self.refusals += 1;
-                self.resting = true;
-                search.last = None;
-                self.begin(m, t, key);
-                continue;
-            }
-            if shot.is_none() {
-                if !m.recovery {
-                    return None;
-                }
-                m.recovered += 1;
-                index::active()?
-            }
-            self.cursor += 1;
-            self.next = self.next.max(self.cursor);
-            if rank == NONE as usize {
-                continue;
-            }
-
-            if self.store(m, &mut search, rank, shot.unwrap_or_default())? {
-                self.hurry(m, input, t, index, on);
+            if self.try_packet(m, (input, t), (key, on), &mut search)? {
+                self.hurry(m, input, t, (index, on));
                 return Some(());
             }
             if search.absent && search.last.is_some() {
                 break;
             }
         }
+
         self.repeat_neighbour(m, index, search.last)
+    }
+
+    fn try_packet(
+        &mut self,
+        m: &mut Media,
+        (input, t): (&mut Input, &Track),
+        (key, on): (usize, bool),
+        search: &mut Search,
+    ) -> Option<bool> {
+        let index = search.index;
+        self.hurry(m, input, t, (index, on));
+        let rank = self.ranks[self.cursor] as usize;
+        let shot = self.land(m, input, t);
+        if std::mem::take(&mut self.fallen) {
+            self.retry_on_cpu(m, t, key, search);
+            return Some(false);
+        }
+        if shot.is_none() {
+            if !m.recovery {
+                return None;
+            }
+            m.recovered += 1;
+            index::active()?
+        }
+        self.cursor += 1;
+        self.next = self.next.max(self.cursor);
+        if rank == NONE as usize {
+            return Some(false);
+        }
+
+        self.store(m, search, rank, shot.unwrap_or_default())
     }
 
     fn restart_if_needed(&mut self, m: &mut Media, t: &Track, index: usize) -> usize {
@@ -443,43 +271,57 @@ impl View {
     ) -> Option<bool> {
         let index = search.index;
         m.info = None;
-        if let Some(pixels) = shot.pixels {
-            m.first_field = shot.field;
-            if rank < index {
-                m.info = shot.info;
-                search.last = Some(pixels)
-            } else {
-                if rank == index {
-                    m.show_picture(pixels)?;
-                    m.info = shot.info;
-                    self.shown = Some(index);
-                    return Some(true);
-                }
-                let queued = Queued::new(pixels, self.pending.len())?;
-                if search.absent && search.last.is_none() {
-                    search.last = Some(queued.clone().into_pixels())
-                }
-                let room = LIMIT / (m.w * m.h * 3).max(1);
-                if self.pending.len() >= room.clamp(2, 32) {
-                    // Times that contradict the coding order.
-                    if !m.recovery {
-                        return None;
-                    }
-                    self.pending.pop_last();
-                }
-                self.pending
-                    .insert(rank, (queued, m.first_field, shot.info));
-            }
-        } else {
-            // One that leads the key picture where decoding began only
-            // lacks what comes before that.
-            if rank >= self.ranks[self.entry] as usize || self.ranks[self.entry] == NONE {
-                self.failed.insert(rank);
-            }
-            search.absent |= rank == index
-        }
 
+        let Some(pixels) = shot.pixels else {
+            self.note_missing(search, rank);
+            return Some(false);
+        };
+        m.first_field = shot.field;
+        if rank < index {
+            m.info = shot.info;
+            search.last = Some(pixels);
+        } else if rank == index {
+            m.show_picture(pixels)?;
+            m.info = shot.info;
+            self.shown = Some(index);
+            return Some(true);
+        } else {
+            self.enqueue(m, search, rank, (pixels, shot.info))?;
+        }
         Some(false)
+    }
+
+    fn note_missing(&mut self, search: &mut Search, rank: usize) {
+        // One that leads the key picture where decoding began only
+        // lacks what comes before that.
+        if rank >= self.ranks[self.entry] as usize || self.ranks[self.entry] == NONE {
+            self.failed.insert(rank);
+        }
+        search.absent |= rank == search.index;
+    }
+
+    fn enqueue(
+        &mut self,
+        m: &Media,
+        search: &mut Search,
+        rank: usize,
+        (pixels, info): (Pixels, Option<Arc<FrameInfo>>),
+    ) -> Option<()> {
+        let queued = Queued::new(pixels, self.pending.len())?;
+        if search.absent && search.last.is_none() {
+            search.last = Some(queued.clone().into_pixels())
+        }
+        let room = LIMIT / (m.w * m.h * 3).max(1);
+        if self.pending.len() >= room.clamp(2, 32) {
+            // Times that contradict the coding order.
+            if !m.recovery {
+                return None;
+            }
+            self.pending.pop_last();
+        }
+        self.pending.insert(rank, (queued, m.first_field, info));
+
+        Some(())
     }
 
     fn repeat_neighbour(

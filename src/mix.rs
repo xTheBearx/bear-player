@@ -38,19 +38,9 @@ pub(crate) fn gain(s: Speaker) -> [f32; 2] {
         _ => [0.; 2],
     }
 }
-/// Its share of each of the speakers of `surround::Full`.
-fn spot(s: Speaker) -> Full {
-    let mut v = [0.; 8];
-    let list: &[(usize, f32)] = match s {
-        FL | FLC => &[(0, 1.)],
-        FR | FRC => &[(1, 1.)],
-        FC => &[(2, 1.)],
-        LFE => &[(3, 1.)],
-        BL => &[(4, 1.)],
-        BR => &[(5, 1.)],
-        BC => &[(4, SIDE), (5, SIDE)],
-        SL => &[(6, 1.)],
-        SR => &[(7, 1.)],
+/// Fold overhead channels toward the nearest pair of speakers.
+fn height(s: Speaker) -> &'static [(usize, f32)] {
+    match s {
         11 | 13 => &[(0, 0.5), (1, 0.5)],
         12 => &[(0, SIDE)],
         14 => &[(1, SIDE)],
@@ -58,6 +48,23 @@ fn spot(s: Speaker) -> Full {
         16 => &[(4, 0.5), (5, 0.5)],
         17 => &[(5, SIDE)],
         _ => &[],
+    }
+}
+/// Its share of each of the speakers of `surround::Full`.
+fn spot(s: Speaker) -> Full {
+    let mut v = [0.; 8];
+    // The first six mask positions match the surround layout directly.
+    if s <= BR {
+        v[s as usize] = 1.;
+        return v;
+    }
+    let list: &[(usize, f32)] = match s {
+        FLC => &[(0, 1.)],
+        FRC => &[(1, 1.)],
+        BC => &[(4, SIDE), (5, SIDE)],
+        SL => &[(6, 1.)],
+        SR => &[(7, 1.)],
+        _ => height(s),
     };
     for &(i, x) in list {
         v[i] = x
@@ -159,6 +166,9 @@ fn downmix_never_clips() {
     assert_eq!(w[3][..2], [0.; 2]);
     assert_eq!(weights(&[FL, FR]), [LEFT, RIGHT]);
     assert!(!wide(&weights(&[FL, FR, NONE])) && !wide(&weights(&[FC])));
+}
+#[test]
+fn surround_pairs_follow_layout_and_mask() {
     // The rear pair of 5.1 plays at the side, that of 7.1 behind.
     let place = |w: &Gains| w[2..].iter().position(|&v| v == 1.);
     for (order, want) in [
@@ -174,4 +184,21 @@ fn downmix_never_clips() {
     assert_eq!(weights(wave_order(7))[4][6..], [SIDE, SIDE, 0., 0.]);
     assert_eq!(mask_order(0x60f, 6), [FL, FR, FC, LFE, SL, SR]);
     assert_eq!(mask_order(3, 3), [FL, FR, NONE]);
+}
+
+#[test]
+fn base_and_height_channels_route_to_their_nearest_speakers() {
+    for s in FL..=BR {
+        assert_eq!(
+            spot(s),
+            std::array::from_fn(|i| if i == s as usize { 1. } else { 0. })
+        );
+    }
+    assert_eq!(spot(FLC), spot(FL));
+    assert_eq!(spot(FRC), spot(FR));
+    assert_eq!(spot(11)[..2], [0.5; 2]);
+    assert_eq!(spot(16)[4..6], [0.5; 2]);
+    assert_eq!(spot(12)[0], SIDE);
+    assert_eq!(spot(17)[5], SIDE);
+    assert_eq!(spot(NONE), [0.; 8]);
 }

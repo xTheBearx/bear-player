@@ -52,7 +52,7 @@ def colour_video(path, transfer):
         "-x265-params", ":".join(params), "-tag:v", "hev1", "-an",
         "-bsf:v", "dump_extra=freq=keyframe,filter_units=remove_types=32-34",
     ]
-    repair.record(path, 2, 1, opts, "320x180", 24)
+    repair.record(path, 2, 1, repair.Encoding(opts, "320x180", 24))
 
 
 class RepairOptions(unittest.TestCase):
@@ -251,7 +251,8 @@ class RepairOptions(unittest.TestCase):
         self.out = self.out.with_name(f"{Fraction(rate).numerator}.mov")
         reference = self.base / "reference.mov"
         for seed, target in enumerate((reference, self.source), 2):
-            repair.record(target, seed, 1, options, "320x180", rate)
+            encoding = repair.Encoding(options, "320x180", rate)
+            repair.record(target, seed, 1, encoding)
         repair.cut(self.source, self.bad)
         return reference
 
@@ -303,7 +304,7 @@ class RepairOptions(unittest.TestCase):
             "-x265-params", "log-level=error:pools=2:info=0",
             "-bsf:v", "dump_extra=freq=keyframe",
         ]
-        repair.record(self.source, 5, 1, opts, "320x180", 25)
+        repair.record(self.source, 5, 1, repair.Encoding(opts, "320x180", 25))
         repair.cut(self.source, self.bad)
         report = self.check_report()
         self.assertEqual(report["verification"]["bit_depth"], 12)

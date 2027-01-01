@@ -24,8 +24,7 @@ mod scan;
 mod sound;
 mod wrap;
 use crate::{
-    be,
-    containers::atom,
+    binary::be,
     demux::{Codec, Input, Packet, Track, mp4, number},
     index,
 };
@@ -34,7 +33,6 @@ use sample::Sample;
 use scan::{Map, Shape};
 use std::{
     fs::File,
-    io::{BufWriter, Write},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -94,7 +92,7 @@ fn learn(input: &mut Input) -> Result<Source, String> {
     let (moov, tracks) = mp4::model(input).ok_or(NO)?;
     source(moov, tracks)
 }
-fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String> {
+fn reference_bias(tracks: &[(Track, Vec<u8>)]) -> Option<f64> {
     let placed = |t: &Track| -> Vec<(u64, Packet)> {
         let list = t.packets.iter().take(4000);
         let mut list: Vec<_> = list.map(|p| (p.pos, *p)).collect();
@@ -103,11 +101,14 @@ fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String
     };
     let video = tracks.iter().find(|t| t.0.codec.video());
     let audio = tracks.iter().find(|t| t.0.codec.audio());
-    let bias = video.zip(audio).and_then(|(v, a)| {
+    video.zip(audio).and_then(|(v, a)| {
         let (v, a) = (placed(&v.0), placed(&a.0));
         let first = v.iter().map(|p| p.1.time).fold(f64::MAX, f64::min);
         Some(clips::lag(&v, &a)?.0 - (a.first()?.1.time - first))
-    });
+    })
+}
+fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String> {
+    let bias = reference_bias(&tracks);
     let mut parts = vec![];
     for (t, model) in tracks {
         parts.extend(parts::part(t, &model))
@@ -159,21 +160,34 @@ struct Job<'a> {
     /// Takes a line about what is being done.
     report: &'a (dyn Fn(String) + Sync),
 }
-/// Write a playable copy of a damaged recording using automatic detection.
-pub fn repair(
-    damaged: &Path,
-    healthy: Option<&Path>,
-    out: &Path,
-    cancel: Arc<AtomicBool>,
-    report: &(dyn Fn(String) + Sync),
-) -> Done {
-    let options = RepairOptions {
-        depth: RepairDepth::Auto,
-        cancel,
-        report,
-    };
+impl<'a> RepairOptions<'a> {
+    /// Use automatic depth detection with cancellation and progress reporting.
+    pub fn automatic(cancel: Arc<AtomicBool>, report: &'a (dyn Fn(String) + Sync)) -> Self {
+        Self {
+            depth: RepairDepth::Auto,
+            cancel,
+            report,
+        }
+    }
+}
+
+/// Write a playable copy and return the new path and summary.
+/// Use [RepairOptions::automatic] for automatic depth detection.
+pub fn repair(damaged: &Path, healthy: Option<&Path>, out: &Path, options: RepairOptions) -> Done {
     let result = repair_with_depth(damaged, healthy, out, options)?;
     Ok((result.path, result.text))
+}
+
+fn movie_total(parts: &[Part], list: &[clips::Clip]) -> Total {
+    let video = parts.iter().map(|p| &p.track).find(|t| !t.codec.audio());
+    let sound = parts.iter().map(|p| &p.track).find(|t| t.codec.audio());
+    Total {
+        seconds: list.iter().map(|c| c.length).sum(),
+        parts: list.len(),
+        video: video.map(|t| (t.codec.name().to_string(), t.size)),
+        sound: sound.map(|t| t.codec.name().to_string()),
+        used: list.iter().map(|c| c.place.end - c.place.start).sum(),
+    }
 }
 
 impl Job<'_> {
@@ -276,14 +290,7 @@ impl Job<'_> {
             _ => self.wrapped(shape, healthy),
         }
     }
-    /// Rebuild an MP4 or MOV file from the units and samples found.
-    fn movie(&mut self, shape: Option<Shape>, model: Option<Source>) -> Done {
-        let codec = match shape {
-            Some(Shape::Avc) => Some(Codec::Avc),
-            Some(Shape::Hevc) => Some(Codec::Hevc),
-            _ => None,
-        };
-        let (start, end) = mp4::media(&mut self.input);
+    fn movie_ranges(&self, shape: Option<Shape>, start: u64, end: u64) -> Vec<Range<u64>> {
         let mut ranges = self.ranges(shape);
         if ranges.is_empty() {
             ranges.push(start..end)
@@ -307,8 +314,11 @@ impl Job<'_> {
         {
             r.end = end
         }
+        ranges
+    }
+    fn movie_samples(&mut self, shape: Option<Shape>, codec: Option<&Codec>) -> Vec<Sample> {
         let mut samples = vec![];
-        if let Some(c) = &codec {
+        if let Some(c) = codec {
             let list = self.map.islands.iter().filter(|i| Some(i.shape) == shape);
             let mut list: Vec<_> = list.collect();
             list.sort_by_key(|i| std::cmp::Reverse(i.covered));
@@ -316,6 +326,18 @@ impl Job<'_> {
                 samples.extend(Sample::read(&mut self.input, c, &i.pieces))
             }
         }
+        samples
+    }
+    /// Rebuild an MP4 or MOV file from the units and samples found.
+    fn movie(&mut self, shape: Option<Shape>, model: Option<Source>) -> Done {
+        let codec = match shape {
+            Some(Shape::Avc) => Some(Codec::Avc),
+            Some(Shape::Hevc) => Some(Codec::Hevc),
+            _ => None,
+        };
+        let (start, end) = mp4::media(&mut self.input);
+        let ranges = self.movie_ranges(shape, start, end);
+        let samples = self.movie_samples(shape, codec.as_ref());
         index::active().ok_or(STOP)?;
         let source = match model {
             Some(s) => {
@@ -336,12 +358,7 @@ impl Job<'_> {
     }
     /// Collect the packets and write the new file.
     fn finish(&mut self, source: Source, ranges: &[Range<u64>], start: u64) -> Done {
-        let Source {
-            moov,
-            mut parts,
-            bias,
-            origin,
-        } = source;
+        let mut parts = source.parts;
         (self.report)("Collecting pictures and sound…".into());
         let units = self.map.islands.iter().filter(|i| i.shape.boxed());
         let mut known: Vec<u64> = units.flat_map(|i| &i.pieces).map(|p| p.start).collect();
@@ -351,24 +368,17 @@ impl Job<'_> {
         parts.retain(|p| p.track.size[0] > 0 || p.track.codec.audio());
         let mut runs = clips::select(&mut self.input, &parts, &found, start).ok_or(STOP)?;
         let guessed = guess::settle(&mut parts, &mut runs);
-        let list = clips::arrange(&mut parts, &runs, start, bias);
-        let list = list.ok_or(STOP)?;
+        let list = clips::arrange(&mut parts, &runs, start, source.bias);
+        index::active().ok_or(STOP)?;
+        let list = list.ok_or(NOTHING)?;
         parts.retain(|p| !p.track.packets.is_empty());
         if list.is_empty() || parts.is_empty() {
             return Err(NOTHING.into());
         }
         let out = self.target(near::MOVIES, "mp4")?;
-        self.save_movie(&moov, &mut parts, &out)?;
-        let video = parts.iter().map(|p| &p.track).find(|t| !t.codec.audio());
-        let sound = parts.iter().map(|p| &p.track).find(|t| t.codec.audio());
-        let total = Total {
-            seconds: list.iter().map(|c| c.length).sum(),
-            parts: list.len(),
-            video: video.map(|t| (t.codec.name().to_string(), t.size)),
-            sound: sound.map(|t| t.codec.name().to_string()),
-            used: list.iter().map(|c| c.place.end - c.place.start).sum(),
-        };
-        let mut text = self.describe(&total, &origin);
+        self.save_movie(&source.moov, &mut parts, &out)?;
+        let total = movie_total(&parts, &list);
+        let mut text = self.describe(&total, &source.origin);
         if let Some(fps) = guessed {
             text += &format!(". Its speed is assumed to be {fps} pictures per second")
         }
@@ -433,92 +443,5 @@ impl Total {
         text
     }
 }
-#[test]
-fn sound_gets_a_new_index() {
-    use crate::Media;
-    let file = crate::codec_tests::fixture(include_str!("../tests/fixtures/ps.m4a.b64"));
-    let folder = tempfile::tempdir().unwrap();
-    let [healthy, damaged, out] =
-        ["healthy.m4a", "damaged.m4a", "out.m4a"].map(|n| folder.path().join(n));
-    std::fs::write(&healthy, &file).unwrap();
-    // Only the media data is left, without its size.
-    let place = file.windows(4).position(|w| w == b"mdat").unwrap() - 4;
-    let size = number(&file[place..place + 4]) as usize;
-    let mut data = file[place..place + size].to_vec();
-    data[..4].fill(0);
-    std::fs::write(&damaged, &data).unwrap();
-    assert!(Media::playback(&damaged).is_err());
-    let text = repair(&damaged, Some(&healthy), &out, Default::default(), &|_| ())
-        .unwrap()
-        .1;
-    assert!(text.starts_with("Repaired 0:0"), "{text}");
-    assert!(repair(&damaged, Some(&healthy), &out, Default::default(), &|_| ()).is_err());
-    let load = |p: &Path| {
-        let mut input = open(p).unwrap();
-        let t = mp4::model(&mut input).unwrap().1.remove(0).0;
-        let list = t.packets.iter();
-        list.map(|p| t.data(&mut input, p).unwrap())
-            .collect::<Vec<_>>()
-    };
-    let (old, new) = (load(&healthy), load(&out));
-    assert!(!old.is_empty() && old == new, "{} {}", old.len(), new.len());
-}
-/// Bytes without a pattern.
 #[cfg(test)]
-fn noise(n: usize) -> Vec<u8> {
-    let mut v = 0x2545_f491_4f6c_dd1du64;
-    let next = |_| {
-        v ^= v << 13;
-        v ^= v >> 7;
-        v ^= v << 17;
-        (v >> 24) as u8
-    };
-    (0..n).map(next).collect()
-}
-#[test]
-fn pictures_are_found_behind_damage() {
-    let files = [
-        (
-            Codec::Avc,
-            include_str!("../tests/fixtures/lost-h264.mp4.b64"),
-        ),
-        (
-            Codec::Hevc,
-            include_str!("../tests/fixtures/lost-hevc.mp4.b64"),
-        ),
-    ];
-    for (codec, text) in files {
-        let file = crate::codec_tests::fixture(text);
-        let folder = tempfile::tempdir().unwrap();
-        let [damaged, out] = ["damaged.bin", "out.mp4"].map(|n| folder.path().join(n));
-        let place = file.windows(4).position(|w| w == b"mdat").unwrap() - 4;
-        let size = number(&file[place..place + 4]) as usize;
-        // Noise, zeros and then the pictures without their settings.
-        let mut data = noise(300_000);
-        data.extend(vec![0; 200_000]);
-        data.extend(&file[place + 8..place + size]);
-        data.extend(noise(50_000));
-        std::fs::write(&damaged, &data).unwrap();
-        let (_, text) = repair(&damaged, None, &out, Default::default(), &|_| ()).unwrap();
-        assert!(
-            text.contains("320 × 180 without sound, with guessed"),
-            "{text}"
-        );
-        let mut input = open(&out).unwrap();
-        let t = mp4::model(&mut input).unwrap().1.remove(0).0;
-        assert_eq!((t.codec, t.packets.len()), (codec, 15));
-        // Nothing is written if the repair is cancelled.
-        let stop = Arc::new(AtomicBool::new(true));
-        let other = folder.path().join("other.mp4");
-        assert!(repair(&damaged, None, &other, stop, &|_| ()).is_err());
-        assert!(!other.exists());
-    }
-}
-#[test]
-fn noise_is_not_repaired() {
-    let folder = tempfile::tempdir().unwrap();
-    let [damaged, out] = ["damaged.mp4", "out.mp4"].map(|n| folder.path().join(n));
-    std::fs::write(&damaged, noise(2_000_000)).unwrap();
-    assert!(repair(&damaged, None, &out, Default::default(), &|_| ()).is_err());
-    assert!(!out.exists() && !out.with_extension("mkv").exists());
-}
+mod tests;

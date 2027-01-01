@@ -12,11 +12,11 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
         M::Tabs => tabs(p, items),
         M::Library => library(&p.ui, items),
         M::Marks | M::Saved => saved(menu, &p.ui, items),
-        M::Recent => recent(&p.ui, items),
+        M::Recent => recent(&p.ui, items, true),
         M::Continue => history(&p.ui, items, true),
         M::Play => play_rows(p, items),
         M::Name | M::Search | M::AddTo | M::Bookmark => {
-            input(menu, &p.ui, items);
+            input(menu, items);
         }
         _ => unreachable!("expected a queue menu"),
     }
@@ -31,11 +31,28 @@ fn tabs(p: &Player, items: &mut Vec<Row>) {
         items.push((row, Tab(Some(i)), i == shown))
     }
     items.push((String::new(), Keep, false));
+    tab_commands(ui, items);
+}
+
+pub(super) fn tab_commands(ui: &Desktop, items: &mut Vec<Row>) {
     items.push(("New queue    Ctrl+T".into(), Tab(None), false));
+    items.push(("Previous queue".into(), Navigate(false), false));
+    items.push(("Next queue".into(), Navigate(true), false));
+    items.push(("Close queue".into(), CloseCurrent, false));
+    if ui.lib.can_reopen() {
+        items.push(("Reopen queue    Ctrl+Shift+T".into(), ReopenTab, false));
+    }
 }
 
 fn library(ui: &Desktop, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
+    if ui.lib.can_undo(false) {
+        item("Undo    Ctrl+Z", Revision(false));
+    }
+    if ui.lib.can_undo(true) {
+        item("Redo    Ctrl+Y", Revision(true));
+    }
+    item("Select all", SelectAll);
     item("Sort and filter    ›", Beside(Side::Sort));
     item("Save as playlist…    Ctrl+S", Dialog(D::Save));
     item("Saved playlists    ›", Beside(Side::Saved));
@@ -73,23 +90,20 @@ fn saved(menu: M, ui: &Desktop, items: &mut Vec<Row>) {
     }
 }
 
-fn input(menu: M, ui: &Desktop, items: &mut Vec<Row>) {
+fn input(menu: M, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
         M::AddTo => {
-            item("Files…    Ctrl+A", Dialog(D::Add));
+            item("Files…    Ctrl+Shift+O", Dialog(D::Add));
             item("Folder…", Dialog(D::AddFolder));
             item("Network address…", AddAddress);
         }
         M::Search => {
-            item(&format!("Filter   {}_", ui.lib.query), Hide);
-            item("Enter to apply · Escape to clear", Hide);
+            item("Filter", Field);
+            item("Esc clears the filter, then closes it", Keep);
         }
         M::Name | M::Bookmark => {
-            item(
-                &format!("Name    {}_", ui.lib.input),
-                Store(menu == M::Bookmark),
-            );
+            item("Name", Field);
             item("Save    Enter", Store(menu == M::Bookmark));
         }
 
@@ -97,7 +111,7 @@ fn input(menu: M, ui: &Desktop, items: &mut Vec<Row>) {
     }
 }
 
-fn recent(ui: &Desktop, items: &mut Vec<Row>) {
+pub(super) fn recent(ui: &Desktop, items: &mut Vec<Row>, files: bool) {
     if ui.history.file.is_some() {
         let on = ui.session.enabled();
         items.push(("Recover interrupted sessions".into(), Recovery, on));
@@ -112,7 +126,9 @@ fn recent(ui: &Desktop, items: &mut Vec<Row>) {
     let label = "Remember recently played files";
     items.push((label.into(), Remember(!keep), keep));
     if keep {
-        history(ui, items, false);
+        if files {
+            history(ui, items, false);
+        }
         let more = Beside(Side::List(M::Continue));
         items.push(("Continue watching    ›".into(), more, false));
         items.push(("Clear the list".into(), Forget, false))
@@ -140,17 +156,20 @@ fn history(ui: &Desktop, items: &mut Vec<Row>, unfinished: bool) {
 }
 
 fn play_rows(p: &Player, items: &mut Vec<Row>) {
-    let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     let play = if p.playing { "Pause" } else { "Play" };
     item(&format!("{play}    Space"), Key(K::Space));
     item("Stop    S", Key(K::S));
     item("Next    N", Key(K::N));
     item("Previous    P", Key(K::P));
+    item("Back five seconds", Skip(-5));
+    item("Forward five seconds", Skip(5));
+    item("Previous chapter", Key(K::PageUp));
+    item("Next chapter", Key(K::PageDown));
     item("Chapters    J   ›", Beside(Side::List(M::Chapters)));
     item("Next picture    .", Key(K::Period));
     item("Previous picture    ,", Key(K::Comma));
-    if !p.media.as_ref().is_some_and(|m| m.live) {
+    if !p.media.as_ref().is_some_and(|m| m.source.live) {
         item("Loop from here    [", Key(K::LeftBracket));
         item("Loop until here    ]", Key(K::RightBracket));
     }
@@ -159,12 +178,15 @@ fn play_rows(p: &Player, items: &mut Vec<Row>) {
         items.push(choices::row(p, Kind::Speed));
     }
     repeat(p, items);
-    if ui.segment.busy() {
+    segment_row(p, items);
+    items.extend(p.ui.analysis.rows());
+}
+fn segment_row(p: &Player, items: &mut Vec<Row>) {
+    if p.ui.segment.busy() {
         items.push(("Cancel segment export".into(), Segment, false));
     } else if matches!(p.marks, [Some(_), Some(_)]) {
         items.push(("Export A–B segment".into(), Segment, false));
     }
-    items.extend(ui.analysis.rows());
 }
 
 fn repeat(p: &Player, items: &mut Vec<Row>) {
@@ -172,4 +194,49 @@ fn repeat(p: &Player, items: &mut Vec<Row>) {
     items.push(("Shuffle    X".into(), Key(K::X), ui.shuffle));
     items.push(choices::row(p, Kind::Repeat));
     items.push(("Skip missing parts".into(), SkipMissing, ui.history.skip));
+}
+
+pub(super) fn question(lib: &library::Library) -> Vec<Row> {
+    use library::Decision;
+    let mut items = Vec::new();
+    if let Some((question, count)) = lib.question() {
+        items.push((question.into(), Keep, false));
+        if lib.saving {
+            items.push(("Waiting for the playlist save…".into(), Keep, false));
+        } else if count > 0 {
+            items.push((
+                format!("Save all ({count})"),
+                Resolve(Decision::Save),
+                false,
+            ));
+            items.push(("Discard changes".into(), Resolve(Decision::Discard), false));
+        } else {
+            let remove = Resolve(Decision::Discard);
+            items.push(("Delete permanently".into(), remove, false));
+        }
+    }
+    items.push(("Cancel    Esc".into(), Hide, false));
+    items
+}
+
+pub(super) fn context(p: &Player, row: Option<usize>) -> Vec<Row> {
+    let mut items = vec![];
+    let mut keep = |name: &str, action| items.push((name.to_owned(), action, false));
+    if let Some(i) = row {
+        keep("Play", Track(i));
+        keep("Remove this file", Drop(i));
+        if p.ui.rows.count() > 1 {
+            keep("Remove selected files", Remove);
+        }
+        keep("Select all", SelectAll);
+        keep("Filter…", Menu(M::Search));
+        keep("Queue commands", Menu(M::Library));
+    } else {
+        keep(if p.playing { "Pause" } else { "Play" }, Key(K::Space));
+        keep("Full screen", Key(K::F));
+        keep("Audio", Menu(M::Audio));
+        keep("Captions", Menu(M::Subtitles));
+        keep("File details", Details);
+    }
+    items
 }

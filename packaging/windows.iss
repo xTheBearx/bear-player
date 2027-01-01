@@ -1,5 +1,5 @@
 #ifndef Version
-  #define Version "0.6.6"
+  #error Set Version from Cargo.toml using packaging/windows.ps1
 #endif
 [Setup]
 #ifdef SignedBuild
@@ -13,7 +13,9 @@ SetupArchitecture=x64
 #endif
 AppPublisher=xTheBearx
 AppUpdatesURL=https://github.com/xTheBearx/bear-player/releases
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#Version}
+VersionInfoProductTextVersion={#Version}
 CloseApplications=yes
 RestartApplications=no
 UsePreviousAppDir=yes
@@ -40,9 +42,12 @@ Source: "..\target\release\bear-player.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"
 Source: "..\README.md"; DestDir: "{app}"
-Source: "..\DECODERS.md"; DestDir: "{app}"
-Source: "..\STANDARDS.md"; DestDir: "{app}"
-Source: "..\ROADMAP.md"; DestDir: "{app}"
+Source: "..\docs\DECODERS.md"; DestDir: "{app}\docs"
+Source: "..\docs\STANDARDS.md"; DestDir: "{app}\docs"
+Source: "..\docs\ROADMAP.md"; DestDir: "{app}\docs"
+Source: "..\docs\HELP.md"; DestDir: "{app}\docs"
+Source: "..\docs\images\player-dark.png"; DestDir: "{app}\docs\images"
+Source: "icon.png"; DestDir: "{app}\packaging"
 Source: "bindings.txt"; DestDir: "{app}\examples"
 [Icons]
 Name: "{userprograms}\Bear Player"; Filename: "{app}\bear-player.exe"

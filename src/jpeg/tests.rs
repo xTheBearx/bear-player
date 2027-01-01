@@ -75,3 +75,86 @@ fn upright_pictures() {
         Some(6)
     );
 }
+
+#[test]
+fn progressive_scan_rejects_impossible_bands_and_duplicate_components() {
+    let mut decoder = Decoder::new();
+    decoder.steps[0] = Some([1; 64]);
+    let mut frame = Frame {
+        progressive: true,
+        parts: vec![Component::default()],
+        ..Default::default()
+    };
+    for scan in [
+        &[1, 0, 0, 0, 1, 0][..],
+        &[1, 0, 0, 2, 1, 0],
+        &[1, 0, 0, 1, 64, 0],
+        &[1, 0, 0, 0, 0, 14],
+        &[2, 0, 0, 0, 0, 0, 0, 0],
+    ] {
+        assert_eq!(decoder.scan(&mut frame, scan, &[], 0), None);
+    }
+    assert_eq!(
+        decoder.scan(&mut frame, &[1, 0, 0, 1, 63, 13], &[], 0),
+        Some(0)
+    );
+}
+
+fn single_pixel(samples: &[u8]) -> Frame {
+    Frame {
+        w: 1,
+        h: 1,
+        x: 1,
+        y: 1,
+        depth: 8,
+        parts: samples
+            .iter()
+            .map(|&id| Component {
+                id,
+                x: 1,
+                y: 1,
+                pitch: 1,
+                samples: vec![id; 8],
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn named_rgb_picture_preserves_green_blue_red_plane_order() {
+    let result = single_pixel(b"RGB").picture(&Decoder::new());
+    assert_eq!(result.chroma, color::Chroma::Rgb);
+    assert_eq!(result.planes, b"GBR");
+}
+
+#[test]
+fn adobe_ink_and_luma_transforms_apply_the_black_plane() {
+    let samples = [255, 0, 127, 255];
+    let mut decoder = Decoder::new();
+    decoder.adobe = Some(0);
+    let ink = single_pixel(&samples).picture(&decoder);
+    assert_eq!(ink.chroma, color::Chroma::Rgb);
+    assert_eq!(ink.planes, [0, 126, 254]);
+    decoder.adobe = Some(2);
+    let luma = single_pixel(&samples).picture(&decoder);
+    assert_eq!(luma.chroma, color::Chroma::C444);
+    assert_eq!(luma.planes, [0, 255, 128]);
+}
+
+#[test]
+fn missing_second_field_doubles_rows_and_marks_damage() {
+    let mut first = single_pixel(&[42]).picture(&Decoder::new());
+    first.damaged = false;
+    let joined = join_fields(first, None, 1, 1);
+    assert!(joined.damaged);
+    assert_eq!((joined.w, joined.h), (1, 2));
+    assert_eq!(joined.planes, [42, 42]);
+}
+#[test]
+fn quicktime_escapes_each_marker_byte_independently() {
+    let mut out = Vec::new();
+    escape(&mut out, &[0, 255, 255, 1]);
+    assert_eq!(out, [0, 255, 0, 255, 0, 1]);
+}

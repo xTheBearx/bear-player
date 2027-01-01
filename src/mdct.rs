@@ -19,11 +19,64 @@ fn turn(x: f64) -> Complex {
     let (s, c) = (-2. * PI * x).sin_cos();
     (c, s)
 }
+struct Pass {
+    radix: usize,
+    done: usize,
+    tw: Vec<Complex>,
+}
+impl Pass {
+    fn apply(&self, x: &[Complex], y: &mut [Complex]) {
+        let n = x.len();
+        let Self {
+            radix: p,
+            done,
+            ref tw,
+        } = *self;
+        let m = n / (done * p);
+        for j in 0..m {
+            let out = &mut y[j * done * p..(j + 1) * done * p];
+            for k in 0..done {
+                let tw = &tw[k * (p - 1)..(k + 1) * (p - 1)];
+                let a = x[j * done + k];
+                let get = |q: usize| mul(x[(j + q * m) * done + k], tw[q - 1]);
+                self.butterfly(out, k, a, get);
+            }
+        }
+    }
+    fn butterfly(&self, out: &mut [Complex], k: usize, a: Complex, get: impl Fn(usize) -> Complex) {
+        let (p, done) = (self.radix, self.done);
+        match p {
+            2 => {
+                let b = get(1);
+                out[k] = add(a, b);
+                out[k + done] = sub(a, b);
+            }
+            4 => {
+                let (b, c, d) = (get(1), get(2), get(3));
+                let (s, t) = (add(a, c), sub(a, c));
+                let (u, v) = (add(b, d), sub(b, d));
+                let v = (v.1, -v.0);
+                out[k] = add(s, u);
+                out[k + done] = add(t, v);
+                out[k + 2 * done] = sub(s, u);
+                out[k + 3 * done] = sub(t, v);
+            }
+            _ => {
+                for r in 0..p {
+                    out[k + r * done] = (1..p).fold(a, |sum, q| {
+                        add(sum, mul(get(q), turn((q * r % p) as f64 / p as f64)))
+                    })
+                }
+            }
+        }
+    }
+}
+
 struct Plan {
     /// Rotation before and after the half-length transform.
     twist: Vec<Complex>,
     /// Radix and twiddles of each pass.
-    passes: Vec<(usize, Vec<Complex>)>,
+    passes: Vec<Pass>,
 }
 static PLANS: LazyLock<Mutex<HashMap<usize, Arc<Plan>>>> = LazyLock::new(Default::default);
 impl Plan {
@@ -41,12 +94,12 @@ impl Plan {
         while left > 1 {
             let p = [4, 2, 3, 5]
                 .into_iter()
-                .find(|p| left % p == 0)
+                .find(|p| left.is_multiple_of(*p))
                 .expect("transform length");
             let tw = (0..done)
                 .flat_map(|k| (1..p).map(move |q| turn((k * q) as f64 / (done * p) as f64)))
                 .collect();
-            passes.push((p, tw));
+            passes.push(Pass { radix: p, done, tw });
             left /= p;
             done *= p;
         }
@@ -60,43 +113,9 @@ impl Plan {
     fn fft(&self, mut x: Vec<Complex>) -> Vec<Complex> {
         let n = x.len();
         let mut y = vec![(0., 0.); n];
-        let mut done = 1;
-        for &(p, ref tw) in &self.passes {
-            let m = n / (done * p);
-            for j in 0..m {
-                let out = &mut y[j * done * p..(j + 1) * done * p];
-                for k in 0..done {
-                    let tw = &tw[k * (p - 1)..(k + 1) * (p - 1)];
-                    let a = x[j * done + k];
-                    let get = |q: usize| mul(x[(j + q * m) * done + k], tw[q - 1]);
-                    match p {
-                        2 => {
-                            let b = get(1);
-                            out[k] = add(a, b);
-                            out[k + done] = sub(a, b);
-                        }
-                        4 => {
-                            let (b, c, d) = (get(1), get(2), get(3));
-                            let (s, t) = (add(a, c), sub(a, c));
-                            let (u, v) = (add(b, d), sub(b, d));
-                            let v = (v.1, -v.0);
-                            out[k] = add(s, u);
-                            out[k + done] = add(t, v);
-                            out[k + 2 * done] = sub(s, u);
-                            out[k + 3 * done] = sub(t, v);
-                        }
-                        _ => {
-                            for r in 0..p {
-                                out[k + r * done] = (1..p).fold(a, |sum, q| {
-                                    add(sum, mul(get(q), turn((q * r % p) as f64 / p as f64)))
-                                })
-                            }
-                        }
-                    }
-                }
-            }
+        for pass in &self.passes {
+            pass.apply(&x, &mut y);
             std::mem::swap(&mut x, &mut y);
-            done *= p;
         }
         x
     }
@@ -176,5 +195,22 @@ fn transforms_match_their_definition() {
         input[n / 4] = 1.;
         let z = inverse(&forward(&input));
         assert!((z[n / 4] - 1.).abs() < 1e-9 && (z[n - 1 - n / 4] + 1.).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn mixed_radix_fft_matches_direct_complex_transform() {
+    let n = 120;
+    let input: Vec<_> = (0..n).map(|i| ((i % 3) as f64, (i % 7) as f64)).collect();
+    let actual = Plan::new(2 * n).fft(input.clone());
+    for (k, &value) in actual.iter().enumerate() {
+        let expected = input
+            .iter()
+            .enumerate()
+            .fold((0., 0.), |sum, (i, &sample)| {
+                add(sum, mul(sample, turn((i * k) as f64 / n as f64)))
+            });
+        let error = sub(value, expected);
+        assert!(error.0.hypot(error.1) < 1e-9, "bin {k}");
     }
 }

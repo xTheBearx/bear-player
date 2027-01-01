@@ -2,8 +2,36 @@
 
 use super::*;
 
+// When rendering falls behind, bound the audio lead to 150 ms of playback.
+fn audio_horizon(
+    duration: f64,
+    has_frames: bool,
+    (pos, speed): (f64, f64),
+    marks: [Option<f64>; 2],
+) -> f64 {
+    let mut horizon = if has_frames {
+        duration.min(pos + 0.15 * speed)
+    } else {
+        duration
+    };
+    if let [Some(_), Some(end)] = marks {
+        horizon = horizon.min(end)
+    }
+    horizon
+}
+
+#[test]
+fn audio_lead_obeys_video_rate_and_only_complete_loop_marks() {
+    let clock = (2., 2.);
+    assert_eq!(audio_horizon(10., true, clock, [None; 2]), 2.3);
+    assert_eq!(audio_horizon(2.1, true, clock, [None; 2]), 2.1);
+    assert_eq!(audio_horizon(10., false, clock, [None, Some(3.)]), 10.);
+    assert_eq!(audio_horizon(10., false, clock, [Some(1.), Some(3.)]), 3.);
+    assert_eq!(audio_horizon(10., true, clock, [Some(1.), Some(2.2)]), 2.2);
+}
+
 impl Player {
-    pub(super) fn tick(&mut self, dt: f64) -> Result<(), String> {
+    pub(super) fn tick(&mut self, dt: f64) -> Result<(), engine::Failure> {
         self.poll_open();
         self.ui.behind = false;
         if !self.compare_ready() || !self.output_ready() {
@@ -15,12 +43,12 @@ impl Player {
         let Some(m) = &mut self.media else {
             return Ok(());
         };
-        if !m.poll(self.pos)? {
+        if !m.frame_ready(self.pos)? {
             self.audio.pause();
             return Ok(());
         }
         let previous = self.pos;
-        if m.audio {
+        if m.source.audio {
             if !self.advance_audio(queued)? {
                 return Ok(());
             }
@@ -77,35 +105,16 @@ impl Player {
         let mut data = Vec::new();
         let Some(m) = &self.media else { return data };
         let channels = self.audio.spec().channels;
-        let wide = channels > 2 && m.wide;
+        let wide = channels > 2 && m.output.wide;
         for _ in queued..QUEUE_FRAMES {
             if self.head + 1e-9 >= horizon {
                 self.head = self.head.max(horizon);
                 break;
             }
-            let Some(x) = self.stretch.next(
-                self.head,
-                self.speed,
-                m.rate,
-                self.audio.spec().freq as u32,
-                |i| m.channels(i, wide).map(|x| dsp::fold(x, channels)),
-            ) else {
+
+            let Some(x) = self.mix_sample(channels, wide, step) else {
                 break;
             };
-            let x = self.next.mix(
-                x,
-                wide,
-                m.duration() - self.head,
-                (self.fade as f64).min(m.duration() * 0.5),
-                step,
-            );
-            let x = self.sound.process(
-                dsp::Now {
-                    x: x.map(|v| if v.is_finite() { v } else { 0. }),
-                    wide,
-                },
-                self.audio.spec().freq as f32,
-            );
             dsp::route(
                 self.boost
                     .apply(x, self.volume, self.audio.spec().freq as f32),
@@ -119,6 +128,33 @@ impl Player {
         data
     }
 
+    fn mix_sample(&mut self, channels: u8, wide: bool, step: f64) -> Option<dsp::Now> {
+        let m = self.media.as_ref()?;
+        let x = self.stretch.next(
+            self.head,
+            self.speed,
+            (m.source.rate, self.audio.spec().freq as u32),
+            |i| m.channels(i, wide).map(|x| dsp::fold(x, channels)),
+        )?;
+        let x = self.next.mix(
+            x,
+            wide,
+            (
+                m.duration() - self.head,
+                (self.fade as f64).min(m.duration() * 0.5),
+            ),
+            step,
+        );
+        let x = self.sound.process(
+            dsp::Now {
+                x: x.map(|v| if v.is_finite() { v } else { 0. }),
+                wide,
+            },
+            self.audio.spec().freq as f32,
+        );
+        Some(x)
+    }
+
     /// A device stall or completed crossfade changes which clock to follow.
     fn advance_audio(&mut self, queued: u32) -> Result<bool, String> {
         let Some(m) = &self.media else {
@@ -127,15 +163,12 @@ impl Player {
         let duration = m.duration();
         let step = self.speed / self.audio.spec().freq as f64;
 
-        // Keep audio within a bounded lead when rendering falls behind.
-        let mut horizon = if m.frames.is_empty() {
-            m.duration()
-        } else {
-            m.duration().min(self.pos + 0.15 * self.speed)
-        };
-        if let [Some(_), Some(b)] = self.marks {
-            horizon = horizon.min(b)
-        }
+        let horizon = audio_horizon(
+            duration,
+            !m.output.frames.is_empty(),
+            (self.pos, self.speed),
+            self.marks,
+        );
         let data = self.render_audio(queued, horizon, step);
         if !data.is_empty() {
             self.audio.queue_audio(&data)?
@@ -149,9 +182,7 @@ impl Player {
             self.promote();
             return Ok(false);
         }
-        self.pos = (self.head
-            - (self.audio.size() / (4 * self.audio.spec().channels as u32)) as f64 * step)
-            .max(self.pos);
+        self.pos = (self.head - self.queued() as f64 * step).max(self.pos);
 
         Ok(true)
     }
@@ -160,10 +191,10 @@ impl Player {
         let Some(m) = &self.media else { return };
         // When a tick spans several frame boundaries, present the oldest
         // due frame first. Immediate subsequent cycles drain the backlog.
-        if !m.frames.is_empty() {
-            let next = m.timeline.frame(previous, m.fps) + 1;
-            let deadline = m.timeline.start(next, m.fps);
-            if (m.timeline.frame(self.pos, m.fps) > next || self.pos >= m.duration())
+        if !m.output.frames.is_empty() {
+            let next = m.timeline.frame(previous, m.source.fps) + 1;
+            let deadline = m.timeline.start(next, m.source.fps);
+            if (m.timeline.frame(self.pos, m.source.fps) > next || self.pos >= m.duration())
                 && deadline < m.duration()
             {
                 self.pos = deadline;
@@ -172,7 +203,7 @@ impl Player {
         }
     }
 
-    fn finish_tick(&mut self, previous: f64) -> Result<(), String> {
+    fn finish_tick(&mut self, previous: f64) -> Result<(), engine::Failure> {
         if let [Some(a), Some(b)] = self.marks
             && self.pos + 1e-9 >= b
         {
@@ -187,161 +218,30 @@ impl Player {
         let Some(m) = &mut self.media else {
             return Ok(());
         };
-        if self.pos < m.duration() && !m.poll(self.pos)? {
+        if self.pos < m.duration() && !m.frame_ready(self.pos)? {
             self.pos = previous;
             self.audio.pause();
             self.ui.behind = false;
             return Ok(());
         }
         if self.pos >= m.duration() {
-            if m.live {
-                self.stop();
-                self.msg = "Radio stream ended".into();
-                return Ok(());
-            }
-            if self.repeat {
-                self.seek(0.)
-            } else {
-                self.seek(0.);
-                self.advance(false)
-            }
+            let live = m.source.live;
+            self.finish_playback(live);
         }
         Ok(())
     }
 
-    pub(super) fn key(&mut self, k: K) {
-        match k {
-            K::Comma | K::Period => self.step_picture(k),
-            K::LeftBracket | K::RightBracket | K::Backslash => self.loop_key(k),
-            K::PageUp | K::PageDown => self.chapter_key(k),
-            K::F3 => self.diagnostics = !self.diagnostics,
-            K::Space => self.toggle_playback(),
-            K::S => self.stop(),
-            K::Left => self.seek(self.pos - 5.),
-            K::Right => self.seek(self.pos + 5.),
-            K::N => self.advance(true),
-            K::P => self.previous(),
-            K::R => {
-                let all = self.ui.repeat_all;
-                self.ui.repeat_all = self.repeat;
-                self.repeat = !self.repeat && !all
-            }
-            _ => self.presentation_key(k),
-        }
-    }
-
-    fn step_picture(&mut self, k: K) {
-        let Some(m) = self.media.as_ref().filter(|m| m.video) else {
+    fn finish_playback(&mut self, live: bool) {
+        if live {
+            self.stop();
+            self.msg = "Radio stream ended".into();
             return;
-        };
-        let i = m.timeline.frame(self.pos, m.fps);
-        let t = m.timeline.start(
-            if k == K::Comma {
-                i.saturating_sub(1)
-            } else {
-                i + 1
-            },
-            m.fps,
-        );
-        self.playing = false;
-        self.audio.pause();
-        if t < m.duration() {
-            self.seek(t);
         }
-    }
-    fn loop_key(&mut self, k: K) {
-        match k {
-            K::LeftBracket | K::RightBracket if self.media.as_ref().is_some_and(|m| m.live) => {
-                self.msg = "Live streams cannot loop".into();
-            }
-            K::LeftBracket if self.media.is_some() => {
-                self.marks = [Some(self.pos), None];
-                self.msg = format!("Loop start {:.3}s", self.pos);
-            }
-            K::RightBracket if self.media.is_some() => {
-                let a = self.marks[0].unwrap_or(0.);
-                if self.pos > a + 0.001 {
-                    self.marks = [Some(a), Some(self.pos)];
-                    self.msg = format!("Repeat {:.3} – {:.3}s", a, self.pos);
-                    self.seek(a)
-                } else {
-                    self.msg = "Set the end after the loop start".into()
-                }
-            }
-            K::Backslash => {
-                self.marks = [None; 2];
-                self.msg = "Loop cleared".into();
-            }
-
-            _ => (),
-        }
-    }
-    fn chapter_key(&mut self, k: K) {
-        let Some(m) = &self.media else { return };
-        let c = &m.chapters;
-        let i = if k == K::PageUp {
-            c.partition_point(|(t, _)| *t < self.pos - 0.15)
-                .saturating_sub(1)
+        if self.repeat {
+            self.seek(0.)
         } else {
-            c.partition_point(|(t, _)| *t <= self.pos + 0.001)
-        };
-        if let Some((t, _)) = c.get(i) {
-            self.seek(*t);
-        }
-    }
-
-    fn toggle_playback(&mut self) {
-        if self.play_manual_slide() {
-            return;
-        }
-        if self.stopped && self.media.is_none() && !self.list.is_empty() {
-            self.start(self.idx, false);
-            return;
-        }
-        if self.media.is_none() && !self.loader.busy() {
-            return;
-        }
-        self.stopped = false;
-        let ended = |m: &Playback| !m.live && self.pos >= m.duration();
-        if !self.playing && self.media.as_ref().is_some_and(ended) {
             self.seek(0.);
-        }
-        self.playing = !self.playing;
-        if !self.playing {
-            self.audio.pause();
-            self.remember()
-        }
-    }
-
-    fn presentation_key(&mut self, k: K) {
-        match k {
-            K::D => {
-                self.ui.adaptive.cycle();
-                self.ui.picture.reset_frame();
-                self.ui.generation = self.ui.generation.wrapping_add(1);
-                self.msg = format!("Deinterlace · {}", self.ui.adaptive.name());
-            }
-            K::C => {
-                self.keep_caption();
-                self.cc = !self.cc;
-            }
-            K::G => self.delay -= 0.1,
-            K::H => self.delay += 0.1,
-            K::Up | K::Down | K::M => {
-                self.volume = if k == K::M {
-                    if self.volume == 0. { 0.8 } else { 0. }
-                } else {
-                    let volume = self.volume + if k == K::Up { 0.05 } else { -0.05 };
-                    // Steps meet 0, 100 and 150 % exactly.
-                    ((volume * 100.).round() / 100.).clamp(0., LOUDEST)
-                }
-            }
-            K::Minus | K::Equals => {
-                self.speed =
-                    (self.speed + if k == K::Minus { -0.25 } else { 0.25 }).clamp(0.25, 3.);
-                self.seek(self.pos)
-            }
-            _ => (),
+            self.advance(false)
         }
     }
 }

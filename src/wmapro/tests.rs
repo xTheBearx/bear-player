@@ -317,7 +317,9 @@ fn distinguish_zero_fill_from_a_split_length() {
             bits.push_str(&"0".repeat(1024 - bits.len()));
             packets.extend(
                 bits.as_bytes()
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|chunk| chunk.iter().fold(0u8, |v, b| (v << 1) | (b & 1))),
             );
         }
@@ -418,7 +420,6 @@ fn open_index_discards_only_the_incomplete_tail() {
         &header(),
         packets.len() as u64,
         &mut Cursor::new(&packets),
-        0,
         true,
     )
     .unwrap();

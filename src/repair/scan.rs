@@ -1,10 +1,11 @@
 // A map of the parts of a file that hold media data, whatever its name or
 // its first bytes say. Damaged files can hold hours of zeros, noise or
 // pieces of deleted files in front of, between and after them.
+mod detect;
 mod matroska;
 mod units;
 use crate::{
-    be,
+    binary::be,
     demux::{Codec, Input, frames, number},
     index,
 };
@@ -218,148 +219,6 @@ impl Scanner {
             (last, count - 1)
         }
     }
-    /// Look at one place. Returns where to go on if something was found.
-    fn test(&mut self, b: &[u8], pos: u64) -> Option<u64> {
-        let chain = |s: &mut Self, from: u64, shape, size: &dyn Fn(&[u8]) -> Option<u64>| {
-            let (end, n) = s.follow(from, size);
-            if n < 3 {
-                return None;
-            }
-            s.hit(from, end, shape, n);
-            Some(end)
-        };
-        match b[0] {
-            b'G' => {
-                let step = [188, 192, 204].into_iter().find(|&step| {
-                    (1..5).all(|k| b.get(k * step) == Some(&b'G'))
-                        && b[1] & 128 == 0
-                        && b[3] & 0x30 != 0
-                })?;
-                let size =
-                    |b: &[u8]| (b.first() == Some(&b'G') && b[1] & 128 == 0).then_some(step as u64);
-                // The packets of recorders have a time in front.
-                let early = if step == 192 { pos.min(4) } else { 0 };
-                let (end, n) = self.follow(pos, size);
-                self.hit(pos - early, end - early, Shape::Transport(step), n);
-                Some(end)
-            }
-            0 if b[1] == 0 && b[2] == 1 => {
-                if pack(b).is_some() && b[3] != 0xb9 {
-                    let size = |b: &[u8]| pack(b).map(|n| n as u64);
-                    if let Some(end) = chain(self, pos, Shape::Program, &size) {
-                        return Some(end);
-                    }
-                }
-                self.prefixed(b, pos)
-            }
-            0 => self.unit(b, pos),
-            8 | 9 | 18 => {
-                let n = tag(b)?;
-                let size = |b: &[u8]| tag(b);
-                let back = number(self.walk.get(pos + n - 4, 4)?);
-                if back != n - 4 {
-                    return None;
-                }
-                let (end, n) = self.follow(pos, size);
-                self.hit(pos, end, Shape::Flash, n + 2);
-                Some(end)
-            }
-            0x1f => {
-                let head = cluster(b)? as u64;
-                let (end, n) = self.follow(pos + head, element);
-                self.hit(pos, end.max(pos + head), Shape::Matroska, n + 2);
-                Some(end.max(pos + head))
-            }
-            0xa3 => {
-                element(b)?;
-                chain(self, pos, Shape::Matroska, &element)
-            }
-            0x1a if b.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) => {
-                self.map.heads.push((Shape::Matroska, pos));
-                None
-            }
-            0x16 if b.starts_with(&[0x16, 0x54, 0xae, 0x6b]) => {
-                self.map.heads.push((Shape::Matroska, pos));
-                None
-            }
-            b'0' | b'1' => {
-                chunk(b)?;
-                chain(self, pos, Shape::Avi, &chunk)
-            }
-            b'L' if b.starts_with(b"LIST") && b[8..12] == *b"hdrl" => {
-                self.map.heads.push((Shape::Avi, pos));
-                None
-            }
-            b'F' if b.starts_with(b"FLV\x01") => {
-                self.map.heads.push((Shape::Flash, pos));
-                None
-            }
-            b'O' => {
-                page(b)?;
-                chain(self, pos, Shape::Ogg, &|b| page(b).map(|n| n as u64))
-            }
-            b'm' if pos >= 4 && b.starts_with(b"moov") => {
-                let head = self.walk.peek(pos - 4, 16).to_vec();
-                if be(&head, 0)? > 16 && matches!(&head[12..16], b"mvhd" | b"cmov" | b"trak") {
-                    self.map.indexes.push(pos - 4)
-                }
-                None
-            }
-            b'c' | b'm' if colour_box(b) => {
-                super::hdr::record(&mut self.map, &mut self.walk, pos)?;
-                None
-            }
-            b'a' if b.starts_with(b"avcC\x01") => self.record(Codec::Avc, pos),
-            b'h' if b.starts_with(b"hvcC\x01") => self.record(Codec::Hevc, pos),
-            b'x' if b.starts_with(b"x264 - core ") || b.starts_with(b"x265 (build ") => {
-                let text = b.iter().take_while(|v| (32..127).contains(*v));
-                let text: String = text.map(|&v| v as char).collect();
-                if self.map.notes.len() < 64 && !self.map.notes.contains(&text) {
-                    self.map.notes.push(text)
-                }
-                None
-            }
-            b'i' if pos >= 4 && b.starts_with(b"icpf") => {
-                let n = number(self.walk.get(pos - 4, 4)?);
-                if !(64..1 << 26).contains(&n) {
-                    return None;
-                }
-                self.hit(pos - 4, pos - 4 + n, Shape::ProRes, 1);
-                Some(pos - 4 + n)
-            }
-            0xff if b[1] == 0xd8 && b[2] == 0xff => {
-                let limit = self.walk.len.min(pos + (1 << 25));
-                let end = super::parts::picture(&mut self.walk, pos, limit)?;
-                if end - pos < 200 {
-                    return None;
-                }
-                self.hit(pos, end, Shape::Jpeg, 1);
-                Some(end)
-            }
-            0xff | 0x0b => {
-                let list = if b[0] == 0x0b {
-                    &[Shape::Dolby][..]
-                } else {
-                    &[Shape::Aac, Shape::Mpa]
-                };
-                for &shape in list {
-                    let Some(n) = frame(shape, b) else { continue };
-                    // Look ahead inside the block before reading elsewhere.
-                    if b.get(n..n + 8).is_some_and(|b| frame(shape, b).is_none()) {
-                        continue;
-                    }
-                    let size = |b: &[u8]| frame(shape, b).map(|n| n as u64);
-                    let (end, n) = self.follow(pos, size);
-                    if n >= 5 {
-                        self.hit(pos, end, shape, n);
-                        return Some(end);
-                    }
-                }
-                None
-            }
-            _ => None,
-        }
-    }
     /// Units with their length in front, alone or in a row.
     fn unit(&mut self, b: &[u8], pos: u64) -> Option<u64> {
         // Some units make sense as either kind.
@@ -411,6 +270,53 @@ fn blank(b: &[u8]) -> bool {
     let (words, rest) = b.as_chunks::<64>();
     words.iter().all(|w| w.iter().fold(0, |a, &v| a | v) == 0) && rest.iter().all(|&v| v == 0)
 }
+impl Scanner {
+    fn scan_part(&mut self, input: &mut Input, mut pos: u64, progress: impl Fn(u64)) {
+        let stop = self.stop;
+        while pos < stop && index::active().is_some() {
+            let b = input.peek(pos, BLOCK + AHEAD);
+            if b.is_empty() {
+                break;
+            }
+            let last = b.len() < BLOCK + AHEAD;
+            let n = (b.len() - if last { 0 } else { AHEAD }).min((stop - pos) as usize);
+
+            let next = self.block(b, n, pos);
+            progress(next.min(stop) - pos);
+            pos = next;
+        }
+    }
+    fn block(&mut self, b: &[u8], n: usize, pos: u64) -> u64 {
+        let mut i = 0;
+
+        while i < n {
+            if i % 4096 == 0 && blank(&b[i..(i + 4096).min(n)]) {
+                let k = 4096.min(n - i);
+                self.map.blank += k as u64;
+                i += k;
+                continue;
+            }
+            let edge = (i + 1).next_multiple_of(4096).min(n);
+            let Some(k) = b[i..edge].iter().position(|&v| FIRST[v as usize]) else {
+                i = edge;
+                continue;
+            };
+            i += k;
+            let rest = &b[i..];
+            if !recognizable(rest) {
+                i += 1;
+                continue;
+            }
+            match self.test(&rest[..rest.len().min(AHEAD)], pos + i as u64) {
+                Some(to) if to >= pos + n as u64 => return to,
+                Some(to) if to > pos + i as u64 => i = (to - pos) as usize,
+                _ => i += 1,
+            }
+        }
+
+        pos + n as u64
+    }
+}
 /// Scan the file at `path`. `report` hears of the bytes that are done.
 pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
     let len = std::fs::metadata(path).ok()?.len();
@@ -429,54 +335,18 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
             map: Map::default(),
             stop,
         };
-        let mut pos = start;
-        while pos < stop && index::active().is_some() {
-            let b = input.peek(pos, BLOCK + AHEAD);
-            if b.is_empty() {
-                break;
-            }
-            let last = b.len() < BLOCK + AHEAD;
-            let n = (b.len() - if last { 0 } else { AHEAD }).min((stop - pos) as usize);
-            let mut i = 0;
-            let mut jump = None;
-            while i < n {
-                if i % 4096 == 0 && blank(&b[i..(i + 4096).min(n)]) {
-                    let k = 4096.min(n - i);
-                    s.map.blank += k as u64;
-                    i += k;
-                    continue;
-                }
-                let edge = (i + 1).next_multiple_of(4096).min(n);
-                let Some(k) = b[i..edge].iter().position(|&v| FIRST[v as usize]) else {
-                    i = edge;
-                    continue;
-                };
-                i += k;
-                let rest = &b[i..];
-                if !recognizable(rest) {
-                    i += 1;
-                    continue;
-                }
-                match s.test(&rest[..rest.len().min(AHEAD)], pos + i as u64) {
-                    Some(to) if to >= pos + n as u64 => {
-                        jump = Some(to);
-                        break;
-                    }
-                    Some(to) if to > pos + i as u64 => i = (to - pos) as usize,
-                    _ => i += 1,
-                }
-            }
-            let next = jump.unwrap_or(pos + n as u64);
-            let step = next.min(stop) - pos;
+        s.scan_part(input, start, |step| {
             let all = done.fetch_add(step, Ordering::Relaxed) + step;
             report(all, len);
-            pos = next
-        }
+        });
         state.1 = Some(s.walk);
         (s.hits, s.map)
     };
     let threads = index::threads().min(4);
     let lists = index::share(count, threads, || (open(), open()), work)?;
+    Some(combine(len, lists))
+}
+fn combine(len: u64, lists: Vec<(Vec<Hit>, Map)>) -> Map {
     let mut map = Map {
         len,
         ..Map::default()
@@ -487,7 +357,7 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
         map.merge(m);
     }
     map.islands = join(hits);
-    Some(map)
+    map
 }
 /// Join pieces that belong together and forget those that stand alone.
 fn join(hits: Vec<Hit>) -> Vec<Island> {
@@ -505,10 +375,8 @@ fn join(hits: Vec<Hit>) -> Vec<Island> {
     out.sort_by_key(|i| i.range.start);
     out
 }
-/// Pieces that look right by chance lie among those that are. Follow the
-/// chains with the greatest weight.
-fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
-    let (gap, need) = shape.chain();
+type Link = (u32, Option<usize>);
+fn predecessors(shape: Shape, list: &[&Hit], gap: u64) -> Vec<Link> {
     let units = matches!(shape, Shape::Avc | Shape::Hevc);
     // Pieces by their ends, and the weight up to each and the one before it.
     let mut ends: BTreeMap<(u64, usize), ()> = BTreeMap::new();
@@ -529,18 +397,26 @@ fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
         best.push((h.weight + before.map_or(0, |i| best[i].0), before));
         ends.insert((h.range.end, k), ());
     }
+    best
+}
+impl Island {
+    fn empty(shape: Shape, range: Range<u64>) -> Self {
+        Self {
+            range,
+            shape,
+            covered: 0,
+            pieces: vec![],
+        }
+    }
+}
+fn strong_chains(shape: Shape, list: &[&Hit], best: &[Link], need: u32) -> Vec<(Island, u32)> {
     let mut order: Vec<usize> = (0..list.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(best[i].0));
     let mut used = vec![false; list.len()];
     let mut found: Vec<(Island, u32)> = vec![];
     for i in order {
         let mut next = (!used[i]).then_some(i);
-        let mut island = Island {
-            range: list[i].range.clone(),
-            shape,
-            covered: 0,
-            pieces: vec![],
-        };
+        let mut island = Island::empty(shape, list[i].range.clone());
         let mut weight = 0;
         while let Some(i) = next.filter(|&i| !used[i]) {
             used[i] = true;
@@ -557,6 +433,14 @@ fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
             found.push((island, weight))
         }
     }
+    found
+}
+/// Pieces that look right by chance lie among those that are. Follow the
+/// chains with the greatest weight.
+fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
+    let (gap, need) = shape.chain();
+    let best = predecessors(shape, list, gap);
+    let mut found = strong_chains(shape, list, &best, need);
     found.sort_by_key(|f| f.0.range.start);
     let mut open: Option<(Island, u32)> = None;
     for (island, weight) in found {

@@ -6,23 +6,19 @@ macro_rules! vectorized {
     ($($(#[$meta:meta])* $vis:vis fn $name:ident $(<const $g:ident: usize>)?
         ($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block)*) => {$(
         $(#[$meta])*
-        #[allow(clippy::too_many_arguments)]
         $vis fn $name $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? {
             #[inline(always)]
-            #[allow(clippy::too_many_arguments)]
             fn body $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? $body
             #[cfg(target_arch = "x86_64")]
             {
                 #[target_feature(enable = "avx2")]
-                #[allow(clippy::too_many_arguments)]
                 fn wide $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? {
                     body $(::<$g>)? ($($arg),*)
                 }
                 if std::arch::is_x86_feature_detected!("avx2") {
                     // SAFETY: the processor supports AVX2.
-                    #[allow(unsafe_code, clippy::let_unit_value)]
-                    let done = unsafe { wide $(::<$g>)? ($($arg),*) };
-                    return done;
+                    #[allow(unsafe_code)]
+                    return unsafe { wide $(::<$g>)? ($($arg),*) };
                 }
             }
             body $(::<$g>)? ($($arg),*)
@@ -138,31 +134,23 @@ pub(crate) fn sums8<const N: usize, const T: usize>(
     }
     sum
 }
-/// How a weighted sum becomes a result: `(sum + half) >> shift`, kept in a
-/// range.
-#[derive(Clone, Copy)]
-pub(crate) struct Round {
-    pub half: i32,
-    pub shift: u32,
-    pub range: [i16; 2],
-}
-impl Round {
-    /// Without a range.
-    pub fn by(half: i32, shift: u32) -> Self {
-        Self {
-            half,
-            shift,
-            range: [i16::MIN, i16::MAX],
-        }
-    }
-}
+mod filter;
+pub(crate) use filter::Round;
+use filter::{Input, weigh_line};
+
 wide! {
     /// The same as `weigh` for samples of 8 bits, in sums of 16 bits. The
     /// taps add up to `gain`.
     pub(crate) fn weigh8<const T: usize>(
-        src: &[u16], steps: (usize, usize), taps: &[i16; T], gain: i16, out: &mut [i16],
-        out_stride: usize, size: (usize, usize), to: Round,
+        src: &[u16],
+        steps: (usize, usize),
+        taps: &[i16; T],
+        gain: i16,
+        destination: (&mut [i16], usize),
+        size: (usize, usize),
+        to: Round,
     ) {
+        let (out, out_stride) = destination;
         let (w, h) = size;
         let [low, high] = to.range;
         let half = to.half as i16;
@@ -192,136 +180,28 @@ pub(crate) fn signed_mut(v: &mut [u16]) -> &mut [i16] {
     // SAFETY: as above.
     unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr().cast(), v.len()) }
 }
+
+#[cfg(target_arch = "x86_64")]
+mod x86;
 /// Weighted sums of `T` values, an even number, which lie `step` apart in
 /// `src`, for a block of `w * h`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn weigh<const T: usize>(
-    src: &[i16],
-    (stride, step): (usize, usize),
-    taps: &[i16; T],
-    out: &mut [i16],
-    out_stride: usize,
+    (src, (stride, step), taps): Input<'_, T>,
+    (out, out_stride): (&mut [i16], usize),
     (w, h): (usize, usize),
     to: Round,
 ) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor supports AVX2.
-        return unsafe { weigh_wide(src, (stride, step), taps, out, out_stride, (w, h), to) };
+
+        return unsafe {
+            x86::weigh_wide((src, (stride, step), taps), (out, out_stride), (w, h), to)
+        };
     }
     for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
         let r: [&[i16]; T] = std::array::from_fn(|t| &src[y * stride + t * step..][..w]);
-        weigh_line(&r, taps, &mut o[..w], to, 0)
-    }
-}
-/// One line of the above from a column on.
-#[inline(always)]
-fn weigh_line<const T: usize>(
-    r: &[&[i16]; T],
-    taps: &[i16; T],
-    out: &mut [i16],
-    to: Round,
-    start: usize,
-) {
-    for (x, o) in out.iter_mut().enumerate().skip(start) {
-        let mut sum = to.half;
-        for t in 0..T {
-            sum += taps[t] as i32 * r[t][x] as i32
-        }
-        *o = ((sum >> to.shift) as i16).clamp(to.range[0], to.range[1])
-    }
-}
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-fn weigh_wide<const T: usize>(
-    src: &[i16],
-    (stride, step): (usize, usize),
-    taps: &[i16; T],
-    out: &mut [i16],
-    out_stride: usize,
-    (w, h): (usize, usize),
-    to: Round,
-) {
-    use std::arch::x86_64::*;
-    // Two weights in each number of 32 bits.
-    let mut pairs = [_mm256_setzero_si256(); T];
-    for (p, t) in pairs.iter_mut().zip(taps.chunks_exact(2)) {
-        *p = _mm256_set1_epi32(t[0] as u16 as i32 | (t[1] as i32) << 16)
-    }
-    let count = _mm_cvtsi32_si128(to.shift as i32);
-    let add = _mm256_set1_epi32(to.half);
-    let mask = _mm256_set1_epi32(0xffff);
-    let (least, most) = (
-        _mm256_set1_epi16(to.range[0]),
-        _mm256_set1_epi16(to.range[1]),
-    );
-    for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
-        let mut r: [&[i16]; T] = [&[]; T];
-        for (t, r) in r.iter_mut().enumerate() {
-            *r = &src[y * stride + t * step..][..w]
-        }
-        let o = &mut o[..w];
-        let mut x = 0;
-        while x + 16 <= w {
-            let (mut low, mut high) = (add, add);
-            for k in 0..T / 2 {
-                // SAFETY: all rows have `w` values, at least 16 from `x` on.
-                let (a, b) = unsafe {
-                    (
-                        _mm256_loadu_si256(r[2 * k].as_ptr().add(x).cast()),
-                        _mm256_loadu_si256(r[2 * k + 1].as_ptr().add(x).cast()),
-                    )
-                };
-                let (l, h) = (_mm256_unpacklo_epi16(a, b), _mm256_unpackhi_epi16(a, b));
-                low = _mm256_add_epi32(low, _mm256_madd_epi16(l, pairs[k]));
-                high = _mm256_add_epi32(high, _mm256_madd_epi16(h, pairs[k]))
-            }
-            let low = _mm256_and_si256(_mm256_sra_epi32(low, count), mask);
-            let high = _mm256_and_si256(_mm256_sra_epi32(high, count), mask);
-            let v = _mm256_packus_epi32(low, high);
-            let v = _mm256_min_epi16(_mm256_max_epi16(v, least), most);
-            // SAFETY: as above.
-            unsafe { _mm256_storeu_si256(o.as_mut_ptr().add(x).cast(), v) }
-            x += 16
-        }
-        // The same with vectors of half the size for the last 8 and 4 values.
-        while x + 4 <= w {
-            let whole = x + 8 <= w;
-            let (mut low, mut high) = (_mm256_castsi256_si128(add), _mm256_castsi256_si128(add));
-            for k in 0..T / 2 {
-                // SAFETY: all rows have `w` values, 8 or 4 from `x` on.
-                let (a, b) = unsafe {
-                    let (a, b) = (r[2 * k].as_ptr().add(x), r[2 * k + 1].as_ptr().add(x));
-                    if whole {
-                        (_mm_loadu_si128(a.cast()), _mm_loadu_si128(b.cast()))
-                    } else {
-                        (_mm_loadl_epi64(a.cast()), _mm_loadl_epi64(b.cast()))
-                    }
-                };
-                let pair = _mm256_castsi256_si128(pairs[k]);
-                low = _mm_add_epi32(low, _mm_madd_epi16(_mm_unpacklo_epi16(a, b), pair));
-                high = _mm_add_epi32(high, _mm_madd_epi16(_mm_unpackhi_epi16(a, b), pair))
-            }
-            let mask = _mm256_castsi256_si128(mask);
-            let low = _mm_and_si128(_mm_sra_epi32(low, count), mask);
-            let high = _mm_and_si128(_mm_sra_epi32(high, count), mask);
-            let v = _mm_packus_epi32(low, high);
-            let v = _mm_max_epi16(v, _mm256_castsi256_si128(least));
-            let v = _mm_min_epi16(v, _mm256_castsi256_si128(most));
-            // SAFETY: as above.
-            unsafe {
-                let to = o.as_mut_ptr().add(x);
-                if whole {
-                    _mm_storeu_si128(to.cast(), v);
-                    x += 8
-                } else {
-                    _mm_storel_epi64(to.cast(), v);
-                    x += 4
-                }
-            }
-        }
-        weigh_line(&r, taps, o, to, x)
+        weigh_line(&r, taps, (&mut o[..w], 0), to)
     }
 }
 #[cfg(test)]
@@ -349,24 +229,44 @@ mod tests {
         for w in 1..=64 {
             let taps: [i16; 8] = std::array::from_fn(|_| next() >> 6);
             for (stride, step) in [(80, 1), (80, 80)] {
-                let mut out = vec![0; 70 * 3];
-                let to = super::Round {
-                    half: 32,
-                    shift: 6,
-                    range: [-20000, 25000],
-                };
-                super::weigh(&src, (stride, step), &taps, &mut out, 70, (w, 3), to);
-                for y in 0..3 {
-                    for x in 0..70 {
-                        let sum: i32 = (0..8)
-                            .map(|t| taps[t] as i32 * src[y * stride + x + t * step] as i32)
-                            .sum();
-                        let v = if x < w { (sum + 32) >> 6 } else { 0 };
-                        let v = (v as i16).clamp(-20000, 25000);
-                        assert_eq!(out[y * 70 + x], v);
-                    }
-                }
+                compare(&src, &taps, w, (stride, step));
             }
         }
     }
+    fn compare(src: &[i16], taps: &[i16; 8], w: usize, (stride, step): (usize, usize)) {
+        let mut out = vec![0; 70 * 3];
+        let to = super::Round {
+            half: 32,
+            shift: 6,
+            range: [-20000, 25000],
+        };
+        super::weigh((src, (stride, step), taps), (&mut out, 70), (w, 3), to);
+        for y in 0..3 {
+            for x in 0..70 {
+                let sum: i32 = (0..8)
+                    .map(|t| taps[t] as i32 * src[y * stride + x + t * step] as i32)
+                    .sum();
+                let v = if x < w { (sum + 32) >> 6 } else { 0 };
+                let v = (v as i16).clamp(-20000, 25000);
+                assert_eq!(out[y * 70 + x], v);
+            }
+        }
+    }
+}
+
+#[test]
+fn six_taps_keep_padding_after_a_mixed_width_line() {
+    let src: [i16; 34] = std::array::from_fn(|i| i as i16 - 17);
+    let mut out = [-123; 32];
+    let taps = [1, 2, 3, 4, 5, 6];
+    weigh(
+        (&src, (34, 1), &taps),
+        (&mut out, 32),
+        (29, 1),
+        Round::by(0, 0),
+    );
+    for (i, &v) in out[..29].iter().enumerate() {
+        assert_eq!(v, 21 * (i as i16 - 17) + 70);
+    }
+    assert_eq!(out[29..], [-123; 3]);
 }

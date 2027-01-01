@@ -108,7 +108,7 @@ fn tone_map(deep: &[u16], rgb: &mut [u8], transfer: usize) -> Option<()> {
             }
         }
         let n = rgba.len() / 4;
-        let display = signal.convert(&planes, n, 1, 16, Chroma::Rgb)?;
+        let display = signal.convert(&planes, (n, 1), 16, Chroma::Rgb)?;
         out.copy_from_slice(&display);
     }
     Some(())

@@ -1,6 +1,88 @@
 //! WMA Voice superframe parsing and bounded continuation assembly.
 use super::{ADAPTIVE, Bits, Group, Issue, RESIDUAL, Read, SPEECH, block_count};
 
+struct Pitch {
+    min: usize,
+    max: usize,
+    low: usize,
+    high: usize,
+    limit: usize,
+    delta: usize,
+}
+
+impl Pitch {
+    fn new(rate: usize) -> Self {
+        let min = rate * 25 / 10000;
+        let max = (rate * 185 + 5000) / 10000;
+        let range = max - min;
+        let low = range * 25 / 64;
+        let high = range * 44 / 64;
+        let limit = max + high + low * 2 - 4 * min;
+        let delta = (range >> 7) << 5;
+
+        Self {
+            min,
+            max,
+            low,
+            high,
+            limit,
+            delta,
+        }
+    }
+    fn frame(&self, read: &mut impl FnMut(usize) -> Result<usize, Issue>) -> Result<usize, Issue> {
+        let range = self.max - self.min;
+        let value = read((range - 1).ilog2() as usize + 1)?;
+        if value >= range {
+            return Err(Issue::Invalid);
+        }
+        Ok(self.min + value)
+    }
+    fn block(
+        &self,
+        read: &mut impl FnMut(usize) -> Result<usize, Issue>,
+        block: usize,
+        last: &mut usize,
+    ) -> Result<usize, Issue> {
+        let Self {
+            min,
+            max,
+            low,
+            high,
+            limit,
+            delta,
+        } = *self;
+        let pitch = if block == 0 {
+            read((limit - 1).ilog2() as usize + 1)?
+        } else {
+            *last + read((delta - 1).ilog2() as usize + 1)? - delta / 2
+        };
+        *last = pitch.clamp(delta / 2, limit - delta / 2);
+        let t1 = (low - min) * 4;
+        let t2 = t1 + (high - low) * 2;
+        Ok(if pitch < t1 {
+            4 * min + pitch
+        } else if pitch < t2 {
+            4 * low + 2 * (pitch - t1)
+        } else {
+            4 * (high + pitch - t2).min(max - 1)
+        })
+    }
+}
+
+// Up to 45 pulse bits leave 7 gain bits and a quarter-sample lag.
+fn pulse_bits(
+    read: &mut impl FnMut(usize) -> Result<usize, Issue>,
+    positions: usize,
+    doubles: usize,
+) -> Result<u64, Issue> {
+    let mut packed = 0u64;
+    for i in 0..5 {
+        let n = 1 + positions * (1 + usize::from(i < doubles));
+        packed = (packed << n) | read(n)? as u64;
+    }
+    Ok(packed)
+}
+
 fn pitch_blocks(
     read: &mut impl FnMut(usize) -> Result<usize, Issue>,
     mode: usize,
@@ -10,19 +92,9 @@ fn pitch_blocks(
     let blocks = block_count(mode);
     let doubles = [0, 2, 5][(mode + 1) % 3];
     let positions = 5 - blocks.ilog2() as usize;
-    let min = rate * 25 / 10000;
-    let max = (rate * 185 + 5000) / 10000;
-    let range = max - min;
-    let low = range * 25 / 64;
-    let high = range * 44 / 64;
-    let limit = max + high + low * 2 - 4 * min;
-    let delta = (range >> 7) << 5;
+    let pitch = Pitch::new(rate);
     let frame_lag = if mode < 8 {
-        let value = read((range - 1).ilog2() as usize + 1)?;
-        if value >= range {
-            return Err(Issue::Invalid);
-        }
-        Some(min + value)
+        Some(pitch.frame(read)?)
     } else {
         None
     };
@@ -31,28 +103,9 @@ fn pitch_blocks(
         let lag = if let Some(lag) = frame_lag {
             lag
         } else {
-            let pitch = if block == 0 {
-                read((limit - 1).ilog2() as usize + 1)?
-            } else {
-                last + read((delta - 1).ilog2() as usize + 1)? - delta / 2
-            };
-            last = pitch.clamp(delta / 2, limit - delta / 2);
-            let t1 = (low - min) * 4;
-            let t2 = t1 + (high - low) * 2;
-            if pitch < t1 {
-                4 * min + pitch
-            } else if pitch < t2 {
-                4 * low + 2 * (pitch - t1)
-            } else {
-                4 * (high + pitch - t2).min(max - 1)
-            }
+            pitch.block(read, block, &mut last)?
         };
-        // Pack up to 45 pulse bits, 7 gain bits and a quarter-sample lag.
-        let mut packed = 0u64;
-        for i in 0..5 {
-            let n = 1 + positions * (1 + usize::from(i < doubles));
-            packed = (packed << n) | read(n)? as u64;
-        }
+        let packed = pulse_bits(read, positions, doubles)?;
         adaptive.push(packed | (read(7)? as u64) << 45 | (lag as u64) << 52);
     }
 
@@ -83,15 +136,10 @@ fn payload(
         0 => read(8)? as u64,
         1 => SPEECH | read(28)? as u64,
         2 => {
-            let min = rate * 25 / 10000;
-            let range = (rate * 185 + 5000) / 10000 - min;
-            let idx = read((range - 1).ilog2() as usize + 1)?;
-            if idx >= range {
-                return Err(Issue::Invalid);
-            }
+            let lag = Pitch::new(rate).frame(read)?;
             // The two extra position bits in an extended window
             // replace two bits of the first block's pulse field.
-            adaptive.push(((min + idx) as u64) << 54 | (read(27)? as u64) << 27 | read(27)? as u64);
+            adaptive.push((lag as u64) << 54 | (read(27)? as u64) << 27 | read(27)? as u64);
             ADAPTIVE | 2
         }
 
@@ -100,14 +148,14 @@ fn payload(
     })
 }
 
-struct Format {
+pub(super) struct Format {
     wide: bool,
     rate: usize,
     codes: [Option<usize>; 22],
 }
 
 impl Format {
-    fn read(fmt: &[u8], wide: bool, rate: usize) -> Option<Self> {
+    pub(super) fn read(fmt: &[u8], wide: bool, rate: usize) -> Option<Self> {
         let mut types = Bits::new(&fmt[40..]);
         // Frame types are assigned consecutive slots within each VLC group.
         let mut codes = [None; 22];
@@ -124,9 +172,7 @@ impl Format {
 
         Some(Self { wide, rate, codes })
     }
-    fn parse(&self, bits: &mut Bits, start: usize, residual: bool) -> Result<Group, Issue> {
-        let wide = self.wide;
-        let mut read = |n| bits.get(n).ok_or(Issue::Short);
+    fn duration(read: &mut impl FnMut(usize) -> Result<usize, Issue>) -> Result<usize, Issue> {
         if read(1)? != 1 {
             #[cfg(feature = "wma-trace")]
             crate::wma_trace::record("voice-music");
@@ -136,6 +182,12 @@ impl Format {
         if !(1..=480).contains(&keep) {
             return Err(Issue::Invalid);
         }
+        Ok(keep)
+    }
+    fn parse(&self, bits: &mut Bits, start: usize, residual: bool) -> Result<Group, Issue> {
+        let wide = self.wide;
+        let mut read = |n| bits.get(n).ok_or(Issue::Short);
+        let keep = Self::duration(&mut read)?;
         let mut frames = [0; 3];
         if residual {
             let high = if wide { read(10)? as u64 } else { 0 };
@@ -179,6 +231,11 @@ impl Index {
     }
 }
 
+struct PacketHeader {
+    residual: bool,
+    starts: usize,
+}
+
 struct Pending {
     // Three eight-block frames, spectral indices and optional duration.
     data: [u8; 160],
@@ -186,6 +243,46 @@ struct Pending {
     residual: bool,
 }
 impl Pending {
+    fn parse_groups(
+        &mut self,
+        mut b: Bits,
+        fmt: &Format,
+        index: &mut Index,
+        header: PacketHeader,
+    ) -> Option<()> {
+        let PacketHeader { residual, starts } = header;
+        if index.groups.len() + starts > 4_000_000 {
+            return None;
+        }
+        for i in 0..starts {
+            let mut trial = b.clone();
+            let g = match fmt.parse(&mut trial, index.count, residual) {
+                Ok(g) => g,
+                Err(Issue::Short) if i + 1 == starts => return self.defer(b, residual),
+                Err(_) => return None,
+            };
+            b = trial;
+            // Independently encoded superframes have a zero separator.
+            // A carry count already identifies the next start position.
+            if i + 1 < starts && b.get(1)? != 0 {
+                return None;
+            }
+
+            index.push(g)?;
+        }
+        Some(())
+    }
+
+    fn defer(&mut self, mut b: Bits, residual: bool) -> Option<()> {
+        let left = b.end - b.pos;
+        if !(1..self.data.len() * 8).contains(&left) {
+            return None;
+        }
+        self.append(&mut b, left)?;
+        self.residual = residual;
+        Some(())
+    }
+
     fn append(&mut self, b: &mut Bits, count: usize) -> Option<()> {
         if self.used + count > self.data.len() * 8 {
             return None;
@@ -221,12 +318,7 @@ impl Pending {
     }
 }
 
-fn read_packet(
-    packet: &[u8],
-    fmt: &Format,
-    index: &mut Index,
-    pending: &mut Pending,
-) -> Option<()> {
+fn packet_header(packet: &[u8]) -> Option<(Bits<'_>, PacketHeader, usize)> {
     let stride = packet.len();
     let width = (stride * 8 - 1).ilog2() as usize + 1;
     let mut b = Bits::new(packet);
@@ -242,53 +334,35 @@ fn read_packet(
     }
     let carry = b.get(width)?;
 
-    if (carry == 0) != (pending.used == 0) || starts > stride * 8 / 80 + 1 {
+    Some((b, PacketHeader { residual, starts }, carry))
+}
+
+fn read_packet(
+    packet: &[u8],
+    fmt: &Format,
+    index: &mut Index,
+    pending: &mut Pending,
+) -> Option<()> {
+    let (mut b, header, carry) = packet_header(packet)?;
+    if (carry == 0) != (pending.used == 0) || header.starts > packet.len() * 8 / 80 + 1 {
         return None;
     }
     if pending.used > 0 {
         pending.append(&mut b, carry)?;
-        pending.finish(fmt, index, starts == 0 && b.pos == b.end)?;
+        pending.finish(fmt, index, header.starts == 0 && b.pos == b.end)?;
         if pending.used > 0 {
             return Some(());
         }
     }
-    if index.groups.len() + starts > 4_000_000 {
-        return None;
-    }
-    for i in 0..starts {
-        let left = b.end - b.pos;
-        let mut trial = b.clone();
-
-        let g = match fmt.parse(&mut trial, index.count, residual) {
-            Ok(g) => g,
-            Err(Issue::Short) if i + 1 == starts && (1..pending.data.len() * 8).contains(&left) => {
-                pending.append(&mut b, left)?;
-                pending.residual = residual;
-                break;
-            }
-            Err(_) => return None,
-        };
-        b = trial;
-        // Independently encoded superframes have a zero separator.
-        // A carry count already identifies the next start position.
-        if i + 1 < starts && b.get(1)? != 0 {
-            return None;
-        }
-
-        index.push(g)?;
-    }
-    Some(())
+    pending.parse_groups(b, fmt, index, header)
 }
 
 pub(super) fn groups(
     r: &mut impl Read,
-    fmt: &[u8],
+    fmt: &Format,
     bytes: u64,
     stride: usize,
-    wide: bool,
-    rate: usize,
 ) -> Option<(Vec<Group>, usize)> {
-    let fmt = Format::read(fmt, wide, rate)?;
     let mut index = Index::default();
     let mut pending = Pending {
         data: [0; 160],
@@ -300,7 +374,7 @@ pub(super) fn groups(
         crate::index::active()?;
         r.read_exact(&mut packet).ok()?;
 
-        read_packet(&packet, &fmt, &mut index, &mut pending)?;
+        read_packet(&packet, fmt, &mut index, &mut pending)?;
     }
     if pending.used != 0 || index.count == 0 {
         return None;
@@ -323,4 +397,23 @@ fn continuation_limit_counts_bits_across_byte_boundaries() {
     assert_eq!(pending.data[159], 0b101);
     assert!(pending.append(&mut bits, 1).is_none());
     assert_eq!((bits.pos, pending.used), (3, 1280));
+}
+
+#[test]
+fn reserved_lags_are_rejected_and_pitch_regions_are_continuous() {
+    let pitch = Pitch::new(8000);
+    let mut last = 0;
+    let mut lag = |index| pitch.block(&mut |_| Ok(index), 0, &mut last).ok();
+    let first = (pitch.low - pitch.min) * 4;
+    let second = first + (pitch.high - pitch.low) * 2;
+    assert_eq!(lag(first - 1), Some(4 * pitch.low - 1));
+    assert_eq!(lag(first), Some(4 * pitch.low));
+    assert_eq!(lag(second - 1), Some(4 * pitch.high - 2));
+    assert_eq!(lag(second), Some(4 * pitch.high));
+    assert_eq!(lag(pitch.limit), Some(4 * (pitch.max - 1)));
+    let range = pitch.max - pitch.min;
+    assert!(matches!(
+        pitch.frame(&mut |_| Ok(range)),
+        Err(Issue::Invalid)
+    ));
 }

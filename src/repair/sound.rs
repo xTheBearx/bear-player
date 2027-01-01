@@ -58,6 +58,31 @@ fn lossless(rate: usize, channels: usize, bits: usize) -> Vec<u8> {
     b.extend(boxes::list([0, 0, rate as u32]));
     b
 }
+fn track(codec: Codec, rate: usize, channels: usize) -> Track {
+    let mut t = Track::new(codec, "");
+    t.rate = rate;
+    t.channels = channels;
+    t
+}
+
+fn framed(codec: Codec, b: &[u8]) -> Part {
+    let (rate, _, unit) = frames::sync(&codec, &mut None, b).unwrap_or((48000, 0, 1152));
+    let mut t = track(codec, rate, 2);
+    t.private = b.to_vec();
+    plain(t, Kind::Frames, unit as f64 / rate as f64)
+}
+
+fn compatible_pcm(p: &Part, bits: usize, big: bool) -> bool {
+    let Some(format) = &p.track.pcm else {
+        return false;
+    };
+    if format.unit == 0 {
+        return false;
+    }
+    let own = format.stride / p.track.channels.max(1) / format.unit * 8 == bits;
+    own && (bits == 8 || p.track.tag != if big { "sowt" } else { "twos" })
+}
+
 impl Sound {
     pub fn matches(&self, p: &Part) -> bool {
         match (self, &p.kind) {
@@ -72,28 +97,11 @@ impl Sound {
                 p.track.codec == Codec::Dolby && ac3::header(b).is_some_and(|h| h.0 == p.track.rate)
             }
             (Self::Alac(_), Kind::Alac(_)) => true,
-            (Self::Pcm(_, _, bits, big, _), Kind::Pcm(..)) => {
-                let f = p.track.pcm.as_ref();
-                let own =
-                    f.is_some_and(|f| f.stride / p.track.channels.max(1) / f.unit * 8 == *bits);
-                own && (*bits == 8 || p.track.tag != if *big { "sowt" } else { "twos" })
-            }
+            (Self::Pcm(_, _, bits, big, _), Kind::Pcm(..)) => compatible_pcm(p, *bits, *big),
             _ => false,
         }
     }
     pub fn part(&self) -> Part {
-        let track = |codec, rate, channels| {
-            let mut t = Track::new(codec, "");
-            t.rate = rate;
-            t.channels = channels;
-            t
-        };
-        let framed = |codec: Codec, b: &[u8]| {
-            let (rate, _, unit) = frames::sync(&codec, &mut None, b).unwrap_or((48000, 0, 1152));
-            let mut t = track(codec, rate, 2);
-            t.private = b.to_vec();
-            plain(t, Kind::Frames, unit as f64 / rate as f64)
-        };
         match self {
             &Self::Aac(i, n) => {
                 let mut t = track(Codec::Aac, aac::RATES[i], n);
@@ -112,7 +120,7 @@ impl Sound {
             }
             &Self::Pcm(rate, n, bits, big, [longest, grid]) => {
                 let mut t = track(Codec::Pcm, rate, n);
-                t.pcm = pcm::Format::new(rate, bits, 1, big, mix::wave_order(n));
+                t.pcm = pcm::Encoding::new(bits, 1, big).format(rate, mix::wave_order(n));
                 t.bits = bits;
                 t.tag = if big { "twos" } else { "sowt" }.into();
                 let stride = n * bits / 8;
@@ -128,7 +136,7 @@ impl Sound {
 pub fn model(t: &Track) -> Option<Vec<u8>> {
     let mpeg = |kind, private: &[u8]| {
         let extra = boxes::stream(kind, private);
-        boxes::sound(b"mp4a", t.rate, t.channels, 16, &extra)
+        boxes::sound(b"mp4a", t, 16, &extra)
     };
     Some(match t.codec {
         Codec::Aac => {
@@ -136,67 +144,17 @@ pub fn model(t: &Track) -> Option<Vec<u8>> {
             mpeg(0x40, &boxes::aac(i, t.channels))
         }
         Codec::Mpa => mpeg(0x6b, &[]),
-        Codec::Dolby => boxes::sound(b"ac-3", t.rate, t.channels, 16, &boxes::dolby(&t.private)?),
+        Codec::Dolby => boxes::sound(b"ac-3", t, 16, &boxes::dolby(&t.private)?),
         Codec::Alac => {
             let b = lossless(t.rate, t.channels, *t.private.get(5)? as usize);
             let extra = boxes::boxed(b"alac", &[&[0; 4], &b]);
-            boxes::sound(b"alac", t.rate, t.channels, b[5] as usize, &extra)
+            boxes::sound(b"alac", t, b[5] as usize, &extra)
         }
         _ => boxes::samples(t.rate, t.channels, t.bits, t.tag == "twos"),
     })
 }
-/// Pieces of the file that hold no pictures.
-fn pieces(
-    input: &mut Input,
-    codec: Option<&Codec>,
-    samples: &[Sample],
-    ranges: &[Range<u64>],
-) -> Vec<Range<u64>> {
-    if codec.is_some() {
-        return samples.iter().flat_map(|s| s.between.clone()).collect();
-    }
-    // Pictures that mark themselves lie in between, or there are none.
-    let mut out = vec![];
-    for r in ranges.iter().take(4) {
-        let mut pos = r.start;
-        let mut from = None;
-        let end = r.end.min(r.start + (64 << 20));
-        let mut seen = false;
-        while pos < end && out.len() < 200 {
-            let b = input.peek(pos, 16).to_vec();
-            let next = if b.starts_with(&[255, 216, 255]) {
-                parts::picture(input, pos, r.end)
-            } else if b.get(4..8) == Some(b"icpf") {
-                Some(pos + number(&b[..4]))
-            } else {
-                None
-            };
-            if let Some(next) = next {
-                if let Some(from) = from.replace(next)
-                    && pos > from
-                {
-                    out.push(from..pos)
-                }
-                seen = true;
-                pos = next;
-                continue;
-            }
-            let mark = |b: &[u8]| b.starts_with(&[255, 216, 255]) || b.get(4..8) == Some(b"icpf");
-            match input.find(pos + 1, end, 16, mark) {
-                Some(p) => pos = p,
-                None => break,
-            }
-        }
-        if !seen {
-            out.push(r.clone())
-        }
-        if index::active().is_none() {
-            break;
-        }
-    }
-    out
-}
-/// How many bytes of a piece are packets in a row.
+mod gaps;
+use gaps::pieces;
 fn chain(b: &[u8], mut size: impl FnMut(&[u8]) -> Option<usize>) -> usize {
     let mut at = 0;
     while at < b.len() {
@@ -215,8 +173,80 @@ pub fn listen(
     ranges: &[Range<u64>],
 ) -> Option<Sound> {
     let mut list = pieces(input, codec, samples, ranges);
-    let mut data: Vec<Vec<u8>> = vec![];
     let alone = codec.is_none() && list.len() < 5;
+
+    let data = sample_data(input, &mut list, alone);
+    if data.is_empty() {
+        return None;
+    }
+    let total: usize = data.iter().map(Vec::len).sum();
+    // Boxes may stand in front of the first packet.
+    if alone {
+        return data.iter().find_map(|b| single(b));
+    }
+    if let Some(sound) = framed_sound(&data, total) {
+        return sound;
+    }
+    let tries = candidates();
+    if let Some(sound) = compressed(&data, &tries, total) {
+        return Some(sound);
+    }
+    index::active()?;
+    raw_sound(&data, &list)
+}
+
+fn raw_sound(data: &[Vec<u8>], list: &[Range<u64>]) -> Option<Sound> {
+    let mut found = samples_of(data)?;
+    if let Sound::Pcm(.., shape) = &mut found {
+        let sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
+        *shape = grid(&sizes)
+    }
+    Some(found)
+}
+
+/// A recognised AAC frame chain rules out plain samples even when this
+/// repair path cannot restore it.
+fn framed_sound(data: &[Vec<u8>], total: usize) -> Option<Option<Sound>> {
+    for codec in [Codec::Mpa, Codec::Dolby, Codec::Aac] {
+        let size = |b: &[u8]| Some(frames::sync(&codec, &mut None, b)?.1);
+        let sum: usize = data.iter().map(|b| chain(b, size)).sum();
+        if sum * 10 <= total * 6 {
+            continue;
+        }
+        let head = data.iter().find(|b| size(b).is_some())?;
+        let head = head[..head.len().min(16)].to_vec();
+        return Some(match codec {
+            Codec::Mpa => Some(Sound::Mpa(head)),
+            Codec::Dolby => Some(Sound::Dolby(head)),
+            _ => None,
+        });
+    }
+    None
+}
+
+fn compressed(data: &[Vec<u8>], tries: &[Sound], total: usize) -> Option<Sound> {
+    let found = index::race(
+        tries.len(),
+        index::threads().min(4),
+        || (),
+        |_, i| {
+            let sum: usize = data.iter().map(|b| explained(&tries[i], b)).sum();
+            if sum * 10 > total * 6 {
+                Ok(())
+            } else {
+                Err(())
+            }
+        },
+    );
+    if let Ok((i, ())) = found {
+        return Some(tries[i].clone());
+    }
+    index::active()?;
+
+    later_candidate(data, tries)
+}
+
+fn discard_outliers(list: &mut Vec<Range<u64>>) {
     // Pictures that were missed make some pieces longer.
     if list.len() > 8 {
         let mut sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
@@ -224,6 +254,10 @@ pub fn listen(
         let limit = sizes[sizes.len() / 2] * 3;
         list.retain(|r| r.end - r.start <= limit)
     }
+}
+fn sample_data(input: &mut Input, list: &mut Vec<Range<u64>>, alone: bool) -> Vec<Vec<u8>> {
+    let mut data: Vec<Vec<u8>> = vec![];
+    discard_outliers(list);
     // The middle of a stretch is safer than its edges.
     let skip = if list.len() > 80 { list.len() / 4 } else { 0 };
     for r in list.iter().skip(skip) {
@@ -245,41 +279,10 @@ pub fn listen(
             data.push(b)
         }
     }
-    if data.is_empty() {
-        return None;
-    }
-    let total: usize = data.iter().map(Vec::len).sum();
-    // Boxes may stand in front of the first packet.
-    if alone {
-        return data.iter().find_map(|b| single(b));
-    }
-    let whole = |sum: usize| sum * 10 > total * 6;
-    for codec in [Codec::Mpa, Codec::Dolby, Codec::Aac] {
-        let size = |b: &[u8]| Some(frames::sync(&codec, &mut None, b)?.1);
-        if whole(data.iter().map(|b| chain(b, size)).sum()) {
-            let head = data.iter().find(|b| size(b).is_some())?;
-            let head = head[..head.len().min(16)].to_vec();
-            match codec {
-                Codec::Mpa => return Some(Sound::Mpa(head)),
-                Codec::Dolby => return Some(Sound::Dolby(head)),
-                _ => return None,
-            }
-        }
-    }
-    let tries: Vec<Sound> = candidates();
-    let found = index::race(
-        tries.len(),
-        index::threads().min(4),
-        || (),
-        |_, i| {
-            let sum: usize = data.iter().map(|b| explained(&tries[i], b)).sum();
-            if whole(sum) { Ok(()) } else { Err(()) }
-        },
-    );
-    if let Ok((i, ())) = found {
-        return Some(tries[i].clone());
-    }
-    index::active()?;
+
+    data
+}
+fn later_candidate(data: &[Vec<u8>], tries: &[Sound]) -> Option<Sound> {
     // Data of other tracks may lie in front of the sound.
     let found = index::race(
         tries.len(),
@@ -306,13 +309,8 @@ pub fn listen(
     if let Ok((i, ())) = found {
         return Some(tries[i].clone());
     }
-    index::active()?;
-    let mut found = samples_of(&data)?;
-    if let Sound::Pcm(.., shape) = &mut found {
-        let sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
-        *shape = grid(&sizes)
-    }
-    Some(found)
+
+    None
 }
 /// The longest of these sizes and what divides them, of which some are wrong.
 fn grid(sizes: &[u64]) -> [u64; 2] {
@@ -372,15 +370,8 @@ fn single(b: &[u8]) -> Option<Sound> {
         if from % 256 == 0 {
             index::active()?
         }
-        for codec in [Codec::Mpa, Codec::Dolby] {
-            let size = |b: &[u8]| Some(frames::sync(&codec, &mut None, b)?.1);
-            if size(&b[from..]).is_some() && chain(&b[from..], size) > 4096 {
-                let head = b[from..].iter().take(16).copied().collect();
-                return Some(match codec {
-                    Codec::Mpa => Sound::Mpa(head),
-                    _ => Sound::Dolby(head),
-                });
-            }
+        if let Some(sound) = consecutive_frames(&b[from..]) {
+            return Some(sound);
         }
         for t in &tries {
             let piece = &b[from..b.len().min(from + (1 << 16))];
@@ -391,69 +382,24 @@ fn single(b: &[u8]) -> Option<Sound> {
     }
     None
 }
-/// Plain samples. The bytes that count most vary least.
-fn samples_of(data: &[Vec<u8>]) -> Option<Sound> {
-    let total: usize = data.iter().map(Vec::len).sum();
-    // Whole runs hold whole samples.
-    let runs = &data[..data.len().max(2) - 1];
-    if total < 4096 {
-        return None;
-    }
-    let mut best = (0.2, 0, false);
-    for bits in [16, 24] {
-        let n = bits / 8;
-        for big in [false, true] {
-            let top = if big { 0 } else { n - 1 };
-            let (mut sum, mut count) = (0u64, 0u64);
-            for b in runs {
-                for s in b.chunks_exact(n) {
-                    sum += (s[top] as i8).unsigned_abs() as u64;
-                    count += 1
-                }
-            }
-            let size = sum as f64 / count.max(1) as f64 / 128.;
-            // A real sound never uses its range evenly.
-            if size < best.0 * 0.8 {
-                best = (size, bits, big)
-            }
+
+fn consecutive_frames(b: &[u8]) -> Option<Sound> {
+    for codec in [Codec::Mpa, Codec::Dolby] {
+        let size = |b: &[u8]| Some(frames::sync(&codec, &mut None, b)?.1);
+        if size(b).is_some() && chain(b, size) > 4096 {
+            let head = b.iter().take(16).copied().collect();
+            return Some(match codec {
+                Codec::Mpa => Sound::Mpa(head),
+                _ => Sound::Dolby(head),
+            });
         }
     }
-    let (_, bits, big) = best;
-    if bits == 0 {
-        return None;
-    }
-    // Differences to the next sample at even and odd places, and to the one
-    // after it.
-    let mut off = [0u64; 3];
-    let n = bits / 8;
-    for b in runs {
-        let value = |s: &[u8]| {
-            let (a, b) = if big {
-                (s[0], s[1])
-            } else {
-                (s[n - 1], s[n - 2])
-            };
-            i16::from_be_bytes([a, b]) as i64
-        };
-        let list: Vec<i64> = b.chunks_exact(n).map(value).collect();
-        for (i, w) in list.windows(3).enumerate() {
-            off[i % 2] += w[0].abs_diff(w[1]);
-            off[2] += w[0].abs_diff(w[2])
-        }
-    }
-    let [even, odd, next] = off.map(|v| v as f64);
-    // In one channel all neighbours are alike, in two every second one is.
-    let same = even < odd * 1.1 && odd < even * 1.1;
-    let half = runs.iter().filter(|b| b.len() % (2 * n) != 0).count();
-    let mono = half * 4 > runs.len() || same && even + odd < next * 0.9;
-    Some(Sound::Pcm(
-        48000,
-        if mono { 1 } else { 2 },
-        bits,
-        big,
-        [0; 2],
-    ))
+    None
 }
+
+mod samples;
+use samples::samples_of;
+
 #[test]
 fn some_wrong_sizes_do_not_hide_the_grid() {
     let mut sizes = vec![

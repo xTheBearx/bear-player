@@ -107,9 +107,7 @@ fn join<const N: usize>(even: &[Row], odd: &[Row; N], out: &mut [Row]) {
 fn half<const N: usize>(
     table: &[[i32; N]; N],
     even: &[Row],
-    rows: &[Row],
-    step: usize,
-    n: usize,
+    (rows, step, n): (&[Row], usize, usize),
     out: &mut [Row],
 ) {
     let mut odd = [[0; 8]; N];
@@ -147,33 +145,45 @@ fn cosines(rows: &[Row], log: usize, n: usize, out: &mut [Row]) {
         return;
     }
     let mut four = [[0; 8]; 4];
-    half(&ODD2, &two, rows, step(2), left(2), &mut four);
+    half(&ODD2, &two, (rows, step(2), left(2)), &mut four);
     if log == 2 {
         out[..4].copy_from_slice(&four);
         return;
     }
     let mut eight = [[0; 8]; 8];
-    half(&ODD4, &four, rows, step(3), left(3), &mut eight);
+    half(&ODD4, &four, (rows, step(3), left(3)), &mut eight);
     if log == 3 {
         out[..8].copy_from_slice(&eight);
         return;
     }
+
+    large_cosines((rows, log, n), &eight, out)
+}
+#[inline(always)]
+fn large_cosines((rows, log, n): (&[Row], usize, usize), eight: &[Row], out: &mut [Row]) {
+    let left = |level: usize| n.div_ceil(1 << (log - level));
+    let step = |level: usize| 1usize << (log - level);
     let mut most = [[0; 8]; 16];
-    half(&ODD8, &eight, rows, step(4), left(4), &mut most);
+    half(&ODD8, eight, (rows, step(4), left(4)), &mut most);
     if log == 4 {
         out[..16].copy_from_slice(&most);
         return;
     }
     let mut large = [[0; 8]; 32];
-    half(&ODD16, &most, rows, step(5), left(5), &mut large);
+    half(&ODD16, &most, (rows, step(5), left(5)), &mut large);
     if log == 5 {
         out[..32].copy_from_slice(&large);
         return;
     }
-    half(&ODD32, &large, rows, 1, n, out)
+    half(&ODD32, &large, (rows, 1, n), out)
 }
 #[inline(always)]
-fn sines<const N: usize>(t: &[[i32; N]; N], rows: &[Row], n: usize, flip: bool, out: &mut [Row]) {
+fn sines<const N: usize>(
+    t: &[[i32; N]; N],
+    (rows, n): (&[Row], usize),
+    flip: bool,
+    out: &mut [Row],
+) {
     for m in 0..N {
         out[m] = if flip {
             product(rows, 1, n, |k| {
@@ -186,14 +196,14 @@ fn sines<const N: usize>(t: &[[i32; N]; N], rows: &[Row], n: usize, flip: bool, 
     }
 }
 #[inline(always)]
-fn line(kind: Kind, rows: &[Row], log: usize, n: usize, out: &mut [Row]) {
+fn line(kind: Kind, rows: &[Row], (log, n): (usize, usize), out: &mut [Row]) {
     let flip = kind == Kind::Flipped;
     match (kind, log) {
         (Kind::Cosine, _) => cosines(rows, log, n, out),
-        (_, 2) => sines(&SINES4, rows, n, flip, out),
-        (_, 3) => sines(&SINES8, rows, n, flip, out),
-        (_, 4) => sines(&SINES16, rows, n, flip, out),
-        _ => sines(&SINES32, rows, n, flip, out),
+        (_, 2) => sines(&SINES4, (rows, n), flip, out),
+        (_, 3) => sines(&SINES8, (rows, n), flip, out),
+        (_, 4) => sines(&SINES16, (rows, n), flip, out),
+        _ => sines(&SINES32, (rows, n), flip, out),
     }
 }
 wide! {
@@ -218,7 +228,7 @@ wide! {
                 for (row, line) in rows[..n.1].iter_mut().zip(b.chunks_exact(w)) {
                     row[..count].copy_from_slice(&line[x..x + count])
                 }
-                line(kinds.1, &rows, logs.1, n.1, &mut out);
+                line(kinds.1, &rows, (logs.1, n.1), &mut out);
                 for (row, line) in out[..h].iter().zip(b.chunks_exact_mut(w)) {
                     for (d, v) in line[x..x + count].iter_mut().zip(row) {
                         *d = if w > 1 {
@@ -240,7 +250,7 @@ wide! {
                         *v = part[l * w + x]
                     }
                 }
-                line(kinds.0, &rows, logs.0, n.0, &mut out);
+                line(kinds.0, &rows, (logs.0, n.0), &mut out);
                 for (l, line) in part.chunks_exact_mut(w).enumerate() {
                     for (d, row) in line.iter_mut().zip(&out) {
                         *d = row[l].wrapping_add(round) >> shift
@@ -256,34 +266,15 @@ wide! {
 }
 /// Secondary transform of the first coefficients of a block, H.266 8.7.4.2.
 /// `mode` is the prediction mode after the wide angle mapping.
-pub fn secondary(b: &mut Block, (lw, lh): (usize, usize), mode: i32, index: usize, range: i32) {
-    let set = match mode {
-        ..0 | 56.. => 1,
-        0..=1 => 0,
-        2..=12 => 1,
-        13..=23 | 45..=55 => 2,
-        _ => 3,
-    };
-    let large = lw >= 3 && lh >= 3;
+pub fn secondary(b: &mut Block, (lw, lh): (usize, usize), (mode, index): (i32, usize), range: i32) {
+    let large = lw.min(lh) >= 3;
     let count = if lw == lh && lw <= 3 { 8 } else { 16 };
     let mut u = [0i32; 16];
     for (u, &[x, y]) in u.iter_mut().zip(&super::aps::scan(2, 2)[..count]) {
         *u = b[((y as usize) << lw) + x as usize]
     }
-    let most = (1 << range) - 1;
-    let output = |i: usize| {
-        let sum: i32 = (0..count)
-            .map(|j| {
-                let f = if large {
-                    LOW48[set][index][j][i]
-                } else {
-                    LOW16[set][index][j][i]
-                };
-                (f as i32).wrapping_mul(u[j])
-            })
-            .fold(0, i32::wrapping_add);
-        (sum.wrapping_add(64) >> 7).clamp(-most - 1, most)
-    };
+
+    let output = secondary_samples(&u[..count], (mode, index), large, range);
     let size = if large { 8 } else { 4 };
     for y in 0..size {
         for x in 0..size {
@@ -296,6 +287,34 @@ pub fn secondary(b: &mut Block, (lw, lh): (usize, usize), mode: i32, index: usiz
             };
             b[(y << lw) + x] = output(k)
         }
+    }
+}
+fn secondary_samples(
+    u: &[i32],
+    (mode, index): (i32, usize),
+    large: bool,
+    range: i32,
+) -> impl Fn(usize) -> i32 + '_ {
+    let set = match mode {
+        ..0 | 56.. => 1,
+        0..=1 => 0,
+        2..=12 => 1,
+        13..=23 | 45..=55 => 2,
+        _ => 3,
+    };
+    let most = (1 << range) - 1;
+    move |i: usize| {
+        let sum: i32 = (0..u.len())
+            .map(|j| {
+                let f = if large {
+                    LOW48[set][index][j][i]
+                } else {
+                    LOW16[set][index][j][i]
+                };
+                (f as i32).wrapping_mul(u[j])
+            })
+            .fold(0, i32::wrapping_add);
+        (sum.wrapping_add(64) >> 7).clamp(-most - 1, most)
     }
 }
 #[test]

@@ -1,391 +1,75 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
-use super::*;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
+pub(crate) use crate::playback_failure::Failure;
 pub(crate) mod isolated;
 mod metadata;
 mod pictures;
+mod playback;
 mod producer;
 mod slides;
+#[cfg(any(windows, target_os = "linux"))]
+mod slots;
 mod startup;
 #[cfg(test)]
 #[path = "../tests/photos/mod.rs"]
 pub(crate) mod test_photos;
+mod validation;
 pub use slides::SLIDE_SECONDS;
 pub(crate) use startup::{Ahead, Loader};
+mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use bear_player::{
-    Card, Details, Facts, Planes,
+    Card, Facts, Media,
+    font::Font,
     surround::{Full, Pcm, front},
-};
-use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
-pub(crate) use metadata::{for_export, for_preview};
-use producer::{planes, produce};
-use std::collections::VecDeque;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    text::Cue,
 };
 #[cfg(test)]
-pub(crate) use tests::exercise;
-type OpenResult = Result<Playback, String>;
-struct Request {
-    /// An explicit foreground grant, never inherited by auxiliary readers.
-    hardware: bool,
-    page: Option<usize>,
-    region: Option<[usize; 4]>,
-    slide: f64,
-    cancel: Arc<AtomicBool>,
-    path: PathBuf,
+use metadata::slide_time;
+use state::{
+    Chunk, Image, Known, OpenResult, Pending, PlaybackChannel, Request, Seek, Span, Stop, Wish,
+};
+pub use state::{Description, Playback, PlaybackOutput, PlaybackStats, Working, settle};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+use validation::planes;
+
+pub(crate) fn for_preview(path: &std::path::Path) -> OpenResult {
+    isolated::load(&Request::preview(path), &Mutex::default(), false)
+}
+/// Apply the playback scanner and decoder restrictions to clip exports.
+pub(crate) fn for_export(
+    path: &std::path::Path,
     track: usize,
-    reply: Sender<OpenResult>,
+    cancel: Arc<AtomicBool>,
+) -> OpenResult {
+    let job = Request {
+        track,
+        cancel,
+        ..Request::preview(path)
+    };
+    isolated::load(&job, &Mutex::default(), false)
 }
-/// What a player wants of the graphics card, and what it got.
-#[derive(Default)]
-struct Wish {
-    /// The colours that it converts.
-    card: Card,
-    decode: bool,
-    #[cfg(any(windows, target_os = "linux"))]
-    direct: bool,
-    #[cfg(any(windows, target_os = "linux"))]
-    slots: Option<Arc<direct::Slots>>,
-    /// The one that decodes.
-    device: Option<String>,
-}
-#[derive(Default)]
-struct Image {
-    #[cfg(any(windows, target_os = "linux"))]
-    direct: Option<bear_player::DirectFrame>,
-    // Released when the image leaves the queue or the seek is cancelled.
-    #[cfg(any(windows, target_os = "linux"))]
-    _slot: Option<direct::Slot>,
-    info: Option<Arc<bear_player::FrameInfo>>,
-    index: usize,
-    field: Option<usize>,
-    /// The colours, unless the pixels are RGB.
-    planes: Option<Planes>,
-    photo: Option<bear_player::Photo>,
-    pixels: Vec<u8>,
-}
-/// What the decoder knows of the file from a chunk on, which may be more than
-/// before.
-struct Known {
-    timeline: bear_player::Timeline,
-    fps: f64,
-    /// How many places the pictures before have moved on the timeline.
-    moved: isize,
-    captions: Option<Vec<Vec<Cue>>>,
-}
-impl Known {
-    fn new(media: &mut Media, moved: isize) -> Self {
-        Self {
-            timeline: media.timeline.clone(),
-            fps: media.fps,
-            moved,
-            captions: media.fresh_captions(),
-        }
-    }
-}
-/// How long the film is, and whether it was opened by a part, so that this
-/// and the timeline may change.
-struct Span {
-    duration: f64,
-    soon: bool,
-}
-struct Chunk {
-    known: Option<Known>,
-    recovered: u64,
-    image: Option<Image>,
-    pcm: Pcm,
-    elapsed: Duration,
-    last: bool,
-}
-type Output = Result<Chunk, String>;
-struct Seek {
-    delay: i64,
-    time: f64,
-    output: SyncSender<Output>,
-}
-struct Stop(Arc<AtomicBool>);
-static WORKERS: AtomicUsize = AtomicUsize::new(0);
-/// Counts the decoding threads that still hold a file.
-pub struct Working;
-impl Working {
-    pub fn new() -> Self {
-        WORKERS.fetch_add(1, Ordering::SeqCst);
-        Self
-    }
-}
-impl Drop for Working {
-    fn drop(&mut self) {
-        WORKERS.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-/// Give the threads time to remove temporary files before the program ends.
-pub fn settle() {
-    let start = Instant::now();
-    while WORKERS.load(Ordering::SeqCst) > 0 && start.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(2))
-    }
-}
-impl Drop for Stop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed)
-    }
-}
-/// Player handle, decoder command queue and cancellation signal.
-type PlaybackChannel = (Playback, Receiver<Seek>, Arc<AtomicBool>);
 
-pub struct Playback {
-    _stop: Stop,
-    tx: Sender<Seek>,
-    rx: Receiver<Output>,
-    queue: VecDeque<Image>,
-    capacity: usize,
-    origin: usize,
-    duration: f64,
-    tracks: usize,
-    captions: Vec<Vec<Cue>>,
-    pub shown: Option<usize>,
-    pub info: Option<Arc<bear_player::FrameInfo>>,
-    pub dropped: u64,
-    pub recovered: u64,
-    end: bool,
-    failure: Option<String>,
-    pub video: bool,
-    pub live: bool,
-    pub still: bool,
-    pub photo_info: Vec<String>,
-    pub pages: (usize, usize),
-    pub photo_source: Option<(usize, usize)>,
-    /// Per-frame source precision and optional opacity.
-    pub photo: Option<bear_player::Photo>,
-    pub art: Option<Art>,
-    pub replay: f32,
-    pub delay: i32,
-    pub audio: bool,
-    pub rate: u32,
-    pub w: usize,
-    pub h: usize,
-    pub fps: f64,
-    pub timeline: bear_player::Timeline,
-    pub chapters: Vec<(f64, String)>,
-    pub languages: Vec<String>,
-    pub fonts: Vec<Arc<Font>>,
-    pub first_field: Option<usize>,
-    pub frames: Vec<Vec<u8>>,
-    /// A GPU picture leaves the display byte slot empty.
-    #[cfg(any(windows, target_os = "linux"))]
-    pub direct: Option<bear_player::DirectFrame>,
-    /// The colours of the picture, unless it is RGB.
-    pub planes: Option<Planes>,
-    wish: Arc<Mutex<Wish>>,
-    pub samples: Pcm,
-    /// Whether the sound has more than two channels.
-    pub wide: bool,
-    /// Stretches of time without data in the file.
-    pub missing: Vec<(f64, f64)>,
-    pub notice: Option<String>,
-    /// Quarter turns to the right that the file asks for.
-    pub turns: usize,
-    /// Width of a pixel over its height.
-    pub pixel: f64,
-    pub decode_ms: f64,
-    pub stalls: u64,
-    pub waiting: bool,
-    metadata: metadata::Pending,
-    /// The captions have changed since the player took them.
-    pub fresh: bool,
-}
-/// Only data needed by the presentation side. No decoder state crosses IPC.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Description {
-    w: usize,
-    h: usize,
-    rate: u32,
-    fps: f64,
-    duration: f64,
-    tracks: usize,
-    live: bool,
-    audio: bool,
-    video: bool,
-    still: bool,
-    photo_depth: Option<u8>,
-    photo_info: Vec<String>,
-    pages: (usize, usize),
-    photo_source: Option<(usize, usize)>,
-    streamed: bool,
-    chapters: Vec<(f64, String)>,
-    languages: Vec<String>,
-    captions: Vec<Vec<Cue>>,
-    missing: Vec<(f64, f64)>,
-    notice: Option<String>,
-    turns: usize,
-    pixel: f64,
-}
-impl Description {
-    fn new(m: &Media, still: bool) -> Self {
-        let live = m.is_radio() || m.is_hls_live();
-        Self {
-            w: m.w,
-            h: m.h,
-            rate: m.rate,
-            fps: m.fps,
-            duration: if live { u32::MAX as f64 } else { m.duration() },
-            tracks: m.audio_tracks(),
-            live,
-            audio: !m.samples.is_empty() || m.has_rtp_audio(),
-            video: !m.frames.is_empty(),
-            still,
-            photo_depth: m.photo.as_ref().map(|p| p.depth),
-            photo_info: m.photo_info().to_vec(),
-            pages: m.photo_pages(),
-            photo_source: m.photo_source(),
-            streamed: m.is_streaming(),
-            chapters: m.chapters().to_vec(),
-            languages: m.languages().to_vec(),
-            captions: m.subtitle_tracks().to_vec(),
-            missing: m.missing().to_vec(),
-            notice: m.notice().map(String::from),
-            turns: m.turns(),
-            pixel: m.pixel(),
-        }
-    }
-}
 impl Playback {
-    fn channel(
-        m: Description,
-        timeline: bear_player::Timeline,
-        fonts: Vec<Arc<Font>>,
-    ) -> PlaybackChannel {
-        let (tx, commands) = mpsc::channel::<Seek>();
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Self {
-            metadata: metadata::Pending::new(fonts.len(), m.streamed),
-            fresh: false,
-            _stop: Stop(stop.clone()),
-            tx,
-            rx: mpsc::channel().1,
-            capacity: m.queue_capacity(),
-            origin: 0,
-            queue: VecDeque::new(),
-            live: m.live,
-            duration: m.duration,
-            tracks: m.tracks,
-            captions: m.captions,
-            shown: None,
-            info: None,
-            dropped: 0,
-            recovered: 0,
-            end: false,
-            failure: None,
-            video: m.video,
-            still: m.still,
-            photo_info: m.photo_info,
-            pages: m.pages,
-            photo_source: m.photo_source,
-            photo: None,
-            art: None,
-            replay: 0.,
-            delay: 0,
-            audio: m.audio,
-            rate: m.rate,
-            w: m.w,
-            h: m.h,
-            fps: m.fps,
-            timeline,
-            chapters: m.chapters,
-            languages: m.languages,
-            fonts,
-            first_field: None,
-            samples: Pcm::default(),
-            wide: false,
-            frames: vec![],
-            #[cfg(any(windows, target_os = "linux"))]
-            direct: None,
-            planes: None,
-            wish: Arc::default(),
-            missing: m.missing,
-            notice: m.notice,
-            turns: m.turns,
-            pixel: m.pixel,
-            decode_ms: 0.,
-            stalls: 0,
-            waiting: true,
-        };
-        (state, commands, stop)
-    }
-
-    fn local_channel(media: &mut Media) -> PlaybackChannel {
-        let timeline = if media.is_hls_live() {
-            Default::default()
-        } else {
-            media.timeline.clone()
-        };
-        let fonts = media
-            .take_fonts()
-            .into_iter()
-            .filter_map(Font::from_bytes)
-            .map(Arc::new)
-            .collect();
-        let desc = Description::new(media, false);
-        let channel = Self::channel(desc, timeline, fonts);
-        #[cfg(any(windows, target_os = "linux"))]
-        if channel.0.video && !channel.0.live && media.photo.is_none() {
-            channel.0.wish.lock().unwrap().slots = Some(Arc::default());
-        }
-        channel
-    }
-
-    pub fn new(mut media: Media) -> OpenResult {
-        media.enable_recovery();
-        let size = (media.w, media.h);
-        let (mut state, commands, stop) = Self::local_channel(&mut media);
-        let soon = media.partly();
-        state.metadata.facts = media.read_rest(stop.clone());
-        let (video, audio, duration) = (state.video, state.audio, state.duration);
-        let wish = state.wish.clone();
-        let working = Working::new();
-        std::thread::Builder::new()
-            .name("bear-decode".into())
-            .stack_size(8 << 20)
-            .spawn(move || {
-                // The file is closed before the count goes down.
-                let _working = working;
-                let mut media = media;
-                let mut span = Span { duration, soon };
-                while let Ok(mut job) = commands.recv() {
-                    while let Ok(newer) = commands.try_recv() {
-                        job = newer
-                    }
-                    let has = (video, audio);
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        produce(&mut media, &job, (has, size), &mut span, &stop, &wish)
-                    }));
-                    let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
-                    if let Err(e) = result {
-                        let _ = job.output.send(Err(e));
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        let live = state.live;
-        state.live = false;
-        state.seek(0.);
-        state.live = live;
-        Ok(state)
-    }
     pub fn duration(&self) -> f64 {
-        self.duration
+        self.source.duration
     }
     fn sort_chapters(&mut self) {
-        self.chapters.retain(|(t, _)| *t < self.duration);
-        self.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
-        self.chapters.dedup_by(|a, b| a.0 == b.0)
+        self.source
+            .chapters
+            .retain(|(t, _)| *t < self.source.duration);
+        self.source.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.source.chapters.dedup_by(|a, b| a.0 == b.0)
     }
     /// What became known when all of the file had been read, once.
     pub fn learn(&mut self) -> Option<Facts> {
@@ -397,13 +81,13 @@ impl Playback {
         self.metadata.facts = None;
         if let Some(f) = &mut facts {
             self.metadata.learned = true;
-            self.duration = f.duration;
-            self.tracks = f.tracks;
-            self.captions = std::mem::take(&mut f.captions);
-            self.languages = std::mem::take(&mut f.languages);
-            self.missing = std::mem::take(&mut f.missing);
-            self.notice = f.notice.take();
-            self.chapters.append(&mut f.chapters);
+            self.source.duration = f.duration;
+            self.source.tracks = f.tracks;
+            self.source.captions = std::mem::take(&mut f.captions);
+            self.source.languages = std::mem::take(&mut f.languages);
+            self.source.missing = std::mem::take(&mut f.missing);
+            self.source.notice = f.notice.take();
+            self.source.chapters.append(&mut f.chapters);
             self.sort_chapters();
             if f.fonts.len() > self.metadata.brought {
                 let fonts = std::mem::take(&mut f.fonts).into_iter();
@@ -417,66 +101,70 @@ impl Playback {
         self.origin
     }
     pub fn audio_tracks(&self) -> usize {
-        self.tracks
+        self.source.tracks
     }
     pub fn subtitle_tracks(&self) -> &[Vec<Cue>] {
-        &self.captions
+        &self.source.captions
     }
     #[cfg(test)]
     pub fn is_streaming(&self) -> bool {
         self.metadata.streamed
     }
     pub fn seek(&mut self, time: f64) {
-        if self.live {
+        if self.source.live {
             return;
         }
         // Discard the receiver first: this also wakes a producer blocked on
         // a full queue. No old frame can enter the replacement channel.
         let (output, rx) = mpsc::sync_channel(self.capacity);
         self.rx = rx;
-        self.origin = (time * self.rate as f64) as usize;
+        self.origin = (time * self.source.rate as f64) as usize;
         self.queue.clear();
-        self.samples.clear();
-        self.wide = false;
-        self.frames.clear();
+        self.output.samples.clear();
+        self.output.wide = false;
+        self.output.frames.clear();
         #[cfg(any(windows, target_os = "linux"))]
         {
-            self.direct = None;
+            self.output.direct = None;
         }
-        self.planes = None;
-        self.photo = None;
-        self.shown = None;
+        self.output.planes = None;
+        self.output.photo = None;
+        self.output.shown = None;
         self.end = false;
         self.failure = None;
         self.waiting = true;
         let _ = self.tx.send(Seek {
             time,
             output,
-            delay: self.delay as i64 * self.rate as i64 / 1000,
+            delay: self.delay as i64 * self.source.rate as i64 / 1000,
         });
     }
     pub fn buffered(&self) -> usize {
         self.queue.len()
     }
     pub fn sample(&self, index: usize) -> Option<[f32; 2]> {
-        self.samples.get(index.checked_sub(self.origin)?).copied()
+        self.output
+            .samples
+            .get(index.checked_sub(self.origin)?)
+            .copied()
     }
     /// The channels of a sample in the order of WAVE files: all of them, or
     /// else the stereo mix in front.
     pub fn channels(&self, index: usize, wide: bool) -> Option<Full> {
         let i = index.checked_sub(self.origin)?;
-        self.samples
+        self.output
+            .samples
             .full(i)
             .filter(|_| wide)
-            .or_else(|| self.samples.get(i).copied().map(front))
+            .or_else(|| self.output.samples.get(i).copied().map(front))
     }
     /// Pictures may come with the colours they were stored in, for this card
     /// to convert. One that is there already is converted if it is not able.
     pub fn keep_planes(&mut self, card: Card) {
         self.wish.lock().unwrap().card = card;
-        if let Some(planes) = self.planes.take_if(|p| !p.fits(card))
-            && let Some(data) = self.frames.first_mut()
-            && let Some(rgb) = planes.rgb(data, self.w, self.h)
+        if let Some(planes) = self.output.planes.take_if(|p| !p.fits(card))
+            && let Some(data) = self.output.frames.first_mut()
+            && let Some(rgb) = planes.rgb(data, self.source.w, self.source.h)
         {
             *data = rgb
         }
@@ -499,37 +187,51 @@ impl Playback {
     }
     /// Buffer ahead of the mix cursor, keeping PCM back to the audible time.
     pub fn poll_retaining(&mut self, time: f64, audible: f64) -> Result<bool, String> {
-        let played = (time * self.rate as f64) as usize;
-        self.receive_pending(played)?;
-        let target = self.timeline.frame(time, self.fps);
-        self.show_through(target);
+        Ok(self.poll_frames(time, audible)?)
+    }
+    pub(crate) fn frame_ready(&mut self, time: f64) -> Result<bool, Failure> {
+        self.poll_frames(time, time)
+    }
+    fn ready_for(&self, target: usize, played: usize) -> bool {
         // A picture that is a little ahead of the time stays. It does not come
         // again, so waiting for the one before it would never end.
-        let ready = (!self.video || self.shown >= Some(target) || self.end && self.shown.is_some())
-            && (!self.audio || self.sample(played).is_some() || self.end);
+        (!self.source.video
+            || self.output.shown >= Some(target)
+            || self.end && self.output.shown.is_some())
+            && (!self.source.audio || self.sample(played).is_some() || self.end)
+    }
+
+    fn poll_frames(&mut self, time: f64, audible: f64) -> Result<bool, Failure> {
+        let played = (time * self.source.rate as f64) as usize;
+        self.receive_pending(played)?;
+        let target = self.timeline.frame(time, self.source.fps);
+        self.show_through(target);
+        let ready = self.ready_for(target, played);
         if !ready && let Some(e) = self.failure.take() {
             return Err(e);
         }
         if !ready && !self.waiting {
-            self.stalls += 1
+            self.stats.stalls += 1
         }
         self.waiting = !ready;
         // If the sound is not there yet, the caller goes back to the time
         // before and needs what is there from then on.
-        let first = (audible.min(time) * self.rate as f64) as usize;
-        let consumed = first.saturating_sub(self.origin).min(self.samples.len());
+        let first = (audible.min(time) * self.source.rate as f64) as usize;
+        let consumed = first
+            .saturating_sub(self.origin)
+            .min(self.output.samples.len());
         if ready && consumed >= 4096 {
-            self.samples.remove_front(consumed);
+            self.output.samples.remove_front(consumed);
             self.origin += consumed
         }
         Ok(ready)
     }
 
-    fn receive_pending(&mut self, played: usize) -> Result<(), String> {
+    fn receive_pending(&mut self, played: usize) -> Result<(), Failure> {
         while self.failure.is_none()
             && !self.end
             && self.queue.len() < self.capacity
-            && self.origin + self.samples.len() < played + 32768
+            && self.origin + self.output.samples.len() < played + 32768
         {
             let chunk = match self.rx.try_recv() {
                 Ok(Ok(v)) => v,
@@ -538,55 +240,51 @@ impl Playback {
                     break;
                 }
                 Err(TryRecvError::Empty) => break,
-                Err(_) => return Err("Decode worker stopped unexpectedly".into()),
+                Err(_) => {
+                    let message = "Decode worker stopped unexpectedly";
+                    return Err(Failure::Stopped(message.into()));
+                }
             };
             self.accept(chunk);
         }
         Ok(())
     }
 
-    fn accept(&mut self, mut chunk: Chunk) {
-        if let Some(Known {
-            timeline,
-            fps,
-            moved,
-            captions,
-        }) = chunk.known
-        {
-            (self.timeline, self.fps) = (timeline, fps);
-            // Those of the whole file are better.
-            if let Some(new) = captions.filter(|_| !self.metadata.learned) {
-                self.captions = new;
-                self.fresh = true
-            }
-            let queued = self.queue.iter_mut().map(|image| &mut image.index);
-            for i in queued.chain(&mut self.shown) {
-                *i = i.saturating_add_signed(moved)
-            }
+    fn timeline_update(&mut self, known: Known) {
+        (self.timeline, self.source.fps) = (known.timeline, known.fps);
+        // Prefer the captions of the whole file when available.
+        if let Some(new) = known.captions.filter(|_| !self.metadata.learned) {
+            self.source.captions = new;
+            self.fresh = true
         }
-        self.wide |= chunk.pcm.wide();
-        self.samples.append(&mut chunk.pcm);
-        self.recovered = chunk.recovered;
-        self.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
+        let queued = self.queue.iter_mut().map(|image| &mut image.index);
+        for i in queued.chain(&mut self.output.shown) {
+            *i = i.saturating_add_signed(known.moved)
+        }
+    }
+
+    fn accept(&mut self, mut chunk: Chunk) {
+        if let Some(known) = chunk.known {
+            self.timeline_update(known);
+        }
+        self.output.wide |= chunk.pcm.wide();
+        self.output.samples.append(&mut chunk.pcm);
+        self.stats.recovered = chunk.recovered;
+        self.stats.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
         if let Some(image) = chunk.image {
             self.queue.push_back(image)
         }
         self.end = chunk.last;
-        if self.live && self.end {
-            self.duration = if self.video {
+        if self.source.live && self.end {
+            self.source.duration = if self.source.video {
                 self.queue
                     .back()
                     .map(|im| im.index)
-                    .or(self.shown)
-                    .map_or(0., |i| (i + 1) as f64 / self.fps)
+                    .or(self.output.shown)
+                    .map_or(0., |i| (i + 1) as f64 / self.source.fps)
             } else {
-                (self.origin + self.samples.len()) as f64 / self.rate as f64
+                (self.origin + self.output.samples.len()) as f64 / self.source.rate as f64
             }
         }
     }
-}
-pub struct Art {
-    pub data: Vec<u8>,
-    pub w: usize,
-    pub h: usize,
 }

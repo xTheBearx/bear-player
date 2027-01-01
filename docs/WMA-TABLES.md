@@ -41,7 +41,7 @@ tolerance. The main and adaptive checks use an absolute tolerance of
 one fewer significant digit and includes subtraction of nearby estimates.
 It uses 5 × 10⁻¹⁰ absolute and 2 × 10⁻⁸ relative tolerance. It also checks
 the fit on held-out synthetic data. See the
-[decoder notes](../DECODERS.md#numerical-data-and-references).
+[decoder notes](DECODERS.md#numerical-data-and-references).
 
 For a deliberate recalibration, omit `--check` and redirect output to a
 temporary file. Compare the changes before replacing the corresponding

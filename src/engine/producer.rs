@@ -1,17 +1,12 @@
 //! Produce pictures and PCM for local playback and worker requests.
 
-use super::*;
+use super::state::{Chunk, Image, Known, Span, Wish};
+use super::validation::planes;
+#[cfg(any(windows, target_os = "linux"))]
+use super::{direct, slots};
 use bear_player::Photo;
-
-/// The colours of a picture, unless it is RGB. What follows relies on the size
-/// of the picture, and the graphics card reads it without looking.
-pub(super) fn planes(pixels: &[u8], (w, h): (usize, usize)) -> Result<Option<Planes>, String> {
-    let planes = Planes::read(pixels, w, h);
-    if planes.is_none() && pixels.len() != w * h * 3 {
-        return Err("A picture does not have the size of the video".into());
-    }
-    Ok(planes)
-}
+use bear_player::{Media, surround::Pcm};
+use std::{sync::Mutex, time::Instant};
 
 const CHUNK_SAMPLES: usize = 4096;
 
@@ -25,156 +20,6 @@ pub(super) struct Segment {
     pub delay: i64,
     pub base: usize,
     pub live: bool,
-}
-
-fn rtp_samples(media: &Media, index: usize) -> usize {
-    let at = |i: usize| (i as f64 * media.rate as f64 / media.fps).round();
-    at(index + 1) as usize - at(index) as usize
-}
-
-fn radio_video(
-    media: &mut Media,
-    job: &Seek,
-    audio: bool,
-    size: (usize, usize),
-    wish: &Mutex<Wish>,
-) -> Result<(), String> {
-    for index in 0.. {
-        let start = Instant::now();
-        media.keep_planes(wish.lock().unwrap().card);
-        let image = match media.next_rtp_frame()? {
-            Some(pixels) => Some(Image {
-                index,
-                info: media.info.clone(),
-                field: media.first_field,
-                planes: planes(&pixels, size)?,
-                pixels,
-                ..Image::default()
-            }),
-            None => None,
-        };
-        let last = image.is_none();
-        let pcm = if audio && !last {
-            let n = rtp_samples(media, index);
-            if n > media.rate as usize * 2 {
-                return Err("Invalid RTP video interval".into());
-            }
-            media.rtp_audio(n)?.into()
-        } else {
-            Pcm::default()
-        };
-        if job
-            .output
-            .send(Ok(Chunk {
-                known: None,
-                image,
-                pcm,
-                recovered: 0,
-                elapsed: start.elapsed(),
-                last,
-            }))
-            .is_err()
-            || last
-        {
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-fn radio_audio(media: &mut Media, job: &Seek) -> Result<(), String> {
-    loop {
-        let start = Instant::now();
-        let next = media.radio_packet()?;
-        let last = next.is_none();
-        let chunk = Chunk {
-            known: None,
-            recovered: 0,
-            image: None,
-            pcm: next.unwrap_or_default(),
-            elapsed: start.elapsed(),
-            last,
-        };
-        if job.output.send(Ok(chunk)).is_err() || last {
-            return Ok(());
-        }
-    }
-}
-
-pub(super) fn produce(
-    media: &mut Media,
-    job: &Seek,
-    ((video, audio), size): ((bool, bool), (usize, usize)),
-    known: &mut Span,
-    stop: &Arc<AtomicBool>,
-    wish: &Mutex<Wish>,
-) -> Result<(), String> {
-    if media.is_radio() {
-        return if video {
-            radio_video(media, job, audio, size, wish)
-        } else {
-            radio_audio(media, job)
-        };
-    }
-    let live = media.is_hls_live();
-    let mut base = 0;
-    loop {
-        let pending = if live {
-            Some(media.prefetch_hls(stop.clone())?)
-        } else {
-            None
-        };
-        let duration = if live && video {
-            media.segment_frames() as f64 / media.fps
-        } else if live {
-            media.duration()
-        } else {
-            known.duration
-        };
-        if live {
-            media.timeline = Default::default();
-        }
-        // One segment of a live stream is complete.
-        let mut segment = Span {
-            duration,
-            soon: false,
-        };
-        let span = if live { &mut segment } else { &mut *known };
-
-        let stream = Segment {
-            video,
-            audio,
-            size,
-            base,
-            live,
-            time: job.time,
-            delay: job.delay,
-        };
-        let sent = stream.produce_segment(media, span, wish, |chunk| {
-            Ok(job.output.send(Ok(chunk)).is_ok())
-        })?;
-        if !sent || !live {
-            return Ok(());
-        }
-        base += media.segment_frames();
-        if let Some(next) = pending
-            .unwrap()
-            .join()
-            .map_err(|_| "Segment worker failed")??
-        {
-            *media = next;
-            continue;
-        }
-        let _ = job.output.send(Ok(Chunk {
-            known: None,
-            recovered: 0,
-            image: None,
-            pcm: Pcm::default(),
-            elapsed: Duration::ZERO,
-            last: true,
-        }));
-        return Ok(());
-    }
 }
 
 fn photo_frame(m: &Media, index: usize) -> Result<Option<Photo>, String> {
@@ -205,22 +50,33 @@ impl Segment {
 
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(slot) = slot {
-            let direct = media.prepare_direct(frame)?;
-            wish.lock().unwrap().device = media.decoding_device();
-            if direct.is_some() {
-                return Ok(Image {
-                    index: self.base + frame,
-                    info: media.info.clone(),
-                    field: media.first_field,
-                    direct,
-                    _slot: Some(slot),
-                    ..Image::default()
-                });
-            }
-            return self.pixels(media, frame);
+            return self.direct_picture(media, frame, wish, slot);
         }
         media.prepare(frame)?;
         wish.lock().unwrap().device = media.decoding_device();
+        self.pixels(media, frame)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn direct_picture(
+        &self,
+        media: &mut Media,
+        frame: usize,
+        wish: &Mutex<Wish>,
+        slot: slots::Slot,
+    ) -> Result<Image, String> {
+        let direct = media.prepare_direct(frame)?;
+        wish.lock().unwrap().device = media.decoding_device();
+        if direct.is_some() {
+            return Ok(Image {
+                index: self.base + frame,
+                info: media.info.clone(),
+                field: media.first_field,
+                direct,
+                _slot: Some(slot),
+                ..Image::default()
+            });
+        }
         self.pixels(media, frame)
     }
 
@@ -289,85 +145,117 @@ impl Segment {
         wish: &Mutex<Wish>,
         mut emit: impl FnMut(Chunk) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        let Self {
-            video,
-            audio,
-            time,
-            delay,
-            live,
-            ..
-        } = *self;
-        if media.partly() {
-            media.reach(time)?;
-            span.duration = media.duration()
-        }
-        let rate = media.rate as f64;
-        let mut sample = (time * rate) as usize;
-        let mut frame = media.timeline.frame(time, media.fps);
-        let mut need_image = video;
-        // The last one may never have arrived.
-        let mut news = span.soon.then(|| Known::new(media, 0));
+        let mut cursor = Cursor::seek(self, media, span)?;
         loop {
-            let mut start = Instant::now();
-            if media.partly() {
-                let late = (-delay).max(0) as usize;
-                let moved = media.follow(frame, sample + late)?;
-                frame = frame.saturating_add_signed(moved);
-                news = Some(Known::new(media, moved));
-                span.duration = media.duration()
-            }
-            let duration = span.duration;
-            let image = if need_image {
-                Some(self.picture(media, frame, wish, &mut start)?)
-            } else {
-                None
-            };
-            let next_frame = if video {
-                media.timeline.start(frame + 1, media.fps)
-            } else {
-                duration
-            };
-            let mut until = next_frame.min(duration);
-            if audio {
-                until = until.min((sample + CHUNK_SAMPLES) as f64 / rate)
-            }
-            let pcm = if audio {
-                self.samples(media, &mut sample, until, duration)?
-            } else {
-                Pcm::default()
-            };
-            let last = until >= duration;
-            let chunk = Chunk {
-                known: news.take(),
-                recovered: media.recovered,
-                image,
-                pcm,
-                elapsed: start.elapsed(),
-                last: last && !live,
-            };
+            let (chunk, last) = cursor.next(media, span, wish)?;
             if !emit(chunk)? {
                 return Ok(false);
             }
             if last {
                 return Ok(true);
             }
-            need_image = video && until >= next_frame;
-            if need_image {
-                frame += 1
-            }
         }
     }
 }
 
-#[test]
-fn segment_reports_final_frame_once_and_honours_cancellation() {
+/// One picture can span multiple PCM chunks. Track the audio and video
+/// positions independently while fetching more of a partially indexed file.
+struct Cursor<'a> {
+    stream: &'a Segment,
+    sample: usize,
+    frame: usize,
+    rate: f64,
+    need_image: bool,
+    news: Option<Known>,
+}
+
+impl<'a> Cursor<'a> {
+    fn seek(stream: &'a Segment, media: &mut Media, span: &mut Span) -> Result<Self, String> {
+        if media.partly() {
+            media.reach(stream.time)?;
+            span.duration = media.duration();
+        }
+        let rate = media.rate as f64;
+        Ok(Self {
+            stream,
+            sample: (stream.time * rate) as usize,
+            frame: media.timeline.frame(stream.time, media.fps),
+            rate,
+            need_image: stream.video,
+            // The last update may never have arrived.
+            news: span.soon.then(|| Known::new(media, 0)),
+        })
+    }
+
+    fn follow(&mut self, media: &mut Media, span: &mut Span) -> Result<(), String> {
+        if media.partly() {
+            let late = (-self.stream.delay).max(0) as usize;
+            let moved = media.follow(self.frame, self.sample + late)?;
+            self.frame = self.frame.saturating_add_signed(moved);
+            self.news = Some(Known::new(media, moved));
+            span.duration = media.duration();
+        }
+        Ok(())
+    }
+
+    fn interval(&mut self, media: &Media, duration: f64) -> f64 {
+        let next_frame = if self.stream.video {
+            media.timeline.start(self.frame + 1, media.fps)
+        } else {
+            duration
+        };
+        let mut until = next_frame.min(duration);
+        if self.stream.audio {
+            until = until.min((self.sample + CHUNK_SAMPLES) as f64 / self.rate);
+        }
+        self.need_image = self.stream.video && until >= next_frame;
+        if self.need_image && until < duration {
+            self.frame += 1;
+        }
+        until
+    }
+
+    fn next(
+        &mut self,
+        media: &mut Media,
+        span: &mut Span,
+        wish: &Mutex<Wish>,
+    ) -> Result<(Chunk, bool), String> {
+        let mut start = Instant::now();
+        self.follow(media, span)?;
+        let image = self
+            .need_image
+            .then(|| self.stream.picture(media, self.frame, wish, &mut start))
+            .transpose()?;
+        let until = self.interval(media, span.duration);
+        let pcm = if self.stream.audio {
+            self.stream
+                .samples(media, &mut self.sample, until, span.duration)?
+        } else {
+            Pcm::default()
+        };
+        let last = until >= span.duration;
+        let chunk = Chunk {
+            known: self.news.take(),
+            recovered: media.recovered,
+            image,
+            pcm,
+            elapsed: start.elapsed(),
+            last: last && !self.stream.live,
+        };
+        Ok((chunk, last))
+    }
+}
+
+#[cfg(test)]
+fn two_frames() -> (Media, Span, Segment) {
     let raw = b"YUV4MPEG2 W2 H1 F2:1 Cmono\nFRAME\n\x10\xebFRAME\n\xeb\x10";
-    let mut media = Media::decode(raw).unwrap();
-    let mut span = Span {
+    let media = Media::decode(raw).unwrap();
+    let span = Span {
         duration: media.duration(),
         soon: false,
     };
-    let mut segment = Segment {
+    let segment = Segment {
         video: true,
         audio: false,
         size: (2, 1),
@@ -376,6 +264,12 @@ fn segment_reports_final_frame_once_and_honours_cancellation() {
         base: 7,
         live: false,
     };
+    (media, span, segment)
+}
+
+#[test]
+fn segment_reports_final_frame_once_and_honours_cancellation() {
+    let (mut media, mut span, mut segment) = two_frames();
     let wish = Mutex::default();
     let mut frames = Vec::new();
     let complete = segment
@@ -396,4 +290,29 @@ fn segment_reports_final_frame_once_and_honours_cancellation() {
         })
         .unwrap();
     assert!(!cancelled);
+}
+
+#[test]
+fn long_picture_is_sent_only_once_during_multiple_audio_chunks() {
+    let (mut media, mut span, mut segment) = two_frames();
+    media.rate = 16_384;
+    segment.audio = true;
+    // Delay the audio past the end to supply silence without a sound file.
+    segment.delay = 16_384;
+    let mut chunks = Vec::new();
+    segment
+        .produce_segment(&mut media, &mut span, &Mutex::default(), |chunk| {
+            chunks.push((chunk.image.map(|im| im.index), chunk.pcm.len(), chunk.last));
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(
+        chunks,
+        [
+            (Some(7), 4096, false),
+            (None, 4096, false),
+            (Some(8), 4096, false),
+            (None, 4096, true),
+        ]
+    );
 }

@@ -16,9 +16,9 @@ pub(crate) fn verify(data: &[u8]) -> Option<()> {
     let mut bytes = data.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     loop {
         crate::index::active()?;
-        let len = crate::be(bytes, 0)?;
+        let len = crate::binary::be(bytes, 0)?;
         let payload = bytes.get(4..8 + len)?;
-        let expected = crate::be(bytes, 8 + len)? as u32;
+        let expected = crate::binary::be(bytes, 8 + len)? as u32;
         if crc(payload.iter().copied()) != expected {
             return None;
         }
@@ -47,6 +47,17 @@ fn chunk(out: &mut impl Write, tag: &[u8; 4], data: &[u8]) -> io::Result<()> {
     out.write_all(data)?;
     out.write_all(&crc(tag.iter().chain(data).copied()).to_be_bytes())
 }
+/// Write one PNG from packed RGB8 rows, ordered top to bottom. Both dimensions
+/// must be between 1 and 8,192 pixels and the buffer must contain exactly three
+/// bytes per pixel. Invalid input fails before writing. An I/O error may leave
+/// partial output.
+///
+/// ```
+/// let mut png = Vec::new();
+/// bear_player::png::encode(&mut png, 1, 1, &[30, 80, 150])?;
+/// assert!(png.starts_with(b"\x89PNG"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn encode(mut out: impl Write, w: usize, h: usize, rgb: &[u8]) -> io::Result<()> {
     if w == 0 || h == 0 || w > 8192 || h > 8192 || rgb.len() != 3 * w * h {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -63,6 +74,12 @@ pub fn encode(mut out: impl Write, w: usize, h: usize, rgb: &[u8]) -> io::Result
         data.push(0);
         data.extend_from_slice(row);
     }
+    write_blocks(&mut out, &data)?;
+    chunk(&mut out, b"IEND", &[])?;
+    out.flush()
+}
+
+fn write_blocks(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
     let mut blocks = data.chunks(65535).peekable();
     let mut block = Vec::with_capacity(65548);
     block.extend([120, 1]);
@@ -74,13 +91,12 @@ pub fn encode(mut out: impl Write, w: usize, h: usize, rgb: &[u8]) -> io::Result
         block.extend((!n).to_le_bytes());
         block.extend(bytes);
         if last {
-            block.extend(adler(&data).to_be_bytes())
+            block.extend(adler(data).to_be_bytes())
         }
-        chunk(&mut out, b"IDAT", &block)?;
+        chunk(out, b"IDAT", &block)?;
         block.clear();
     }
-    chunk(&mut out, b"IEND", &[])?;
-    out.flush()
+    Ok(())
 }
 #[test]
 fn checksums() {
@@ -110,7 +126,7 @@ pub fn encode_photo(
     out: impl Write,
     (w, h): (usize, usize),
     rgb: &[u8],
-    photo: &crate::Photo,
+    photo: &crate::photos::Photo,
 ) -> io::Result<()> {
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -180,7 +196,7 @@ fn exported_photos_keep_transparency_and_word_precision() {
     let words = [1234, 1235, 1236, 256, 0, 65535, 0, 65535];
     for depth in [8, 16] {
         let mut out = vec![];
-        let mut photo = crate::Photo {
+        let mut photo = crate::photos::Photo {
             depth,
             alpha: vec![1, 255],
             ..Default::default()
@@ -195,4 +211,13 @@ fn exported_photos_keep_transparency_and_word_precision() {
             assert_eq!(decoded.frames[0], rgb);
         }
     }
+}
+
+#[test]
+fn stored_blocks_split_after_65535_bytes() {
+    let mut out = vec![];
+    write_blocks(&mut out, &vec![0; 65536]).unwrap();
+    assert_eq!(&out[8..15], &[120, 1, 0, 255, 255, 0, 0]);
+    let second = 8 + 7 + 65535 + 4;
+    assert_eq!(&out[second + 8..second + 13], &[1, 1, 0, 254, 255]);
 }

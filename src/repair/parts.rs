@@ -7,6 +7,8 @@ use crate::{
     index,
 };
 use std::ops::Range;
+mod search;
+use search::scan;
 /// How the packets of a track are recognised.
 pub enum Kind {
     /// Pictures of units with their length in front.
@@ -62,33 +64,39 @@ fn pcm_runs(packets: &[Packet]) -> Vec<(u64, u64)> {
     runs
 }
 
-pub fn part(t: Track, model: &[u8]) -> Option<Part> {
+fn units(t: &Track) -> Option<Kind> {
+    if frames::nal_size(t) != 4 {
+        return None;
+    }
+    let mut f = frames::Framer::new(&t.codec)?;
+    let base = f.prime(raw::sets(&t.codec, &t.private))?;
+    Some(Kind::Units(Box::new(f), vec![], base))
+}
+
+fn pcm_layout(t: &Track) -> Option<(Kind, u64, u64)> {
+    let f = t.pcm.as_ref()?;
+    let mut runs = pcm_runs(&t.packets);
+    // The final run can be partial or carry several frames of
+    // delayed audio. It does not tell us the interleaving grid.
+    let pcm_tail = runs.pop().map_or(0, |r| r.1);
+    let longest = runs.iter().map(|r| r.1).max().unwrap_or(0);
+    let grid = runs.iter().fold(0, |a, r| divisor(a, r.1)) as usize;
+    Some((
+        Kind::Pcm(f.stride, f.unit, grid.max(f.stride)),
+        longest,
+        pcm_tail,
+    ))
+}
+
+fn packet_kind(t: &Track) -> Option<(Kind, u64, u64)> {
     let sizes = || t.packets.iter().map(|p| p.size as usize);
-    let mut longest = 0;
-    let mut pcm_tail = 0;
-    let mut ids = vec![];
     let kind = match t.codec {
-        Codec::Avc | Codec::Hevc => {
-            ids = names(&t);
-            if frames::nal_size(&t) != 4 {
-                return None;
-            }
-            let mut f = frames::Framer::new(&t.codec)?;
-            let base = f.prime(raw::sets(&t.codec, &t.private))?;
-            Kind::Units(Box::new(f), vec![], base)
-        }
+        Codec::Avc | Codec::Hevc => units(t)?,
         Codec::Aac => Kind::Aac(Box::default(), aac::config(&t.private)?),
         Codec::Alac => Kind::Alac(alac::Info::new(&t.private)?),
         Codec::Mpa | Codec::Dolby | Codec::Dts => Kind::Frames,
         Codec::Pcm => {
-            let f = t.pcm.as_ref()?;
-            let mut runs = pcm_runs(&t.packets);
-            // The final run can be partial or carry several frames of
-            // delayed audio. It does not tell us the interleaving grid.
-            pcm_tail = runs.pop().map_or(0, |r| r.1);
-            longest = runs.iter().map(|r| r.1).max().unwrap_or(0);
-            let grid = runs.iter().fold(0, |a, r| divisor(a, r.1)) as usize;
-            Kind::Pcm(f.stride, f.unit, grid.max(f.stride))
+            return pcm_layout(t);
         }
         Codec::Jpeg => Kind::Jpeg,
         _ if t.tag.starts_with("ap4") || t.tag.starts_with("apc") => Kind::ProRes,
@@ -97,6 +105,16 @@ pub fn part(t: Track, model: &[u8]) -> Option<Part> {
             let n = sizes().next().filter(|&n| (1..=1 << 16).contains(&n))?;
             sizes().all(|v| v == n).then_some(Kind::Fixed(n))?
         }
+    };
+    Some((kind, 0, 0))
+}
+
+pub fn part(t: Track, model: &[u8]) -> Option<Part> {
+    let (kind, longest, pcm_tail) = packet_kind(&t)?;
+    let ids = if matches!(kind, Kind::Units(..)) {
+        names(&t)
+    } else {
+        vec![]
     };
     let mut steps: Vec<f32> = t.packets.iter().map(|p| p.length).collect();
     steps.sort_by(f32::total_cmp);
@@ -148,50 +166,47 @@ impl Part {
         }
         Some(())
     }
+    fn unit_extent(&mut self, b: &[u8]) -> Option<u64> {
+        if !frames::plausible(&self.track.codec, b) {
+            return None;
+        }
+        // Sound that looks like a slice mostly names another set.
+        let unit = &b[4..b.len().min(28)];
+        if let Some(id) = owner(&self.track.codec, unit)
+            && !self.ids.contains(&id)
+        {
+            if role(&self.track.codec, unit) != Role::Set {
+                return None;
+            }
+            self.ids.push(id)
+        }
+        Some(4 + number(&b[..4]))
+    }
+    fn frame_extent(&mut self, b: &[u8]) -> Option<u64> {
+        let (rate, n, _) = frames::sync(&self.track.codec, &mut None, b)?;
+        if rate != self.track.rate {
+            return None;
+        }
+        // Extensions follow the core.
+        Some(match self.track.codec {
+            Codec::Dts => crate::dts::whole(b)? as u64,
+            _ => n as u64,
+        })
+    }
     /// Bytes of the packet at `b`, which may show only its beginning.
     pub fn measure(&mut self, b: &[u8]) -> Option<u64> {
         let n = match &mut self.kind {
-            Kind::Units(..) => {
-                if !frames::plausible(&self.track.codec, b) {
-                    return None;
-                }
-                // Sound that looks like a slice mostly names another set.
-                let unit = &b[4..b.len().min(28)];
-                if let Some(id) = owner(&self.track.codec, unit)
-                    && !self.ids.contains(&id)
-                {
-                    if role(&self.track.codec, unit) != Role::Set {
-                        return None;
-                    }
-                    self.ids.push(id)
-                }
-                4 + number(&b[..4])
-            }
+            Kind::Units(..) => self.unit_extent(b)?,
             Kind::Aac(d, config) => d.extent(b, *config)? as u64,
             Kind::Alac(d) => d.extent(b)? as u64,
-            Kind::Frames => {
-                let (rate, n, _) = frames::sync(&self.track.codec, &mut None, b)?;
-                if rate != self.track.rate {
-                    return None;
-                }
-                // Extensions follow the core.
-                match self.track.codec {
-                    Codec::Dts => crate::dts::whole(b)? as u64,
-                    _ => n as u64,
-                }
-            }
+            Kind::Frames => self.frame_extent(b)?,
             Kind::ProRes => {
                 if b.get(4..8)? != b"icpf" {
                     return None;
                 }
                 number(&b[..4])
             }
-            Kind::Telemetry => {
-                if !b.starts_with(b"DEVC") {
-                    return None;
-                }
-                8 + (b[5] as u64 * number(b.get(6..8)?)).next_multiple_of(4)
-            }
+            Kind::Telemetry => telemetry_size(b)?,
             Kind::Fixed(n) => *n as u64,
             // These end where something else begins.
             Kind::Pcm(..) | Kind::Jpeg => return None,
@@ -378,176 +393,6 @@ pub fn collect(
     }
     Some(again)
 }
-fn scan(input: &mut Input, parts: &mut [Part], range: Range<u64>, found: &mut Found) -> Option<()> {
-    let Range { start, end } = range;
-    let mut pos = start;
-    let units = parts.iter().position(|p| matches!(p.kind, Kind::Units(..)));
-    let codec = units.map(|i| parts[i].track.codec.clone());
-    let marked = parts.iter().any(|p| !p.track.codec.audio());
-    let mut count = 0u64;
-    let mut begin = start;
-    // Packets since the last gap.
-    let mut row = 0;
-    if let Some(Kind::Units(framer, ..)) = units.map(|i| &mut parts[i].kind) {
-        framer.mark(f64::NAN, true)
-    }
-    'data: while pos < end {
-        count += 1;
-        if count % 1024 == 0 {
-            index::active()?
-        }
-        let head = input.peek(pos, HEAD).to_vec();
-        if let Some(n) = filler(&head) {
-            pos += n;
-            continue;
-        }
-        let mut choice = None;
-        for i in 0..parts.len() {
-            if matches!(parts[i].kind, Kind::Jpeg) && head.starts_with(&[255, 216, 255]) {
-                if let Some(e) = picture(input, pos, end) {
-                    choice = Some((i, e - pos));
-                    break;
-                }
-                continue;
-            }
-            let Some(n) = parts[i].measure(&head).filter(|n| pos + n <= end) else {
-                continue;
-            };
-            // What follows must make sense as well.
-            let next = match head.get(n as usize..) {
-                Some(b) if b.len() > HEAD / 2 => b.to_vec(),
-                _ => input.peek(pos + n, HEAD).to_vec(),
-            };
-            let marked = matches!(parts[i].kind, Kind::ProRes | Kind::Telemetry);
-            let known = marked
-                || next.len() < 8
-                || next[..8] == [0; 8]
-                || filler(&next).is_some()
-                || parts
-                    .iter_mut()
-                    .any(|p| p.distinct() && p.measure(&next).is_some())
-                || next.starts_with(&[255, 216, 255]);
-            // Random data that looks like a large unit contains others.
-            let mut inside = 0;
-            if Some(i) == units {
-                let place = |v: u64| found.known.partition_point(|&k| k <= v);
-                let first = place(pos);
-                inside = place(pos + n - 1) - first;
-                if inside > 0 && follows(input, parts, found.known[first], end) {
-                    continue;
-                }
-            }
-            if known {
-                choice = Some((i, n));
-                break;
-            }
-            let video = Some(i) == units && parts[i].picture(pos, &head);
-            if video && choice.is_none() && inside < 3 {
-                choice = Some((i, n))
-            }
-        }
-        if let Some((i, n)) = choice {
-            parts[i].add(pos, n, &head)?;
-            pos += n;
-            row += 1;
-            continue;
-        }
-        // The rest up to the next picture may be plain samples.
-        let blank = head.iter().all(|&v| v == 0);
-        let grid = parts.iter().find_map(|p| match p.kind {
-            Kind::Pcm(_, _, grid) => Some(grid as u64),
-            _ => None,
-        });
-        let next = match (&codec, grid) {
-            (Some(c), Some(grid)) if !blank => {
-                let mut at = pos + grid;
-                loop {
-                    if at >= end || at - pos > 1 << 22 {
-                        break None;
-                    }
-                    if at % 4096 < grid {
-                        index::active()?
-                    }
-                    let b = input.peek(at, HEAD);
-                    if certain(c, b) {
-                        break Some(at);
-                    }
-                    at += grid
-                }
-                .or_else(|| input.find(pos + 1, end, HEAD, |b| certain(c, b)))
-            }
-            (Some(c), _) => input.find(pos + 1, end, HEAD, |b| certain(c, b)),
-            (None, _) if marked => {
-                let prores = parts.iter().any(|p| matches!(p.kind, Kind::ProRes));
-                input.find(pos + 1, end, 16, |b| {
-                    if prores {
-                        b.get(4..8) == Some(b"icpf")
-                    } else {
-                        b.starts_with(&[255, 216, 255])
-                    }
-                })
-            }
-            _ if grid.is_some() => input.find(pos, end, 64, |b| b.starts_with(&[0; 64])),
-            _ => sound(input, parts, pos + 1, end),
-        };
-        index::active()?;
-        let mut next = next.unwrap_or(end);
-        // Data of a track that is not known may lie in front of the sound.
-        let steady = std::mem::take(&mut row) > 2;
-        let heard = parts.iter().any(|p| p.distinct() && p.track.codec.audio());
-        if codec.is_some() && steady && !blank && heard && found.misses < 6 {
-            // Few searches in vain are enough.
-            let limit = next.min(pos + (1 << 14));
-            match sound(input, parts, pos + 1, limit) {
-                Some(at) => {
-                    next = at;
-                    found.misses = 0
-                }
-                None => found.misses += 1,
-            }
-        }
-        for p in parts.iter_mut() {
-            if let Kind::Pcm(stride, _, grid) = p.kind
-                && !blank
-            {
-                // More than that is damaged data.
-                let limit = p.pcm_limit(marked, stride, next == end);
-                let stop = if next == end { limit } else { u64::MAX };
-                if next - pos > limit && next < end {
-                    break;
-                }
-                if grid > stride && (next - pos) % grid as u64 != 0 {
-                    found.doubts.push((pos, false))
-                }
-                // Padding would follow whole samples.
-                let last = next.min(pos.saturating_add(stop));
-                let mut at = pos;
-                while last - at >= stride as u64 {
-                    let n = ((last - at) / stride as u64).min((1 << 16) / stride as u64);
-                    p.add(at, n * stride as u64, &head)?;
-                    at += n * stride as u64
-                }
-                pos = next;
-                continue 'data;
-            }
-        }
-        found.lost += next - pos;
-        if found.gap(pos, next - pos, blank) {
-            if pos > begin {
-                found.runs.push(begin..pos)
-            }
-            begin = next;
-            if let Some(Kind::Units(framer, ..)) = units.map(|i| &mut parts[i].kind) {
-                framer.mark(f64::NAN, true)
-            }
-        }
-        pos = next
-    }
-    if end > begin {
-        found.runs.push(begin..end)
-    }
-    Some(())
-}
 /// Whether several packets follow each other from `pos` on.
 fn follows(input: &mut Input, parts: &mut [Part], mut pos: u64, end: u64) -> bool {
     (0..6).all(|_| {
@@ -559,22 +404,24 @@ fn follows(input: &mut Input, parts: &mut [Part], mut pos: u64, end: u64) -> boo
     })
 }
 /// The next place where several sound packets follow each other.
+fn sound_chain(parts: &mut [Part], b: &[u8]) -> bool {
+    parts.iter_mut().filter(|p| p.distinct()).any(|p| {
+        let mut at = 0;
+        (0..3).all(|_| {
+            let n = b.get(at..).and_then(|b| p.measure(b));
+            at += n.unwrap_or(0) as usize;
+            n.is_some()
+        })
+    })
+}
 fn sound(input: &mut Input, parts: &mut [Part], mut pos: u64, end: u64) -> Option<u64> {
     let mut tried = 0u32;
     while pos < end {
         index::active()?;
         let b = input.peek(pos, HEAD).to_vec();
         for i in 0..b.len().min(2048) {
-            for p in parts.iter_mut().filter(|p| p.distinct()) {
-                let mut at = i;
-                let chain = (0..3).all(|_| {
-                    let n = b.get(at..).and_then(|b| p.measure(b));
-                    at += n.unwrap_or(0) as usize;
-                    n.is_some()
-                });
-                if chain {
-                    return Some(pos + i as u64);
-                }
+            if sound_chain(parts, &b[i..]) {
+                return Some(pos + i as u64);
             }
         }
         // Long damage is searched in larger steps.
@@ -582,4 +429,20 @@ fn sound(input: &mut Input, parts: &mut [Part], mut pos: u64, end: u64) -> Optio
         pos += 2048 << (tried / 64).min(5)
     }
     None
+}
+
+fn telemetry_size(b: &[u8]) -> Option<u64> {
+    if !b.starts_with(b"DEVC") {
+        return None;
+    }
+    Some(8 + (*b.get(5)? as u64 * number(b.get(6..8)?)).next_multiple_of(4))
+}
+
+#[test]
+fn telemetry_requires_the_complete_header_before_counting_samples() {
+    let header = b"DEVCB\x03\x00\x03";
+    for n in 0..header.len() {
+        assert_eq!(telemetry_size(&header[..n]), None);
+    }
+    assert_eq!(telemetry_size(header), Some(20));
 }

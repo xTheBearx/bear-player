@@ -146,9 +146,9 @@ vectorized! {
                         let at = origin + half * 4 * step - start;
                         let l = limits[level as usize & 63];
                         if pass == 0 {
-                            vertical(data, at, stride, size, l, h.format.depth);
+                            vertical(data, (at,stride), (size,l), h.format.depth);
                         } else {
-                            horizontal(data, at, stride, size, l, h.format.depth);
+                            horizontal(data, (at,stride), (size,l), h.format.depth);
                         }
                     }
                 }
@@ -192,10 +192,9 @@ fn any(mask: L) -> bool {
 fn all(mask: L) -> bool {
     mask.iter().fold(-1, |a, b| a & b) == -1
 }
-/// Filter 8 lines of 8 samples on each side of an edge between s[7] and s[8].
-/// Returns how many samples on each side may have changed.
+
 #[inline(always)]
-fn smooth(s: &mut [L; 16], size: usize, l: Limits, depth: usize) -> usize {
+fn thresholds(s: &[L; 16], l: Limits) -> (L, L) {
     let [p3, p2, p1, p0, q0, q1, q2, q3] = [s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11]];
     let inner = spread(spread([0; 8], p1, p0), q1, q0);
     let near = spread(spread(inner, p2, p1), q2, q1);
@@ -206,9 +205,11 @@ fn smooth(s: &mut [L; 16], size: usize, l: Limits, depth: usize) -> usize {
         |a, b| a + b,
     );
     let on = zip(within(near, l.inner), within(across, l.outer), |a, b| a & b);
-    if !any(on) {
-        return 0;
-    }
+    (inner, on)
+}
+#[inline(always)]
+fn flat_masks(s: &[L; 16], size: usize, depth: usize, (inner, on): (L, L)) -> (L, L) {
+    let [p3, p2, p0, q0, q2, q3] = [s[4], s[5], s[7], s[8], s[10], s[11]];
     let one = 1 << (depth - 8);
     let mut flat = [0; 8];
     if size > 0 {
@@ -224,24 +225,41 @@ fn smooth(s: &mut [L; 16], size: usize, l: Limits, depth: usize) -> usize {
         }
         flat2 = zip(within(d, one), flat, |a, b| a & b);
     }
+
+    (flat, flat2)
+}
+#[inline(always)]
+fn narrow(s: &mut [L; 16], depth: usize, high: L, on: L) {
+    let [p1, p0, q0, q1] = [s[6], s[7], s[8], s[9]];
+    let low = -(1i16 << (depth - 1));
+    let clamp = |v: i16| v.clamp(low, -low - 1);
+    for i in 0..8 {
+        let [p1, p0, q0, q1] = [p1[i] + low, p0[i] + low, q0[i] + low, q1[i] + low];
+        // Zero where the samples next to the edge vary much.
+        let calm = high[i];
+        let f = clamp(p1 - q1) & !calm;
+        let f = clamp(f + 3 * (q0 - p0)) & on[i];
+        let (f1, f2) = (clamp(f + 4) >> 3, clamp(f + 3) >> 3);
+        let f3 = ((f1 + 1) >> 1) & calm;
+        s[6][i] = clamp(p1 + f3) - low;
+        s[7][i] = clamp(p0 + f2) - low;
+        s[8][i] = clamp(q0 - f1) - low;
+        s[9][i] = clamp(q1 - f3) - low;
+    }
+}
+/// Filter 8 lines of 8 samples on each side of an edge between s[7] and s[8].
+/// Returns how many samples on each side may have changed.
+#[inline(always)]
+fn smooth(s: &mut [L; 16], size: usize, l: Limits, depth: usize) -> usize {
+    let (inner, on) = thresholds(s, l);
+    if !any(on) {
+        return 0;
+    }
+
+    let (flat, flat2) = flat_masks(s, size, depth, (inner, on));
     let old = *s;
     if !all(flat) {
-        let low = -(1i16 << (depth - 1));
-        let clamp = |v: i16| v.clamp(low, -low - 1);
-        let high = within(inner, l.high);
-        for i in 0..8 {
-            let [p1, p0, q0, q1] = [p1[i] + low, p0[i] + low, q0[i] + low, q1[i] + low];
-            // Zero where the samples next to the edge vary much.
-            let calm = high[i];
-            let f = clamp(p1 - q1) & !calm;
-            let f = clamp(f + 3 * (q0 - p0)) & on[i];
-            let (f1, f2) = (clamp(f + 4) >> 3, clamp(f + 3) >> 3);
-            let f3 = ((f1 + 1) >> 1) & calm;
-            s[6][i] = clamp(p1 + f3) - low;
-            s[7][i] = clamp(p0 + f2) - low;
-            s[8][i] = clamp(q0 - f1) - low;
-            s[9][i] = clamp(q1 - f3) - low;
-        }
+        narrow(s, depth, within(inner, l.high), on);
     }
     if !any(flat) {
         return 2;
@@ -288,7 +306,12 @@ fn wide<const N: usize>(s: &mut [L; 16], old: &[L; 16], mask: L) {
     }
 }
 #[inline(always)]
-fn horizontal(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, depth: usize) {
+fn horizontal(
+    data: &mut [u16],
+    (at, stride): (usize, usize),
+    (size, l): (usize, Limits),
+    depth: usize,
+) {
     let reach = if size > 1 { 8 } else { 4 };
     let mut s = [[0; 8]; 16];
     for i in 8 - reach..8 + reach {
@@ -306,7 +329,12 @@ fn horizontal(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits
     }
 }
 #[inline(always)]
-fn vertical(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, depth: usize) {
+fn vertical(
+    data: &mut [u16],
+    (at, stride): (usize, usize),
+    (size, l): (usize, Limits),
+    depth: usize,
+) {
     let mut s = [[0; 8]; 16];
     if size < 2 {
         let data = &mut data[at - 4..];
@@ -320,6 +348,10 @@ fn vertical(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, 
     s[..8].copy_from_slice(&transpose(load(data, stride)));
     s[8..].copy_from_slice(&transpose(load(&data[8..], stride)));
     let n = smooth(&mut s, size, l, depth);
+    store_vertical(data, stride, &s, n)
+}
+#[inline(always)]
+fn store_vertical(data: &mut [u16], stride: usize, s: &[L; 16], n: usize) {
     if n > 3 {
         store(data, stride, transpose(s[..8].try_into().unwrap()));
         store(
@@ -333,5 +365,18 @@ fn vertical(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, 
             stride,
             transpose(s[4..12].try_into().unwrap()),
         );
+    }
+}
+
+#[test]
+fn smooth_filters_select_reach_at_each_depth() {
+    for depth in [8, 10, 12] {
+        let l = limits(0, depth)[20];
+        for (size, reach) in [(0, 2), (1, 3), (2, 7)] {
+            let mut samples = [[1i16 << (depth - 1); 8]; 16];
+            let old = samples;
+            assert_eq!(smooth(&mut samples, size, l, depth), reach);
+            assert_eq!(samples, old);
+        }
     }
 }

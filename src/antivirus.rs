@@ -61,6 +61,17 @@ fn clamscan(exe: &Path) -> Command {
     cmd
 }
 
+fn stop_scan(child: &mut std::process::Child, cancel: &AtomicBool) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    if cancel.load(Ordering::Relaxed) {
+        "Scan cancelled"
+    } else {
+        "Antivirus scan timed out"
+    }
+    .into()
+}
+
 fn run(mut cmd: Command, cancel: &AtomicBool, limit: Duration) -> Result<(), String> {
     let mut child = cmd
         .stdout(Stdio::null())
@@ -70,14 +81,7 @@ fn run(mut cmd: Command, cancel: &AtomicBool, limit: Duration) -> Result<(), Str
     let start = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) || start.elapsed() >= limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(if cancel.load(Ordering::Relaxed) {
-                "Scan cancelled"
-            } else {
-                "Antivirus scan timed out"
-            }
-            .into());
+            return Err(stop_scan(&mut child, cancel));
         }
         match child.try_wait() {
             Ok(Some(s)) if s.success() => return Ok(()),
@@ -107,62 +111,22 @@ pub fn checked_file(path: &Path, cancel: &AtomicBool) -> Result<File, String> {
     scan_file(path, cancel, scanner)
 }
 
-fn scan_file(
-    path: &Path,
-    cancel: &AtomicBool,
-    scanner: impl FnOnce() -> Result<Command, String>,
-) -> Result<File, String> {
-    #[cfg(windows)]
-    let path_buf = path.canonicalize().map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    let path = path_buf.as_path();
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-        // Defender takes a path. Keep the target open without write or
-        // delete sharing through both the scan and the worker's lifetime.
-        if !path.is_file() {
-            return Err("This is not an ordinary file".into());
-        }
-        File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(path)
-            .map_err(|e| format!("Cannot hold this file read-only for scanning: {e}"))?
-    };
-    #[cfg(not(windows))]
-    let mut file = bear_player::system::open(path).map_err(|e| e.to_string())?;
-
-    let before = file.metadata().map_err(|e| e.to_string())?;
-    if !before.is_file() {
+#[cfg(windows)]
+fn hold_target(path: &Path) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    // Defender takes a path. Keep the target open without write or
+    // delete sharing through both the scan and the worker's lifetime.
+    if !path.is_file() {
         return Err("This is not an ordinary file".into());
     }
-    #[cfg(not(windows))]
-    if before.len() > 2047 << 20 {
-        return Err("File exceeds the ClamAV scan limit. Playback blocked.".into());
-    }
-    let mut cmd = scanner()?;
-    #[cfg(windows)]
-    cmd.arg(path).stdin(Stdio::null());
-    #[cfg(not(windows))]
-    {
-        // clamscan accepts a single dash for stdin. Give it the same open
-        // file as the worker, even if the original path changes.
-        cmd.arg("-")
-            .stdin(file.try_clone().map_err(|e| e.to_string())?);
-    }
-    run(cmd, cancel, Duration::from_secs(180))?;
-    #[cfg(not(windows))]
-    {
-        use std::io::Seek;
-        // Duplicated descriptors share an offset. Reject a nominal success
-        // if the scanner left input unread, then restore the original cursor.
-        if file.stream_position().map_err(|e| e.to_string())? != before.len() {
-            return Err("Antivirus did not read the entire file. Playback blocked.".into());
-        }
-        file.rewind().map_err(|e| e.to_string())?;
-    }
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|e| format!("Cannot hold this file read-only for scanning: {e}"))
+}
+fn check_scan_target(path: &Path, before: &std::fs::Metadata) -> Result<(), String> {
     let after = path.metadata().map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -183,6 +147,59 @@ fn scan_file(
     {
         return Err("File changed during scan. Open it again.".into());
     }
+    Ok(())
+}
+fn scan_command(mut cmd: Command, _file: &File, _path: &Path) -> Result<Command, String> {
+    #[cfg(windows)]
+    cmd.arg(_path).stdin(Stdio::null());
+    #[cfg(not(windows))]
+    {
+        // clamscan accepts a single dash for stdin. Give it the same open
+        // file as the worker, even if the original path changes.
+        cmd.arg("-")
+            .stdin(_file.try_clone().map_err(|e| e.to_string())?);
+    }
+    Ok(cmd)
+}
+
+#[cfg(not(windows))]
+fn rewind_scanned(file: &mut File, expected: u64) -> Result<(), String> {
+    use std::io::Seek;
+    // Duplicated descriptors share an offset. Reject a nominal success
+    // if the scanner left input unread, then restore the original cursor.
+    if file.stream_position().map_err(|e| e.to_string())? != expected {
+        return Err("Antivirus did not read the entire file. Playback blocked.".into());
+    }
+    file.rewind().map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn scan_file(
+    path: &Path,
+    cancel: &AtomicBool,
+    scanner: impl FnOnce() -> Result<Command, String>,
+) -> Result<File, String> {
+    #[cfg(windows)]
+    let path_buf = path.canonicalize().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let path = path_buf.as_path();
+    #[cfg(windows)]
+    let file = hold_target(path)?;
+    #[cfg(not(windows))]
+    let mut file = bear_player::system::open(path).map_err(|e| e.to_string())?;
+
+    let before = file.metadata().map_err(|e| e.to_string())?;
+    if !before.is_file() {
+        return Err("This is not an ordinary file".into());
+    }
+    #[cfg(not(windows))]
+    if before.len() > 2047 << 20 {
+        return Err("File exceeds the ClamAV scan limit. Playback blocked.".into());
+    }
+    let cmd = scan_command(scanner()?, &file, path)?;
+    run(cmd, cancel, Duration::from_secs(180))?;
+    #[cfg(not(windows))]
+    rewind_scanned(&mut file, before.len())?;
+    check_scan_target(path, &before)?;
     Ok(file)
 }
 

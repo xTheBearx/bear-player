@@ -176,11 +176,16 @@ pub fn set_decoder_input(path: std::path::PathBuf, file: File) -> std::io::Resul
         .map_err(|_| std::io::Error::other("Decoder already initialized"))
 }
 
+/// Read-only media handle with an independent logical cursor. In a decoder with
+/// a configured input, access is restricted to that input.
 pub struct MediaFile {
     file: File,
     cursor: u64,
 }
 impl MediaFile {
+    /// Start at byte zero. Clone the configured decoder handle for its matching
+    /// path or open the path normally when no input is configured. Other paths
+    /// in a restricted decoder return permission denied.
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let file = match INPUT.get() {
             Some((allowed, file)) if allowed == path => file.try_clone()?,
@@ -189,6 +194,7 @@ impl MediaFile {
         };
         Ok(Self { file, cursor: 0 })
     }
+    /// Query metadata on the open handle, propagating file system errors.
     pub fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
         self.file.metadata()
     }

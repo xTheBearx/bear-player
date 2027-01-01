@@ -15,8 +15,8 @@ pub struct Place {
     /// Width and height of the coded picture.
     pub limits: [usize; 2],
 }
-/// Predict one transform block.
-pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
+
+fn edges(p: &Plane<Writer<u16>>, at: Place, depth: usize) -> [u16; 98] {
     let Place { x, y, n, .. } = at;
     let mid = 1u16 << (depth - 1);
     // The left column from the bottom up, the corner and the row above.
@@ -39,6 +39,15 @@ pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
     } else {
         edge[..32].fill(mid + 1);
     }
+
+    edge
+}
+/// Predict one transform block.
+pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
+    let Place { x, y, n, .. } = at;
+
+    let edge = edges(p, at, depth);
+    let stride = p.stride;
     let out = p.from(x, y);
     match n {
         4 => fill::<4>(out, stride, &edge, mode, [y > 0, at.left], depth),
@@ -64,7 +73,7 @@ vectorized! {
         // Averages of two and three samples along the edge.
         let mut two = [0u16; 97];
         let mut three = [0u16; 97];
-        if mode >= 3 && mode < 9 {
+        if (3..9).contains(&mode) {
             let from = 32 - N;
             let to = 33 + 2 * N;
             for i in from..to {
@@ -74,7 +83,7 @@ vectorized! {
                 three[i] = blur(edge[i - 1], edge[i], edge[i + 1]);
             }
         }
-        let lines = out.chunks_mut(stride).take(N).enumerate();
+        let lines = out.chunks_mut(stride).take(N);
         match mode {
             0 => {
                 let up: u32 = above[..N].iter().map(|&v| v as u32).sum();
@@ -86,35 +95,35 @@ vectorized! {
                     [false, true] => (side + n / 2) / n,
                     _ => 1 << (depth - 1),
                 };
-                for (_, o) in lines {
+                for o in lines {
                     o[..N].fill(v as u16);
                 }
             }
             1 => {
-                for (_, o) in lines {
+                for o in lines {
                     o[..N].copy_from_slice(&above[..N]);
                 }
             }
             2 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     o[..N].fill(left(i));
                 }
             }
             // Down and left from the row above.
             3 => {
                 three[32 + 2 * N] = above[2 * N - 1];
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     o[..N].copy_from_slice(&three[34 + i..][..N]);
                 }
             }
             // Down and right.
             4 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     o[..N].copy_from_slice(&three[32 - i..][..N]);
                 }
             }
             5 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     let from = if i % 2 == 0 { &two } else { &three };
                     // The first samples come from the left column.
                     let k = i / 2;
@@ -126,7 +135,7 @@ vectorized! {
                 }
             }
             6 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     for j in 0..N {
                         o[j] = if j > 2 * i + 1 {
                             three[31 + j - 2 * i]
@@ -140,10 +149,10 @@ vectorized! {
             }
             7 => {
                 let last = left(N - 1);
-                for (i, o) in lines {
-                    for j in 0..N {
+                for (i, o) in lines.enumerate() {
+                    for (j,value) in o[..N].iter_mut().enumerate() {
                         let k = i + j / 2;
-                        o[j] = if k >= N - 1 {
+                        *value = if k >= N - 1 {
                             last
                         } else if j % 2 == 0 {
                             two[30 - k]
@@ -156,7 +165,7 @@ vectorized! {
                 }
             }
             8 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     let k = i / 2;
                     if i % 2 == 0 {
                         o[..N].copy_from_slice(&two[33 + k..][..N]);
@@ -167,7 +176,7 @@ vectorized! {
             }
             _ => {
                 let max = (1i32 << depth) - 1;
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     let d = left(i) as i32 - edge[32] as i32;
                     for (o, &a) in o[..N].iter_mut().zip(&above[..N]) {
                         *o = (a as i32 + d).clamp(0, max) as u16;

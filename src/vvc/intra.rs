@@ -1,31 +1,14 @@
 // Prediction from neighbouring samples, H.266 8.4.5.2.
-use super::tables::*;
+mod border;
+pub use border::Border;
+use border::LONG;
+
 pub const PLANAR: i32 = 0;
 pub const DC: i32 = 1;
 pub const ACROSS: i32 = 18;
 pub const DOWN: i32 = 50;
 /// Chroma predicted from luma with both, the left or the top neighbours.
 pub const LINEAR: i32 = 81;
-/// Longest row of neighbours: two blocks, reference lines and what wide
-/// angles read past the end.
-const LONG: usize = 208;
-/// Neighbours of a block. Both rows start with the corner and those of
-/// reference line `line` with samples beyond it.
-#[derive(Clone)]
-pub struct Border {
-    pub left: [u16; LONG],
-    pub top: [u16; LONG],
-    pub line: usize,
-}
-impl Default for Border {
-    fn default() -> Self {
-        Self {
-            left: [0; LONG],
-            top: [0; LONG],
-            line: 0,
-        }
-    }
-}
 fn smooth(row: &mut [u16; LONG], n: usize, before: u16) {
     let mut last = before as u32;
     for i in 0..n {
@@ -112,9 +95,8 @@ fn corner_weight(i: usize, scale: usize) -> i32 {
     let n = (i << 1) >> scale;
     if n > 5 { 0 } else { 32 >> n }
 }
-pub fn predict(b: &mut Border, s: &Shape, out: &mut [u16], stride: usize) {
+fn smooth_border(b: &mut Border, s: &Shape) -> bool {
     let (w, h) = (s.w, s.h);
-    let (lw, lh) = (w.ilog2() as usize, h.ilog2() as usize);
     let whole = matches!(
         s.mode,
         0 | -14 | -12 | -10 | -6 | 2 | 34 | 66 | 72 | 76 | 78 | 80
@@ -124,49 +106,54 @@ pub fn predict(b: &mut Border, s: &Shape, out: &mut [u16], stride: usize) {
         smooth(&mut b.left, 2 * h, c);
         smooth(&mut b.top, 2 * w, a)
     }
+    whole
+}
+pub fn predict(b: &mut Border, s: &Shape, out: &mut [u16], stride: usize) {
+    let (w, h) = (s.w, s.h);
+    let (lw, lh) = (w.ilog2() as usize, h.ilog2() as usize);
+    let whole = smooth_border(b, s);
     let near = w >= 4 && h >= 4 && b.line == 0 && !s.delta;
-    match s.mode {
-        PLANAR | DC => {
-            if s.mode == PLANAR {
-                planar(b, (w, h), out, stride)
-            } else {
-                average(b, (w, h), out, stride)
-            }
-            if near {
-                bend(b, (w, h), (lw + lh - 2) >> 2, out, stride)
+    if matches!(s.mode, PLANAR | DC) {
+        if s.mode == PLANAR {
+            planar(b, (w, h), out, stride)
+        } else {
+            average(b, (w, h), out, stride)
+        }
+        if near {
+            bend(b, (w, h), (lw + lh - 2) >> 2, out, stride)
+        }
+        return;
+    }
+    let a = angle(b, s, (lw, lh), (whole, near));
+    if s.mode < 34 {
+        // Predict the mirrored block and turn it.
+        let mut t = [0u16; 64 * 64];
+        angular(&b.left, &b.top, (h, w), a, &mut t, h);
+        for (y, row) in out.chunks_mut(stride).take(h).enumerate() {
+            for (x, v) in row[..w].iter_mut().enumerate() {
+                *v = t[x * h + y]
             }
         }
-        _ => {
-            let across = s.mode < 34;
-            let turn = match s.mode {
-                ..0 => 16 - s.mode,
-                0..34 => 18 - s.mode,
-                _ => s.mode - 50,
-            };
-            let least = [24, 14, 2, 0, 0][((lw + lh) >> 1).clamp(2, 6) - 2];
-            let far = (s.mode - DOWN).abs().min((s.mode - ACROSS).abs());
-            let soft = !whole && b.line == 0 && !s.part && far > least;
-            let a = Angular {
-                turn,
-                soft,
-                luma: s.luma,
-                near,
-                top: (1 << s.depth) - 1,
-                line: b.line,
-            };
-            if across {
-                // Predict the mirrored block and turn it.
-                let mut t = [0u16; 64 * 64];
-                angular(&b.left, &b.top, (h, w), a, &mut t, h);
-                for (y, row) in out.chunks_mut(stride).take(h).enumerate() {
-                    for (x, v) in row[..w].iter_mut().enumerate() {
-                        *v = t[x * h + y]
-                    }
-                }
-            } else {
-                angular(&b.top, &b.left, (w, h), a, out, stride)
-            }
-        }
+    } else {
+        angular(&b.top, &b.left, (w, h), a, out, stride)
+    }
+}
+fn angle(b: &Border, s: &Shape, (lw, lh): (usize, usize), (whole, near): (bool, bool)) -> Angular {
+    let turn = match s.mode {
+        ..0 => 16 - s.mode,
+        0..34 => 18 - s.mode,
+        _ => s.mode - 50,
+    };
+    let least = [24, 14, 2, 0, 0][((lw + lh) >> 1).clamp(2, 6) - 2];
+    let far = (s.mode - DOWN).abs().min((s.mode - ACROSS).abs());
+    let soft = !whole && b.line == 0 && !s.part && far > least;
+    Angular {
+        turn,
+        soft,
+        luma: s.luma,
+        near,
+        top: (1 << s.depth) - 1,
+        line: b.line,
     }
 }
 #[derive(Clone, Copy)]
@@ -313,98 +300,35 @@ wide! {
         }
     }
 }
-/// Matrix based prediction from a few averages of the border.
-pub fn matrix(
-    b: &Border,
-    (w, h): (usize, usize),
-    (mode, turned): (usize, bool),
-    depth: usize,
-    out: &mut [u16],
-    stride: usize,
-) {
-    let class = match (w, h) {
-        (4, 4) => 0,
-        (4, _) | (_, 4) | (8, 8) => 1,
-        _ => 2,
-    };
-    let few = if class == 0 { 2 } else { 4 };
-    let size = if class == 2 { 8 } else { 4 };
-    let reduce = |row: &[u16], out: &mut [i32]| {
-        let n = row.len() / few;
-        for (d, s) in out.iter_mut().zip(row.chunks_exact(n)) {
-            let sum: i32 = s.iter().map(|&v| v as i32).sum();
-            *d = (sum + (n as i32 >> 1)) >> n.ilog2()
-        }
-    };
-    let mut input = [0; 8];
-    let (first, second) = input.split_at_mut(few);
-    let (top, left) = (&b.top[1..=w], &b.left[1..=h]);
-    reduce(if turned { left } else { top }, first);
-    reduce(if turned { top } else { left }, &mut second[..few]);
-    let base = input[0];
-    let count = 2 * few - (class == 2) as usize;
-    if class == 2 {
-        for i in 0..7 {
-            input[i] = input[i + 1] - base
-        }
-    } else {
-        input[0] = (1 << (depth - 1)) - base;
-        for v in &mut input[1..count] {
-            *v -= base
-        }
-    }
-    let offset = 32 - 32 * input[..count].iter().sum::<i32>();
-    let most = (1 << depth) - 1;
-    let mut small = [0i32; 64];
-    for (i, d) in small[..size * size].iter_mut().enumerate() {
-        let row: &[u8] = match class {
-            0 => &MIP_SMALL[mode][i],
-            1 => &MIP_MIDDLE[mode][i],
-            _ => &MIP_LARGE[mode][i],
-        };
-        let sum: i32 = row.iter().zip(&input).map(|(&m, &v)| m as i32 * v).sum();
-        *d = (((sum + offset) >> 6) + base).clamp(0, most)
-    }
-    if turned {
-        for y in 0..size {
-            for x in 0..y {
-                small.swap(y * size + x, x * size + y)
-            }
-        }
-    }
-    // Lines between known samples, first across and then down.
-    let (across, down) = (w / size, h / size);
-    for y in 0..size {
-        let line = (y + 1) * down - 1;
-        let mut before = b.left[line + 1] as i32;
-        for x in 0..size {
-            let v = small[y * size + x];
-            for i in 1..=across {
-                let sum = (across - i) as i32 * before + i as i32 * v;
-                out[line * stride + x * across + i - 1] =
-                    ((sum + across as i32 / 2) >> across.ilog2()) as u16
-            }
-            before = v
-        }
-    }
-    if down > 1 {
-        for x in 0..w {
-            let mut before = b.top[x + 1] as i32;
-            for y in 0..size {
-                let v = out[((y + 1) * down - 1) * stride + x] as i32;
-                for i in 1..down {
-                    let sum = (down - i) as i32 * before + i as i32 * v;
-                    out[(y * down + i - 1) * stride + x] =
-                        ((sum + down as i32 / 2) >> down.ilog2()) as u16
-                }
-                before = v
-            }
-        }
-    }
-}
+mod matrix;
+pub use matrix::matrix;
 /// Line through pairs of luma and chroma samples: slope, shift and offset.
 /// There are two or four pairs.
 pub fn fit(pairs: &[[i32; 2]]) -> [i32; 3] {
+    let (dark, bright, first, last) = endpoints(pairs);
+    let diff = bright - dark;
+    if diff <= 0 {
+        return [0, 0, first];
+    }
+    const DIVIDE: [i32; 16] = [0, 7, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 0];
+    let rise = last - first;
+    let mut x = diff.ilog2() as i32;
+    let part = ((diff << 4) >> x) & 15;
+    x += (part != 0) as i32;
+    let y = if rise == 0 {
+        0
+    } else {
+        rise.unsigned_abs().ilog2() as i32 + 1
+    };
+    let half = if y > 0 { 1 << (y - 1) } else { 0 };
+    let mut a = (rise * (DIVIDE[part as usize] | 8) + half) >> y;
+    let k = (3 + x - y).max(1);
+    if 3 + x - y < 1 {
+        a = a.signum() * 15
+    }
+    [a, k, first - ((a * dark) >> k)]
+}
+fn endpoints(pairs: &[[i32; 2]]) -> (i32, i32, i32, i32) {
     let mut p = [[0; 2]; 4];
     match *pairs {
         [a, b] => p = [b, a, b, a],
@@ -427,27 +351,7 @@ pub fn fit(pairs: &[[i32; 2]]) -> [i32; 3] {
     let mean = |i: [usize; 2], k: usize| (p[i[0]][k] + p[i[1]][k] + 1) >> 1;
     let (dark, bright) = (mean(low, 0), mean(high, 0));
     let (first, last) = (mean(low, 1), mean(high, 1));
-    let diff = bright - dark;
-    if diff <= 0 {
-        return [0, 0, first];
-    }
-    const DIVIDE: [i32; 16] = [0, 7, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 0];
-    let rise = last - first;
-    let mut x = diff.ilog2() as i32;
-    let part = ((diff << 4) >> x) & 15;
-    x += (part != 0) as i32;
-    let y = if rise == 0 {
-        0
-    } else {
-        rise.unsigned_abs().ilog2() as i32 + 1
-    };
-    let half = if y > 0 { 1 << (y - 1) } else { 0 };
-    let mut a = (rise * (DIVIDE[part as usize] | 8) + half) >> y;
-    let k = (3 + x - y).max(1);
-    if 3 + x - y < 1 {
-        a = a.signum() * 15
-    }
-    [a, k, first - ((a * dark) >> k)]
+    (dark, bright, first, last)
 }
 /// Mode of chroma blocks with twice the vertical resolution.
 pub const STRETCHED: [u8; 67] = [

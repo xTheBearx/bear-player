@@ -4,6 +4,14 @@ use super::*;
 use bear_player::Photo;
 use photo::View;
 
+pub(super) fn rotated_size<T>(turns: usize, (w, h): (T, T)) -> (T, T) {
+    if turns.is_multiple_of(2) {
+        (w, h)
+    } else {
+        (h, w)
+    }
+}
+
 /// Composite native samples before rounding to the SDL display precision.
 fn blend(p: &Photo, (i, w): (usize, usize), v: View, rgb: [u8; 3]) -> [u8; 3] {
     let bg = v.shade(i, w);
@@ -22,14 +30,14 @@ fn blend(p: &Photo, (i, w): (usize, usize), v: View, rgb: [u8; 3]) -> [u8; 3] {
 
 impl Picture {
     pub(crate) fn reveal(&mut self, i: usize, m: &Playback, raw: &[u8]) {
-        self.photo.active = m.still || m.photo.is_some();
-        let photo = m.photo.as_ref().filter(|v| !v.alpha.is_empty());
+        self.photo.active = m.source.still || m.output.photo.is_some();
+        let photo = m.output.photo.as_ref().filter(|v| !v.alpha.is_empty());
         let frame = if self.photo.active {
-            m.shown.unwrap_or(i)
+            m.output.shown.unwrap_or(i)
         } else {
             i
         };
-        self.render(frame, (m.w, m.h), raw, photo);
+        self.render(frame, (m.source.w, m.source.h), raw, photo);
     }
 
     pub(super) fn render(
@@ -48,11 +56,7 @@ impl Picture {
             return;
         }
         let (cw, ch) = self.window(w, h);
-        let (dw, dh) = if self.turns % 2 == 0 {
-            (cw, ch)
-        } else {
-            (ch, cw)
-        };
+        let (dw, dh) = rotated_size(self.turns, (cw, ch));
         self.width = dw;
         self.height = dh;
         self.pixels.resize(dw * dh * 3, 0);
@@ -158,5 +162,15 @@ mod tests {
         view.select_background(1);
         let rgb = blend(&image, (0, 1), view, [255, 1, 0]);
         assert_eq!(rgb, [128, 0, 0]);
+    }
+}
+
+#[test]
+fn quarter_turns_swap_screen_axes_without_rounding() {
+    for turns in [0, 2] {
+        assert_eq!(rotated_size(turns, (8, 5)), (8, 5));
+    }
+    for turns in [1, 3] {
+        assert_eq!(rotated_size(turns, (8.5, 5.5)), (5.5, 8.5));
     }
 }

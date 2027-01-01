@@ -2,7 +2,7 @@
 // alone, and tables for packets at new places.
 use super::parts::{Kind, Part};
 use crate::{
-    be,
+    binary::be,
     bits::Writer,
     containers::{atom, atoms},
 };
@@ -56,79 +56,10 @@ pub fn describe(part: &Part, places: &[(u64, u32)], movie: u64) -> Option<Vec<u8
     let info = atom(media, b"minf")?;
     let head = atom(media, b"mdhd")?;
     let scale = be(head, if *head.first()? == 1 { 20 } else { 12 })? as f64;
-    let packets = &part.track.packets;
-    let ticks = |t: f64| (t * scale).round() as i64;
-    let pcm = match part.kind {
-        Kind::Pcm(stride, unit, _) => Some((stride, unit)),
-        _ => part.track.pcm.as_ref().map(|f| (f.stride, f.unit)),
-    };
-    // Decoding times are the display times in ascending order.
-    let mut decode: Vec<i64> = packets.iter().map(|p| ticks(p.time)).collect();
-    decode.sort();
-    let end = ticks(part.seconds()).max(decode.last()? + 1);
-    let shift: Vec<i64> = packets
-        .iter()
-        .zip(&decode)
-        .map(|(p, d)| ticks(p.time) - d)
-        .collect();
-    let early = -shift.iter().min()?;
-    let count = packets.len() as u32;
-    let mut tables = boxed(b"stsd", &[atom(atom(info, b"stbl")?, b"stsd")?]);
-    if let Some((stride, unit)) = pcm {
-        // Every sample frame counts as one packet.
-        let frames = |n: u32| n / stride as u32 * unit as u32;
-        let total: u32 = places.iter().map(|p| frames(p.1)).sum();
-        let step = scale as i64 / part.track.rate.max(1) as i64;
-        tables.extend(boxed(b"stts", &[&list([0, 1, total, step.max(1) as u32])]));
-        let old = atom(atom(info, b"stbl")?, b"stsz").and_then(|b| be(b, 4));
-        let size = old.filter(|&n| n > 0).unwrap_or(stride / unit);
-        tables.extend(boxed(b"stsz", &[&list([0, size as u32, total])]));
-        let chunks: Vec<u32> = places
-            .iter()
-            .enumerate()
-            .flat_map(|(i, p)| [i as u32 + 1, frames(p.1), 1])
-            .collect();
-        tables.extend(boxed(
-            b"stsc",
-            &[&list([0, places.len() as u32]), &list(chunks)],
-        ))
-    } else {
-        let next = decode.iter().skip(1).chain([&end]);
-        let steps = decode.iter().zip(next).map(|(a, b)| (b - a).max(0));
-        tables.extend(boxed(b"stts", &[&runs(steps)]));
-        if shift.iter().any(|&s| s != 0) {
-            tables.extend(boxed(b"ctts", &[&runs(shift.iter().map(|s| s + early))]))
-        }
-        if part.track.codec.video() && packets.iter().any(|p| !p.key) {
-            let keys: Vec<u32> = (1..)
-                .zip(packets)
-                .filter(|p| p.1.key)
-                .map(|p| p.0)
-                .collect();
-            tables.extend(boxed(
-                b"stss",
-                &[&list([0, keys.len() as u32]), &list(keys)],
-            ))
-        }
-        tables.extend(boxed(
-            b"stsz",
-            &[&list([0, 0, count]), &list(places.iter().map(|p| p.1))],
-        ));
-        tables.extend(boxed(b"stsc", &[&list([0, 1, 1, 1, 1])]))
-    }
-    let offsets: Vec<u8> = places.iter().flat_map(|p| p.0.to_be_bytes()).collect();
-    tables.extend(boxed(b"co64", &[&list([0, places.len() as u32]), &offsets]));
-    // Everything apart from the tables stays as it is in the model.
-    let mut inner = vec![];
-    for (kind, data) in atoms(info).filter(|(k, _)| *k != b"stbl") {
-        inner.extend(boxed(kind.try_into().ok()?, &[data]))
-    }
-    inner.extend(boxed(b"stbl", &[&tables]));
-    let mut body = boxed(b"mdhd", &[&header(head, 4, end as u64)?]);
-    for (kind, data) in atoms(media).filter(|(k, _)| !matches!(*k, b"mdhd" | b"minf")) {
-        body.extend(boxed(kind.try_into().ok()?, &[data]))
-    }
-    body.extend(boxed(b"minf", &[&inner]));
+    let timing = Timing::new(part, scale)?;
+    let tables = sample_tables(part, places, atom(info, b"stbl")?, &timing)?;
+    let body = media_box(media, info, &tables, timing.end as u64)?;
+    let early = timing.early;
     let length = (part.seconds() * movie as f64) as u64;
     let mut out = boxed(b"tkhd", &[&header(atom(model, b"tkhd")?, 8, length)?]);
     if early > 0 {
@@ -137,6 +68,148 @@ pub fn describe(part: &Part, places: &[(u64, u32)], movie: u64) -> Option<Vec<u8
     }
     out.extend(boxed(b"mdia", &[&body]));
     Some(boxed(b"trak", &[&out]))
+}
+
+struct Timing {
+    scale: f64,
+    decode: Vec<i64>,
+    end: i64,
+    shift: Vec<i64>,
+    early: i64,
+}
+
+impl Timing {
+    fn append_steps(&self, tables: &mut Vec<u8>) {
+        let Timing {
+            decode,
+            end,
+            shift,
+            early,
+            ..
+        } = self;
+        let next = decode.iter().skip(1).chain([end]);
+        let steps = decode.iter().zip(next).map(|(a, b)| (b - a).max(0));
+        tables.extend(boxed(b"stts", &[&runs(steps)]));
+        if shift.iter().any(|&s| s != 0) {
+            tables.extend(boxed(b"ctts", &[&runs(shift.iter().map(|s| s + early))]))
+        }
+    }
+
+    fn new(part: &Part, scale: f64) -> Option<Self> {
+        let packets = &part.track.packets;
+        let ticks = |t: f64| (t * scale).round() as i64;
+        // Decoding times are the display times in ascending order.
+        let mut decode: Vec<i64> = packets.iter().map(|p| ticks(p.time)).collect();
+        decode.sort();
+        let end = ticks(part.seconds()).max(decode.last()? + 1);
+        let shift: Vec<i64> = packets
+            .iter()
+            .zip(&decode)
+            .map(|(p, d)| ticks(p.time) - d)
+            .collect();
+        let early = -shift.iter().min()?;
+        Some(Self {
+            scale,
+            decode,
+            end,
+            shift,
+            early,
+        })
+    }
+}
+
+fn sample_tables(
+    part: &Part,
+    places: &[(u64, u32)],
+    table: &[u8],
+    timing: &Timing,
+) -> Option<Vec<u8>> {
+    let pcm = match part.kind {
+        Kind::Pcm(stride, unit, _) => Some((stride, unit)),
+        _ => part.track.pcm.as_ref().map(|f| (f.stride, f.unit)),
+    };
+    let mut tables = boxed(b"stsd", &[atom(table, b"stsd")?]);
+    if let Some(layout) = pcm {
+        let step = timing.scale as i64 / part.track.rate.max(1) as i64;
+        tables.extend(pcm_tables(places, table, layout, step)?);
+    } else {
+        tables.extend(packet_tables(part, places, timing));
+    }
+    let offsets: Vec<u8> = places.iter().flat_map(|p| p.0.to_be_bytes()).collect();
+    tables.extend(boxed(b"co64", &[&list([0, places.len() as u32]), &offsets]));
+    Some(tables)
+}
+
+fn pcm_tables(
+    places: &[(u64, u32)],
+    table: &[u8],
+    (stride, unit): (usize, usize),
+    step: i64,
+) -> Option<Vec<u8>> {
+    let mut tables = vec![];
+    if stride == 0 || unit == 0 {
+        return None;
+    }
+    let divisor = u32::try_from(stride).ok()?;
+    let units = u32::try_from(unit).ok()?;
+    let frames = |n: u32| (n / divisor).checked_mul(units);
+    let mut chunks = vec![];
+    let mut total = 0u32;
+    for (i, &(_, bytes)) in places.iter().enumerate() {
+        let n = frames(bytes)?;
+        total = total.checked_add(n)?;
+        chunks.extend([i as u32 + 1, n, 1]);
+    }
+    tables.extend(boxed(b"stts", &[&list([0, 1, total, step.max(1) as u32])]));
+    let old = atom(table, b"stsz").and_then(|b| be(b, 4));
+    let size = old.filter(|&n| n > 0).unwrap_or(stride / unit);
+    tables.extend(boxed(b"stsz", &[&list([0, size as u32, total])]));
+    tables.extend(boxed(
+        b"stsc",
+        &[&list([0, places.len() as u32]), &list(chunks)],
+    ));
+    Some(tables)
+}
+
+fn packet_tables(part: &Part, places: &[(u64, u32)], timing: &Timing) -> Vec<u8> {
+    let mut tables = vec![];
+    let packets = &part.track.packets;
+    let count = packets.len() as u32;
+    timing.append_steps(&mut tables);
+    if part.track.codec.video() && packets.iter().any(|p| !p.key) {
+        let keys: Vec<u32> = (1..)
+            .zip(packets)
+            .filter(|p| p.1.key)
+            .map(|p| p.0)
+            .collect();
+        tables.extend(boxed(
+            b"stss",
+            &[&list([0, keys.len() as u32]), &list(keys)],
+        ))
+    }
+    tables.extend(boxed(
+        b"stsz",
+        &[&list([0, 0, count]), &list(places.iter().map(|p| p.1))],
+    ));
+    tables.extend(boxed(b"stsc", &[&list([0, 1, 1, 1, 1])]));
+
+    tables
+}
+
+fn media_box(media: &[u8], info: &[u8], tables: &[u8], end: u64) -> Option<Vec<u8>> {
+    let head = atom(media, b"mdhd")?;
+    // Everything apart from the tables stays as it is in the model.
+    let mut inner = vec![];
+    for (kind, data) in atoms(info).filter(|(k, _)| *k != b"stbl") {
+        inner.extend(boxed(kind.try_into().ok()?, &[data]))
+    }
+    inner.extend(boxed(b"stbl", &[tables]));
+    let mut body = boxed(b"mdhd", &[&header(head, 4, end)?]);
+    for (kind, data) in atoms(media).filter(|(k, _)| !matches!(*k, b"mdhd" | b"minf")) {
+        body.extend(boxed(kind.try_into().ok()?, &[data]))
+    }
+    body.extend(boxed(b"minf", &[&inner]));
+    Some(body)
 }
 
 /// Movie header for a file without a model.
@@ -162,19 +235,7 @@ fn track(kind: &[u8; 4], scale: usize, size: [usize; 2], entry: Vec<u8>) -> Vec<
     ];
     let name: &[u8] = if sound { b"Sound\0" } else { b"Video\0" };
     let kinds = [&[0; 8], &kind[..], &[0; 12], name].concat();
-    let special = if sound {
-        boxed(b"smhd", &[&[0; 8]])
-    } else {
-        boxed(b"vmhd", &[&[0, 0, 0, 1], &[0; 8]])
-    };
-    let place = boxed(b"dref", &[&list([0, 1]), &boxed(b"url ", &[&list([1])])]);
-    let table = boxed(b"stsd", &[&list([0, 1]), &entry]);
-    let info = [
-        special,
-        boxed(b"dinf", &[&place]),
-        boxed(b"stbl", &[&table]),
-    ]
-    .concat();
+    let info = track_info(sound, entry);
     let media = [
         // The language is not known.
         boxed(b"mdhd", &[&list([0, 0, 0, scale as u32, 0, 0x55c40000])]),
@@ -183,6 +244,21 @@ fn track(kind: &[u8; 4], scale: usize, size: [usize; 2], entry: Vec<u8>) -> Vec<
     ]
     .concat();
     [boxed(b"tkhd", &[&head.concat()]), boxed(b"mdia", &[&media])].concat()
+}
+fn track_info(sound: bool, entry: Vec<u8>) -> Vec<u8> {
+    let special = if sound {
+        boxed(b"smhd", &[&[0; 8]])
+    } else {
+        boxed(b"vmhd", &[&[0, 0, 0, 1], &[0; 8]])
+    };
+    let place = boxed(b"dref", &[&list([0, 1]), &boxed(b"url ", &[&list([1])])]);
+    let table = boxed(b"stsd", &[&list([0, 1]), &entry]);
+    [
+        special,
+        boxed(b"dinf", &[&place]),
+        boxed(b"stbl", &[&table]),
+    ]
+    .concat()
 }
 /// Units of time in which pictures of common rates last a whole number.
 pub fn scale(fps: f64) -> usize {
@@ -266,7 +342,8 @@ pub fn hevc(list: &[Vec<u8>], depth: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 /// Describe sound. Rates above 65535 only fit the newer description.
-pub fn sound(name: &[u8; 4], rate: usize, channels: usize, bits: usize, extra: &[u8]) -> Vec<u8> {
+pub fn sound(name: &[u8; 4], source: &crate::demux::Track, bits: usize, extra: &[u8]) -> Vec<u8> {
+    let (rate, channels) = (source.rate, source.channels);
     let half = |v: usize| (v as u16).to_be_bytes();
     let entry = boxed(
         name,
@@ -344,4 +421,16 @@ fn rates_and_scales() {
     assert_eq!(scale(24000. / 1001.), 24000);
     assert_eq!(scale(25.), 25000);
     assert_eq!(aac(3, 2), [0x11, 0x90]);
+}
+
+#[test]
+fn pcm_sample_counts_must_fit_the_movie_table() {
+    let count = |places: &[(u64, u32)], layout| pcm_tables(places, &[], layout, 1);
+    assert!(count(&[(0, 16)], (0, 1)).is_none());
+    assert!(count(&[(0, 16)], (4, 0)).is_none());
+    assert!(count(&[(0, u32::MAX), (1, 1)], (1, 1)).is_none());
+    let bytes = count(&[(0, 16), (16, 20)], (4, 1)).unwrap();
+    let table = atom(&bytes, b"stsz").unwrap();
+    assert_eq!(be(table, 4), Some(4));
+    assert_eq!(be(table, 8), Some(9));
 }

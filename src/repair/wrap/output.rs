@@ -1,5 +1,16 @@
 // Keep the selected track's HEVC decision with both Matroska writers.
-use super::*;
+use super::{
+    headers::{Front, shows},
+    input::Stretch,
+    target::{Target, target},
+};
+use crate::{
+    containers::{self, element},
+    demux::{Codec, raw},
+    repair::{Job, NOTHING, depth, hevc, matroska, scan::Shape},
+};
+use std::path::Path;
+
 use depth::verify::Expected;
 use std::cell::Cell;
 use tempfile::NamedTempFile;
@@ -37,7 +48,7 @@ impl Job<'_> {
                 continue;
             }
             seen |= picture;
-            let Some(output) = target(s, i, front, shape, size) else {
+            let Some(output) = target(s, i, (front, shape), size) else {
                 continue;
             };
             if output.codec == Codec::Hevc {
@@ -141,6 +152,13 @@ fn alternate(entry: &[u8], record: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        demux::Track,
+        repair::{
+            boxes,
+            wrap::formats::{Form, record},
+        },
+    };
 
     #[test]
     fn depth_belongs_only_to_the_selected_header_and_track() {
@@ -183,9 +201,18 @@ mod tests {
 
     fn header(file: &NamedTempFile) -> Front {
         let mut input = crate::repair::open(file.path()).unwrap();
-        matroska_front(&mut input, 0).unwrap()
+        crate::repair::wrap::headers::matroska_front(&mut input, 0).unwrap()
     }
 
+    fn picture_block() -> matroska::Block {
+        matroska::Block {
+            track: 1,
+            time: 0.,
+            length: 0.04,
+            flags: 128,
+            picture: true,
+        }
+    }
     #[test]
     fn both_copies_keep_their_audio_and_video_dimensions() {
         let low = include_str!("../../../tests/fixtures/ultrafast-8.hevc.b64");
@@ -202,7 +229,7 @@ mod tests {
         let writers = files.writers(false, &targets).unwrap();
         assert_eq!(writers.len(), 2);
         for mut writer in writers {
-            writer.add(1, 0., 0.04, 128, &[0; 8], true).unwrap();
+            writer.add(picture_block(), &[0; 8]).unwrap();
             writer.finish().unwrap();
         }
         let main = header(&files.main);

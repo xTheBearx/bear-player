@@ -33,6 +33,44 @@ pub(super) fn quantizers(step: i32) -> Vec<i32> {
     list
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Shape {
+    pub cols: usize,
+    pub transform8: bool,
+    pub mbaff: bool,
+    pub qp: i32,
+}
+
+pub(super) fn options(plan: &Plan, step: i32, deep: bool, fixed: Option<bool>) -> Vec<Shape> {
+    // Without arithmetic coding the quantizer does not affect the reading.
+    let levels = if plan.cabac {
+        quantizers(step)
+    } else {
+        vec![26]
+    };
+    let transforms = [plan.cabac, !plan.cabac];
+    let tools = transforms
+        .into_iter()
+        .filter(|t| fixed.is_none_or(|v| v == *t));
+    let fields = [false, true]
+        .into_iter()
+        .take(if plan.frame_only { 1 } else { 2 });
+    let mut tries = Vec::new();
+    for cols in widths(deep) {
+        for transform8 in tools.clone() {
+            for mbaff in fields.clone() {
+                tries.extend(levels.iter().map(|&qp| Shape {
+                    cols,
+                    transform8,
+                    mbaff,
+                    qp,
+                }));
+            }
+        }
+    }
+    tries
+}
+
 /// After the width search the provisional height is already an upper bound.
 /// Do not allocate a full 4K picture to measure a small frame.
 pub(super) fn area(plan: &Plan) -> Option<usize> {
@@ -118,4 +156,28 @@ mod tests {
         assert!(result.is_err());
         assert!(index::active().is_some());
     }
+}
+
+#[test]
+fn common_shapes_respect_field_coding_and_explicit_transform_settings() {
+    let plan = Plan {
+        cabac: false,
+        ..Plan::default()
+    };
+    let frame = options(&plan, 4, false, Some(false));
+    assert_eq!(frame.len(), widths(false).len());
+    assert!(
+        frame
+            .iter()
+            .all(|s| !s.transform8 && !s.mbaff && s.qp == 26)
+    );
+    let interlaced = Plan {
+        frame_only: false,
+        ..plan
+    };
+    let both = options(&interlaced, 4, false, None);
+    assert_eq!(both.len(), frame.len() * 4);
+    assert_eq!(both[0], frame[0]);
+    assert!(both[1].mbaff && !both[1].transform8);
+    assert!(both[2].transform8 && !both[2].mbaff);
 }

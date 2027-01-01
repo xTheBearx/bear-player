@@ -1,7 +1,7 @@
 //! Export synchronized, read-only VA-API NV12 surfaces as DRM PRIME 2.
 
 use super::{Decoder, Pointer as Ptr, c_int, dlsym};
-use crate::DmaPlane;
+use crate::hardware::direct::DmaPlane;
 use std::os::fd::{FromRawFd, OwnedFd};
 
 pub(super) type Planes = [DmaPlane; 2];

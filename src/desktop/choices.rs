@@ -89,8 +89,8 @@ impl List {
             return false;
         }
         match (self.kind, index) {
-            (Skip, 1) => p.media.as_ref().is_some_and(|m| m.audio),
-            (Skip, 2) => p.media.as_ref().is_some_and(|m| m.video),
+            (Skip, 1) => p.media.as_ref().is_some_and(|m| m.source.audio),
+            (Skip, 2) => p.media.as_ref().is_some_and(|m| m.source.video),
             (Speed, _) => !p.is_still(),
             _ => true,
         }

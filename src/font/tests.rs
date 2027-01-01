@@ -27,9 +27,12 @@ fn font(glyphs: &[Vec<u8>], units: u16) -> Vec<u8> {
         (b"hmtx", vec![2, 0, 0, 0]),
         (b"cmap", cmap),
     ];
+    pack(&tables)
+}
+fn pack(tables: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     let mut out = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
     let mut at = 12 + 16 * tables.len();
-    for (name, t) in &tables {
+    for (name, t) in tables {
         out.extend(*name);
         out.extend([0; 4]);
         out.extend((at as u32).to_be_bytes());
@@ -120,4 +123,40 @@ fn damaged_fonts() {
             f.letter('x', 20.);
         }
     }
+}
+
+#[test]
+fn dictionary_keeps_operand_boundaries_across_escapes() {
+    let d = dictionary(&[
+        28, 1, 255, 29, 0, 1, 0, 2, 12, 36, 30, 0x12, 0x3f, 247, 0, 250, 255, 254, 2, 17, 140, 12,
+    ]);
+    assert_eq!(d[&1236], [511, 65538]);
+    assert_eq!(d[&17], [0, 108, 1131, 0]);
+    assert_eq!(d[&1200], [1]);
+}
+
+#[test]
+fn composite_glyph_applies_scale_and_signed_translation() {
+    let square = polygon(&[[0, 0], [0, 500], [500, 500], [500, 0]]);
+    let mut child = composite(&[2]);
+    child[11] |= 8;
+    child[14] = 100;
+    child[15] = (-100i8) as u8;
+    child.extend(8192u16.to_be_bytes());
+    let f = Font::from_bytes(font(&[vec![], child, square], 1000)).unwrap();
+    let m = f.metrics('x', 20.);
+    assert_eq!((m.xmin, m.ymin, m.width, m.height), (2, -2, 5, 5));
+}
+
+#[test]
+fn windows_symbols_only_fall_back_when_the_mapping_allows_it() {
+    let cmap = [
+        0u16, 1, 3, 0, 0, 12, 4, 24, 0, 2, 2, 0, 0, 0xf041, 0, 0xf041, 0x0fc0, 0,
+    ];
+    let bytes = cmap.into_iter().flat_map(u16::to_be_bytes).collect();
+    let data = Directory::new(pack(&[(b"cmap", bytes)])).unwrap();
+    let mapping = Mapping::new(&data, 2).unwrap();
+    assert_eq!(mapping.glyph(&data, 'A'), 1);
+    assert_eq!(mapping.glyph(&data, 'B'), 0);
+    assert_eq!(Mapping::new(&data, 1).unwrap().glyph(&data, 'A'), 0);
 }

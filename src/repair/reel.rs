@@ -116,7 +116,7 @@ impl Reel {
             sum += a;
             count += n
         }
-        (count > bad * 10).then(|| sum / count as f64)
+        (count > bad * 10).then_some(sum / count as f64)
     }
     /// The plan that leaves the smoothest pictures, or the first one if they
     /// are alike.

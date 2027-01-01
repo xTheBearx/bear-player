@@ -61,14 +61,10 @@ impl Source<'_> {
         (x, y): (i32, i32),
         (w, h): (usize, usize),
         taps: [Option<&[i16; T]>; 2],
-        room: &mut Room,
-        list: usize,
+        (room, list): (&mut Room, usize),
     ) {
         let before = T as i32 / 2 - 1;
-        let (left, up) = (
-            if taps[0].is_some() { before } else { 0 },
-            if taps[1].is_some() { before } else { 0 },
-        );
+        let [left, up] = taps.map(|tap| if tap.is_some() { before } else { 0 });
         let (bw, bh) = (
             w + if taps[0].is_some() { T - 1 } else { 0 },
             h + if taps[1].is_some() { T - 1 } else { 0 },
@@ -77,50 +73,64 @@ impl Source<'_> {
         // Blocks that reach outside the picture read repeated edge samples.
         let Room { lists, temp, edge } = room;
         let out = &mut lists[list];
-        let (src, stride) =
-            if x0 >= 0 && y0 >= 0 && x0 as usize + bw <= self.w && y0 as usize + bh <= self.h {
-                let from = y0 as usize * self.stride + x0 as usize;
-                let to = from + (bh - 1) * self.stride + bw;
-                (self.data.read(from..to), self.stride)
-            } else {
-                for (j, row) in edge.chunks_exact_mut(ROW + 7).take(bh).enumerate() {
-                    let line = (y0 + j as i32).clamp(0, self.h as i32 - 1) as usize * self.stride;
-                    let line = self.data.read(line..line + self.w);
-                    for (i, v) in row[..bw].iter_mut().enumerate() {
-                        *v = line[(x0 + i as i32).clamp(0, self.w as i32 - 1) as usize]
-                    }
-                }
-                (&edge[..], ROW + 7)
-            };
+        let (src, stride) = self.window((x0, y0), (bw, bh), edge);
         match taps {
             [None, None] => copy(src, stride, out, w, h, 14 - self.depth as u32),
-            [Some(a), None] => self.first(src, (stride, 1), a, out, (w, h)),
-            [None, Some(b)] => self.first(src, (stride, stride), b, out, (w, h)),
+            [Some(a), None] => self.first((src, stride, 1), a, out, (w, h)),
+            [None, Some(b)] => self.first((src, stride, stride), b, out, (w, h)),
             [Some(a), Some(b)] => {
-                self.first(src, (stride, 1), a, temp, (w, h + T - 1));
-                weigh(temp, (ROW, ROW), b, out, ROW, (w, h), Round::by(0, 6))
+                self.first((src, stride, 1), a, temp, (w, h + T - 1));
+                weigh((temp, (ROW, ROW), b), (out, ROW), (w, h), Round::by(0, 6))
             }
+        }
+    }
+
+    fn window<'a>(
+        &'a self,
+        (x0, y0): (i32, i32),
+        (bw, bh): (usize, usize),
+        edge: &'a mut [u16],
+    ) -> (&'a [u16], usize) {
+        if x0 >= 0 && y0 >= 0 && x0 as usize + bw <= self.w && y0 as usize + bh <= self.h {
+            let from = y0 as usize * self.stride + x0 as usize;
+            let to = from + (bh - 1) * self.stride + bw;
+            (self.data.read(from..to), self.stride)
+        } else {
+            for (j, row) in edge
+                .as_chunks_mut::<{ ROW + 7 }>()
+                .0
+                .iter_mut()
+                .take(bh)
+                .enumerate()
+            {
+                let line = (y0 + j as i32).clamp(0, self.h as i32 - 1) as usize * self.stride;
+                let line = self.data.read(line..line + self.w);
+                for (i, v) in row[..bw].iter_mut().enumerate() {
+                    *v = line[(x0 + i as i32).clamp(0, self.w as i32 - 1) as usize]
+                }
+            }
+            (edge, ROW + 7)
         }
     }
     /// The first filter of a sample, which has at most 12 bits.
     fn first<const T: usize>(
         &self,
-        src: &[u16],
-        steps: (usize, usize),
+        (src, stride, step): (&[u16], usize, usize),
         taps: &[i16; T],
         out: &mut [i16],
         size: (usize, usize),
     ) {
+        let steps = (stride, step);
         if self.depth == 8 {
-            return weigh8(src, steps, taps, 64, out, ROW, size, Round::by(0, 0));
+            return weigh8(src, steps, taps, 64, (out, ROW), size, Round::by(0, 0));
         }
         let to = Round::by(0, (self.depth as u32 - 8).min(4));
-        weigh(signed(src), steps, taps, out, ROW, size, to)
+        weigh((signed(src), steps, taps), (out, ROW), size, to)
     }
     /// Quarter sample position.
-    pub fn luma(&self, x: i32, y: i32, size: (usize, usize), room: &mut Room, list: usize) {
+    pub fn luma(&self, x: i32, y: i32, size: (usize, usize), target: (&mut Room, usize)) {
         let taps = [x & 3, y & 3].map(|f| (f != 0).then(|| &LUMA[f as usize]));
-        self.filter((x >> 2, y >> 2), size, taps, room, list)
+        self.filter((x >> 2, y >> 2), size, taps, target)
     }
     /// Position as whole samples and eighths.
     pub fn chroma(
@@ -128,11 +138,10 @@ impl Source<'_> {
         x: (i32, i32),
         y: (i32, i32),
         size: (usize, usize),
-        room: &mut Room,
-        list: usize,
+        target: (&mut Room, usize),
     ) {
         let taps = [x.1, y.1].map(|f| (f != 0).then(|| &CHROMA[f as usize]));
-        self.filter((x.0, y.0), size, taps, room, list)
+        self.filter((x.0, y.0), size, taps, target)
     }
 }
 wide! {
@@ -141,7 +150,7 @@ wide! {
     ) {
         let shift = 14 - depth as i32;
         let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
-        for (o, a) in plane.chunks_mut(stride).zip(a.chunks_exact(ROW)).take(h) {
+        for (o, a) in plane.chunks_mut(stride).zip(a.as_chunks::<ROW>().0.iter()).take(h) {
             for (o, &a) in o[..w].iter_mut().zip(&a[..w]) {
                 *o = ((a as i32 + add) >> shift).clamp(0, max) as u16
             }
@@ -157,8 +166,8 @@ wide! {
         let (add, max) = (1 << (shift - 1), (1 << depth) - 1);
         for ((o, a), b) in plane
             .chunks_mut(stride)
-            .zip(a.chunks_exact(ROW))
-            .zip(b.chunks_exact(ROW))
+            .zip(a.as_chunks::<ROW>().0.iter())
+            .zip(b.as_chunks::<ROW>().0.iter())
             .take(h)
         {
             for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
@@ -169,12 +178,18 @@ wide! {
 }
 wide! {
     pub fn weighted(
-        plane: &mut [u16], stride: usize, a: &Samples, w: usize, h: usize, depth: usize,
-        denom: usize, weight: (i32, i32),
+        plane: &mut [u16],
+        stride: usize,
+        a: &Samples,
+        size: (usize, usize),
+        depth: usize,
+        denom: usize,
+        weight: (i32, i32),
     ) {
+        let (w, h) = size;
         let shift = (denom + 14 - depth) as i32;
         let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
-        for (o, a) in plane.chunks_mut(stride).zip(a.chunks_exact(ROW)).take(h) {
+        for (o, a) in plane.chunks_mut(stride).zip(a.as_chunks::<ROW>().0.iter()).take(h) {
             for (o, &a) in o[..w].iter_mut().zip(&a[..w]) {
                 *o = (((a as i32 * weight.0 + add) >> shift) + weight.1).clamp(0, max) as u16
             }
@@ -183,17 +198,24 @@ wide! {
 }
 wide! {
     pub fn blended(
-        plane: &mut [u16], stride: usize, a: &Samples, b: &Samples, w: usize, h: usize,
-        depth: usize, denom: usize, weights: [(i32, i32); 2],
+        plane: &mut [u16],
+        stride: usize,
+        samples: (&Samples, &Samples),
+        size: (usize, usize),
+        depth: usize,
+        denom: usize,
+        weights: [(i32, i32); 2],
     ) {
+        let (a, b) = samples;
+        let (w, h) = size;
         let shift = (denom + 14 - depth) as i32;
         let max = (1 << depth) - 1;
         let [(p, m), (q, n)] = weights;
         let add = (m + n + 1) << shift;
         for ((o, a), b) in plane
             .chunks_mut(stride)
-            .zip(a.chunks_exact(ROW))
-            .zip(b.chunks_exact(ROW))
+            .zip(a.as_chunks::<ROW>().0.iter())
+            .zip(b.as_chunks::<ROW>().0.iter())
             .take(h)
         {
             for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {

@@ -62,15 +62,55 @@ pub struct Weights {
     pub denom: [i32; 2],
     pub list: [Vec<Weight>; 2],
 }
+
+impl Weight {
+    fn parse(r: &mut Bits, denom: [i32; 2], flags: (bool, bool)) -> Option<Self> {
+        let [luma, chroma] = denom;
+        let (use_luma, use_chroma) = flags;
+        let mut v = Weight {
+            scale: [1 << luma, 1 << chroma, 1 << chroma],
+            offset: [0; 3],
+            luma: use_luma,
+            chroma: use_chroma,
+        };
+        if v.luma {
+            let (scale, offset) = (r.se()?, r.se()?);
+            if !(-128..128).contains(&scale) || !(-128..128).contains(&offset) {
+                return None;
+            }
+            v.scale[0] += scale;
+            v.offset[0] = offset
+        }
+        if v.chroma {
+            for c in 1..3 {
+                let (scale, offset) = (r.se()?, r.se()?);
+                if !(-128..128).contains(&scale) || !(-512..512).contains(&offset) {
+                    return None;
+                }
+                v.scale[c] += scale;
+                v.offset[c] = (128 + offset - ((128 * v.scale[c]) >> chroma)).clamp(-128, 127)
+            }
+        }
+        Some(v)
+    }
+}
 impl Weights {
-    fn parse(
-        r: &mut Bits,
-        s: &Sequence,
-        p: &Parameters,
-        // Entries of the lists for a picture, or active entries for a slice.
-        counts: [usize; 2],
-        picture: bool,
-    ) -> Option<Self> {
+    fn flags(r: &mut Bits, count: usize, s: &Sequence) -> Option<[[bool; 15]; 2]> {
+        if count > 15 {
+            return None;
+        }
+        let mut flags = [(); 2].map(|_| [false; 15]);
+        for v in &mut flags[0][..count] {
+            *v = r.flag()?
+        }
+        if s.format != 0 {
+            for v in &mut flags[1][..count] {
+                *v = r.flag()?
+            }
+        }
+        Some(flags)
+    }
+    fn denominators(r: &mut Bits, s: &Sequence) -> Option<[i32; 2]> {
         let luma = r.ue()? as i32;
         let chroma = if s.format != 0 {
             luma.checked_add(r.se()?)?
@@ -80,8 +120,17 @@ impl Weights {
         if !(0..8).contains(&luma) || !(0..8).contains(&chroma) {
             return None;
         }
+        Some([luma, chroma])
+    }
+    fn parse(
+        r: &mut Bits,
+        (s, p): (&Sequence, &Parameters),
+        // Entries of the lists for a picture, or active entries for a slice.
+        counts: [usize; 2],
+        picture: bool,
+    ) -> Option<Self> {
         let mut w = Self {
-            denom: [luma, chroma],
+            denom: Self::denominators(r, s)?,
             list: [vec![], vec![]],
         };
         for (i, &have) in counts.iter().enumerate() {
@@ -91,44 +140,9 @@ impl Weights {
                 (_, true) => r.ue()?,
                 _ => have,
             };
-            if count > 15 {
-                return None;
-            }
-            let mut flags = [(); 2].map(|_| [false; 15]);
-            for v in &mut flags[0][..count] {
-                *v = r.flag()?
-            }
-            if s.format != 0 {
-                for v in &mut flags[1][..count] {
-                    *v = r.flag()?
-                }
-            }
-            for k in 0..count {
-                let mut v = Weight {
-                    scale: [1 << luma, 1 << chroma, 1 << chroma],
-                    offset: [0; 3],
-                    luma: flags[0][k],
-                    chroma: flags[1][k],
-                };
-                if v.luma {
-                    let (scale, offset) = (r.se()?, r.se()?);
-                    if !(-128..128).contains(&scale) || !(-128..128).contains(&offset) {
-                        return None;
-                    }
-                    v.scale[0] += scale;
-                    v.offset[0] = offset
-                }
-                if v.chroma {
-                    for c in 1..3 {
-                        let (scale, offset) = (r.se()?, r.se()?);
-                        if !(-128..128).contains(&scale) || !(-512..512).contains(&offset) {
-                            return None;
-                        }
-                        v.scale[c] += scale;
-                        v.offset[c] =
-                            (128 + offset - ((128 * v.scale[c]) >> chroma)).clamp(-128, 127)
-                    }
-                }
+            let [luma, chroma] = Self::flags(r, count, s)?;
+            for flags in luma.into_iter().zip(chroma).take(count) {
+                let v = Weight::parse(r, w.denom, flags)?;
                 w.list[i].push(v)
             }
         }
@@ -173,21 +187,25 @@ impl Lists {
             } else {
                 List::parse(r, s, false)?
             };
-            let mut cycle = 0i32;
-            for e in &l.list[i].entries {
-                let Entry::Long(low) = e else { continue };
-                let low = match low {
-                    Some(v) if !l.list[i].header => *v,
-                    _ => r.get(s.bits)? as i32,
-                };
-                let full = r.flag()?;
-                if full {
-                    cycle = cycle.checked_add(i32::try_from(r.ue()?).ok()?)?
-                }
-                l.far[i].push((low, full.then_some(cycle)))
-            }
+            l.read_cycles(r, s, i)?;
         }
         Some(l)
+    }
+    fn read_cycles(&mut self, r: &mut Bits, s: &Sequence, i: usize) -> Option<()> {
+        let mut cycle = 0i32;
+        for e in &self.list[i].entries {
+            let Entry::Long(low) = e else { continue };
+            let low = match low {
+                Some(v) if !self.list[i].header => *v,
+                _ => r.get(s.bits)? as i32,
+            };
+            let full = r.flag()?;
+            if full {
+                cycle = cycle.checked_add(i32::try_from(r.ue()?).ok()?)?
+            }
+            self.far[i].push((low, full.then_some(cycle)))
+        }
+        Some(())
     }
     pub fn len(&self, i: usize) -> usize {
         self.list[i].entries.len()
@@ -212,19 +230,7 @@ impl Lists {
                 }
                 Entry::Long(_) => {
                     let (low, full) = far.next().copied().unwrap_or_default();
-                    let (poc, mask) = match full {
-                        Some(n) => (
-                            (poc & !(cycle - 1)).wrapping_sub(n.wrapping_mul(cycle)) + low,
-                            -1,
-                        ),
-                        None => (low, cycle - 1),
-                    };
-                    Named {
-                        poc,
-                        mask,
-                        long: true,
-                        layer: false,
-                    }
+                    Self::long_term(poc, cycle, low, full)
                 }
                 Entry::Layer => Named {
                     poc,
@@ -234,6 +240,21 @@ impl Lists {
                 },
             })
             .collect()
+    }
+    fn long_term(poc: i32, cycle: i32, low: i32, full: Option<i32>) -> Named {
+        let (poc, mask) = match full {
+            Some(n) => (
+                (poc & !(cycle - 1)).wrapping_sub(n.wrapping_mul(cycle)) + low,
+                -1,
+            ),
+            None => (low, cycle - 1),
+        };
+        Named {
+            poc,
+            mask,
+            long: true,
+            layer: false,
+        }
     }
 }
 #[derive(Default, Clone, Debug)]
@@ -293,73 +314,96 @@ impl Picture {
         let intra = !h.inter || r.flag()?;
         h.parameters = r.ue()?;
         let (s, p) = sets(h.parameters)?;
-        h.low = r.get(s.bits)? as i32;
-        if h.gradual {
-            h.recovery = r.ue()?
+        h.order(r, s)?;
+        h.filters(r, s, p)?;
+        h.shown = !(p.output && !h.unused) || r.flag()?;
+        if p.lists_in_picture {
+            h.lists = Lists::parse(r, s, p)?
+        }
+        h.splits(r, s, p, intra)?;
+        h.finish(r, s, p)?;
+        Some(h)
+    }
+    fn order(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
+        self.low = r.get(s.bits)? as i32;
+        if self.gradual {
+            self.recovery = r.ue()?
         }
         r.skip(s.extra_picture)?;
         if let Some(n) = s.cycle
             && r.flag()?
         {
-            h.cycle = Some(r.get(n)? as i32)
+            self.cycle = Some(r.get(n)? as i32)
         }
+        Some(())
+    }
+    fn filters(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         if s.alf && p.alf_in_picture {
-            h.alf = Alf::parse(r, s)?
+            self.alf = Alf::parse(r, s)?
         }
         if s.lmcs && r.flag()? {
-            h.lmcs = Some(r.get(2)?);
-            h.chroma_scale = s.format != 0 && r.flag()?
+            self.lmcs = Some(r.get(2)?);
+            self.chroma_scale = s.format != 0 && r.flag()?
         }
         if s.scaling && r.flag()? {
-            h.scaling = Some(r.get(3)?)
+            self.scaling = Some(r.get(3)?)
         }
+        self.read_boundaries(r, s, p)
+    }
+    fn read_boundaries(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         if let Some(b) = &s.boundary {
-            h.boundary = b.clone()
+            self.boundary = b.clone()
         } else if s.boundaries && r.flag()? {
-            h.boundary = [boundaries(r, p.w)?, boundaries(r, p.h)?]
+            self.boundary = [boundaries(r, p.w)?, boundaries(r, p.h)?]
         }
-        h.shown = !(p.output && !h.unused) || r.flag()?;
-        if p.lists_in_picture {
-            h.lists = Lists::parse(r, s, p)?
-        }
+        Some(())
+    }
+    fn splits(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters, intra: bool) -> Option<()> {
         let replace = s.override_splits && r.flag()?;
-        h.intra_splits = s.intra;
-        h.chroma_splits = s.chroma.unwrap_or_default();
-        h.inter_splits = s.inter;
+        self.intra_splits = s.intra;
+        self.chroma_splits = s.chroma.unwrap_or_default();
+        self.inter_splits = s.inter;
         if intra {
             if replace {
-                h.intra_splits = Splits::parse(r, s)?;
+                self.intra_splits = Splits::parse(r, s)?;
                 if s.chroma.is_some() {
-                    h.chroma_splits = Splits::parse(r, s)?
+                    self.chroma_splits = Splits::parse(r, s)?
                 }
             }
-            h.depths(r, p, 0)?
+            self.depths(r, p, 0)?
         }
-        if h.inter {
+        if self.inter {
             if replace {
-                h.inter_splits = Splits::parse(r, s)?
+                self.inter_splits = Splits::parse(r, s)?
             }
-            h.depths(r, p, 1)?;
-            h.motion(r, s, p)?
+            self.depths(r, p, 1)?;
+            self.motion(r, s, p)?
         }
+        Some(())
+    }
+    fn finish(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         if p.qp_in_picture {
-            h.qp = r.se()?
+            self.qp = r.se()?
         }
-        h.joint_sign = s.joint && r.flag()?;
+        self.joint_sign = s.joint && r.flag()?;
         if s.sao && p.sao_in_picture {
-            h.sao = [r.flag()?, s.format != 0 && r.flag()?]
+            self.sao = [r.flag()?, s.format != 0 && r.flag()?]
         }
-        h.deblock = p.deblock;
-        if p.filter_in_picture && r.flag()? {
-            h.deblock.off = !p.deblock.off && r.flag()?;
-            if !h.deblock.off {
-                h.deblock.offsets(r, p.chroma_offsets)?
-            }
-        }
+        self.loop_filter(r, p)?;
         if p.picture_extension {
             extension(r)?
         }
-        Some(h)
+        Some(())
+    }
+    fn loop_filter(&mut self, r: &mut Bits, p: &Parameters) -> Option<()> {
+        self.deblock = p.deblock;
+        if p.filter_in_picture && r.flag()? {
+            self.deblock.off = !p.deblock.off && r.flag()?;
+            if !self.deblock.off {
+                self.deblock.offsets(r, p.chroma_offsets)?
+            }
+        }
+        Some(())
     }
     fn depths(&mut self, r: &mut Bits, p: &Parameters, i: usize) -> Option<()> {
         if p.qp_delta {
@@ -372,6 +416,23 @@ impl Picture {
     }
     fn motion(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         let count = [self.lists.len(0), self.lists.len(1)];
+        self.temporal_reference(r, s, p, count)?;
+        self.mmvd_whole = s.mmvd_whole && r.flag()?;
+        let present = !p.lists_in_picture || count[1] > 0;
+        self.no_second_mvd = !present || r.flag()?;
+        self.motion_tools(r, s, present)?;
+        if p.weights_in_picture {
+            self.weights = Some(Weights::parse(r, (s, p), count, true)?)
+        }
+        Some(())
+    }
+    fn temporal_reference(
+        &mut self,
+        r: &mut Bits,
+        s: &Sequence,
+        p: &Parameters,
+        count: [usize; 2],
+    ) -> Option<()> {
         self.collocated = (true, 0);
         self.temporal = s.temporal && r.flag()?;
         if self.temporal && p.lists_in_picture {
@@ -381,9 +442,9 @@ impl Picture {
                 self.collocated.1 = r.ue()?
             }
         }
-        self.mmvd_whole = s.mmvd_whole && r.flag()?;
-        let present = !p.lists_in_picture || count[1] > 0;
-        self.no_second_mvd = !present || r.flag()?;
+        Some(())
+    }
+    fn motion_tools(&mut self, r: &mut Bits, s: &Sequence, present: bool) -> Option<()> {
         let mut control =
             |on: bool, coded: bool| Some(on && if coded { present && !r.flag()? } else { true });
         if present {
@@ -394,229 +455,12 @@ impl Picture {
             self.dmvr = s.dmvr && !s.dmvr_control
         }
         self.prof = s.prof && !(s.prof_control && r.flag()?);
-        if p.weights_in_picture {
-            self.weights = Some(Weights::parse(r, s, p, count, true)?)
-        }
         Some(())
     }
 }
-#[derive(Clone)]
-pub struct Slice {
-    pub subpicture: usize,
-    /// Addresses of the tree blocks in decoding order.
-    pub blocks: Vec<u32>,
-    pub kind: usize,
-    pub alf: Alf,
-    pub lmcs: bool,
-    pub scaling: bool,
-    pub lists: Lists,
-    pub active: [usize; 2],
-    pub init: bool,
-    pub collocated: (bool, usize),
-    pub weights: Option<Weights>,
-    pub qp: i32,
-    pub offset: [i32; 3],
-    pub chroma_qp: bool,
-    pub sao: [bool; 2],
-    pub deblock: Deblock,
-    pub dependent: bool,
-    pub hide: bool,
-    /// Transform skip blocks use the syntax of ordinary residuals.
-    pub plain_skip: bool,
-    pub skip_rice: usize,
-    pub reverse_last: bool,
-    /// Sizes of the parts of the slice data except the last.
-    pub parts: Vec<usize>,
-}
-impl Slice {
-    /// Whether a unit starts with a picture header, and that header.
-    pub fn parse(
-        r: &mut Bits,
-        ty: usize,
-        s: &Sequence,
-        p: &Parameters,
-        l: &Layout,
-        h: &Picture,
-        own: bool,
-    ) -> Option<Self> {
-        let mut subpicture = 0;
-        if s.has_subpictures {
-            let id = r.get(s.subpicture_bits)?;
-            let ids = if s.explicit_ids && !p.subpicture_ids.is_empty() {
-                &p.subpicture_ids
-            } else {
-                &s.subpicture_ids
-            };
-            subpicture = ids.iter().position(|&v| v == id)?
-        }
-        let tiles = l.tiles();
-        let mut address = 0;
-        let inside = l.inside.get(subpicture)?;
-        if l.rectangles && inside.len() > 1 {
-            address = r.get(width(inside.len()))?
-        } else if !l.rectangles && tiles > 1 {
-            address = r.get(width(tiles))?
-        }
-        r.skip(s.extra_slice)?;
-        let blocks = if l.rectangles {
-            l.slices.get(*inside.get(address)?)?.clone()
-        } else {
-            let mut count = 1;
-            if tiles.checked_sub(address)? > 1 {
-                count = r.ue()?.checked_add(1)?
-            }
-            l.raster(address, count)?
-        };
-        let kind = if h.inter { r.ue()? } else { I };
-        if kind > 2 {
-            return None;
-        }
-        if (7..=10).contains(&ty) {
-            r.skip(1)?
-        }
-        let alf = if s.alf && !p.alf_in_picture {
-            Alf::parse(r, s)?
-        } else {
-            h.alf.clone()
-        };
-        let lmcs = h.lmcs.is_some() && (own || r.flag()?);
-        let scaling = h.scaling.is_some() && (own || r.flag()?);
-        let lists = if p.lists_in_picture {
-            h.lists.clone()
-        } else if !IDR.contains(&ty) || s.idr_lists {
-            Lists::parse(r, s, p)?
-        } else {
-            Lists::default()
-        };
-        let count = [lists.len(0), lists.len(1)];
-        let mut active = [0; 2];
-        let used = 2 - kind;
-        let explicit = !(kind != I && count[0] > 1 || kind == B && count[1] > 1) || r.flag()?;
-        for i in 0..used {
-            active[i] = if !explicit {
-                p.refs[i].min(count[i])
-            } else if count[i] > 1 {
-                r.ue()?.checked_add(1)?
-            } else {
-                1
-            };
-            if active[i] > count[i] || active[i] > 15 || active[i] == 0 {
-                return None;
-            }
-        }
-        let mut v = Self {
-            subpicture,
-            blocks,
-            kind,
-            alf,
-            lmcs,
-            scaling,
-            lists,
-            active,
-            init: false,
-            collocated: (true, 0),
-            weights: None,
-            qp: 0,
-            offset: [0; 3],
-            chroma_qp: false,
-            sao: h.sao,
-            deblock: h.deblock,
-            dependent: false,
-            hide: false,
-            plain_skip: false,
-            skip_rice: 1,
-            reverse_last: false,
-            parts: vec![],
-        };
-        if kind != I {
-            v.init = p.init && r.flag()?;
-            if h.temporal {
-                if p.lists_in_picture {
-                    v.collocated = h.collocated;
-                    v.collocated.0 |= kind != B
-                } else {
-                    v.collocated.0 = kind != B || r.flag()?;
-                    if active[usize::from(!v.collocated.0)] > 1 {
-                        v.collocated.1 = r.ue()?
-                    }
-                }
-                if v.collocated.1 >= active[usize::from(!v.collocated.0)] {
-                    return None;
-                }
-            }
-            if p.weight[usize::from(kind == B)] {
-                v.weights = if p.weights_in_picture {
-                    h.weights.clone()
-                } else {
-                    Some(Weights::parse(r, s, p, active, false)?)
-                }
-            }
-        }
-        v.qp = p.qp
-            + if p.qp_in_picture {
-                h.qp
-            } else {
-                r.se()?.clamp(-128, 128)
-            };
-        if !(-s.low()..=63).contains(&v.qp) {
-            return None;
-        }
-        if p.slice_offsets {
-            v.offset[0] = r.se()?;
-            v.offset[1] = r.se()?;
-            if s.joint {
-                v.offset[2] = r.se()?
-            }
-            if v.offset.iter().any(|v| v.abs() > 12) {
-                return None;
-            }
-        }
-        v.chroma_qp = !p.offsets.is_empty() && r.flag()?;
-        if s.sao && !p.sao_in_picture {
-            v.sao = [r.flag()?, s.format != 0 && r.flag()?]
-        }
-        if p.override_filter && !p.filter_in_picture && r.flag()? {
-            v.deblock.off = !p.deblock.off && r.flag()?;
-            if !v.deblock.off {
-                v.deblock.offsets(r, p.chroma_offsets)?
-            }
-        }
-        v.dependent = s.dependent && r.flag()?;
-        v.hide = s.hide && !v.dependent && r.flag()?;
-        v.plain_skip = s.skip && !v.dependent && !v.hide && r.flag()?;
-        if s.skip_rice && !v.plain_skip {
-            v.skip_rice = r.get(3)? + 1
-        }
-        v.reverse_last = s.reverse_last && r.flag()?;
-        if p.slice_extension {
-            extension(r)?
-        }
-        if s.entries {
-            let count = v.starts(l, s.sync).count();
-            if count > 0 {
-                let bits = r.ue()?.checked_add(1)?;
-                if bits > 32 {
-                    return None;
-                }
-                for _ in 0..count {
-                    v.parts.push(r.get(bits)?.checked_add(1)?)
-                }
-            }
-        }
-        // The slice data starts at the next whole byte.
-        r.skip(1)?;
-        r.skip(r.pos.wrapping_neg() % 8)?;
-        Some(v)
-    }
-    /// Positions in `blocks` at which the arithmetic decoder starts again.
-    pub fn starts<'a>(&'a self, l: &'a Layout, sync: bool) -> impl Iterator<Item = usize> + 'a {
-        (1..self.blocks.len()).filter(move |&i| {
-            let place = |a: u32| (a as usize % l.cols, a as usize / l.cols);
-            let ((x, y), (px, py)) = (place(self.blocks[i]), place(self.blocks[i - 1]));
-            l.top[y] != l.top[py] || l.left[x] != l.left[px] || y != py && sync
-        })
-    }
-}
+mod slice;
+pub use slice::Slice;
+
 /// Picture count from its low bits and that of an earlier picture.
 pub fn count(low: i32, bits: usize, prev: i32) -> i32 {
     let cycle = 1i32 << bits;
@@ -630,4 +474,16 @@ pub fn count(low: i32, bits: usize, prev: i32) -> i32 {
         base
     };
     high.wrapping_add(low)
+}
+
+#[test]
+fn weight_flags_precede_deltas_and_leave_the_next_field_intact() {
+    let mut r = Bits::new(&[0xfa]);
+    let (s, p) = (Sequence::default(), Parameters::default());
+    let table = Weights::parse(&mut r, (&s, &p), [1, 0], false).unwrap();
+    assert_eq!(table.denom, [0, 0]);
+    let weight = table.list[0][0];
+    assert!(weight.luma && !weight.chroma);
+    assert_eq!(weight.scale, [1; 3]);
+    assert_eq!(r.get(4), Some(10));
 }

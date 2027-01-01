@@ -78,7 +78,7 @@ impl Media {
 pub(crate) enum Queued {
     Bytes(Drawn),
     #[cfg(any(windows, target_os = "linux"))]
-    Shared(crate::DirectFrame),
+    Shared(crate::hardware::direct::DirectFrame),
 }
 
 impl Queued {

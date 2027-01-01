@@ -53,14 +53,10 @@ impl Tile<'_, '_> {
             }
         }
     }
-    fn palette_colors(&mut self, plane: usize, n: usize) {
-        let (cache, cached) = self.palette_cache(plane);
-        let depth = self.s.depth;
-        let sym = &mut self.c.sym;
-        let colors = &mut self.t.colors[plane];
+    fn cached_colors(sym: &mut Symbols, cache: &[u16], colors: &mut [u16]) -> usize {
         let mut i = 0;
-        for &v in &cache[..cached] {
-            if i == n {
+        for &v in cache {
+            if i == colors.len() {
                 break;
             }
             if sym.bit() == 1 {
@@ -68,6 +64,14 @@ impl Tile<'_, '_> {
                 i += 1;
             }
         }
+        i
+    }
+    fn palette_colors(&mut self, plane: usize, n: usize) {
+        let (cache, cached) = self.palette_cache(plane);
+        let depth = self.s.depth;
+        let sym = &mut self.c.sym;
+        let colors = &mut self.t.colors[plane];
+        let mut i = Self::cached_colors(sym, &cache[..cached], &mut colors[..n]);
         if i < n {
             colors[i] = sym.literal(depth) as u16;
             i += 1;
@@ -130,16 +134,8 @@ impl Tile<'_, '_> {
             );
         }
     }
-    fn color_indices(
-        &mut self,
-        plane: usize,
-        n: usize,
-        [w, h]: [usize; 2],
-        [on_w, on_h]: [usize; 2],
-    ) {
-        let map = &mut self.t.color_map[plane].0;
-        let (sym, d) = (&mut self.c.sym, &mut self.c.cdf);
-        map[0] = sym.uniform(n) as u8;
+    fn color_symbol(c: &mut Cursor, plane: usize, n: usize, ctx: usize) -> usize {
+        let (sym, d) = (&mut c.sym, &mut c.cdf);
         macro_rules! read {
             ($ctx:expr, $($n:literal $y:ident $uv:ident)*) => {
                 match n {
@@ -148,6 +144,24 @@ impl Tile<'_, '_> {
                 }
             };
         }
+        read!(ctx,
+                    2 palette_size_2_y_color palette_size_2_uv_color
+                    3 palette_size_3_y_color palette_size_3_uv_color
+                    4 palette_size_4_y_color palette_size_4_uv_color
+                    5 palette_size_5_y_color palette_size_5_uv_color
+                    6 palette_size_6_y_color palette_size_6_uv_color
+                    7 palette_size_7_y_color palette_size_7_uv_color
+                    8 palette_size_8_y_color palette_size_8_uv_color)
+    }
+    fn color_indices(
+        &mut self,
+        plane: usize,
+        n: usize,
+        [w, h]: [usize; 2],
+        [on_w, on_h]: [usize; 2],
+    ) {
+        let map = &mut self.t.color_map[plane].0;
+        map[0] = self.c.sym.uniform(n) as u8;
         for i in 1..on_w + on_h - 1 {
             for x in ((i + 1).saturating_sub(on_h)..=i.min(on_w - 1)).rev() {
                 let y = i - x;
@@ -157,18 +171,11 @@ impl Tile<'_, '_> {
                     (x > 0 && y > 0).then(|| map[at - 65]),
                     (y > 0).then(|| map[at - 64]),
                 );
-                let v = read!(ctx,
-                    2 palette_size_2_y_color palette_size_2_uv_color
-                    3 palette_size_3_y_color palette_size_3_uv_color
-                    4 palette_size_4_y_color palette_size_4_uv_color
-                    5 palette_size_5_y_color palette_size_5_uv_color
-                    6 palette_size_6_y_color palette_size_6_uv_color
-                    7 palette_size_7_y_color palette_size_7_uv_color
-                    8 palette_size_8_y_color palette_size_8_uv_color);
+                let v = Self::color_symbol(self.c, plane, n, ctx);
                 map[at] = order[v];
             }
         }
-        for row in map.chunks_exact_mut(64).take(on_h) {
+        for row in map.as_chunks_mut::<64>().0.iter_mut().take(on_h) {
             let last = row[on_w - 1];
             row[on_w..w].fill(last);
         }

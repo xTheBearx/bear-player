@@ -10,15 +10,7 @@ impl Frame {
     }
 }
 impl Decoder {
-    /// Have a card decode the frames of a packet.
-    pub(super) fn send(
-        &mut self,
-        card: &Session,
-        m: &mut Media,
-        data: &[u8],
-        crew: &Crew,
-        wanted: bool,
-    ) -> Option<Ticket<Shot>> {
+    fn on_card(&mut self, card: &Session, data: &[u8]) -> Option<Option<Arc<Frame>>> {
         self.hidden = false;
         let mut shown = None;
         for data in frames(data)? {
@@ -35,6 +27,17 @@ impl Decoder {
                 }
             }
         }
+        Some(shown)
+    }
+    /// Have a card decode the frames of a packet.
+    pub(super) fn send(
+        &mut self,
+        card: &Session,
+        m: &mut Media,
+        data: &[u8],
+        (crew, wanted): (&Crew, bool),
+    ) -> Option<Ticket<Shot>> {
+        let shown = self.on_card(card, data)?;
         let Some(f) = shown else {
             self.hidden = true;
             return Some(Ticket::known(Shot::default()));
@@ -73,16 +76,11 @@ impl Decoder {
             Api::Dxva => self.dxva(t, f, data, known),
         })
     }
-    fn va(&self, t: &Task, data: &[u8]) -> Vec<Buffer> {
-        let h = &t.h;
-        let mut b = Bytes::default();
-        b.w(h.width as i32).w(h.height as i32);
-        for f in &self.refs {
-            b.d(f.as_ref().map_or(u32::MAX, |f| f.name()));
-        }
+
+    fn va_flags(h: &Header) -> u32 {
         let r = |i: usize| (if h.modes.intra { 0 } else { h.refs[i] }, 3);
         let bias = |i: usize| (h.bias[i + 1] as usize, 1);
-        b.d(pack(&[
+        pack(&[
             (h.format.sx, 1),
             (h.format.sy, 1),
             (!h.key as usize, 1),
@@ -90,7 +88,7 @@ impl Decoder {
             (h.error_resilient as usize, 1),
             ((h.modes.intra && !h.key) as usize, 1),
             (h.modes.hp as usize, 1),
-            (h.modes.filter as usize, 3),
+            (h.modes.filter, 3),
             (h.parallel as usize, 1),
             (h.reset, 2),
             (h.keep as usize, 1),
@@ -105,16 +103,9 @@ impl Decoder {
             r(2),
             bias(2),
             (h.modes.lossless as usize, 1),
-        ]));
-        b.b(h.level as usize).b(h.sharp as usize);
-        b.b(h.tile_rows).b(h.tile_cols);
-        b.b(h.compressed.start).align(2);
-        b.w(h.compressed.len() as i32);
-        let [tree, predict] = h.seg.probabilities();
-        b.many(&tree).many(&predict);
-        b.b(h.profile).b(h.format.depth).skip(32);
-        let picture = b.done(92);
-        b.d(data.len() as u32).d(0).d(0);
+        ])
+    }
+    fn va_segments(b: &mut Bytes, h: &Header) {
         for k in 0..8 {
             let feature = |i: usize| h.seg.feature(k as u8, i);
             b.w(pack(&[
@@ -130,23 +121,33 @@ impl Decoder {
             b.align(4).skip(16);
         }
         b.skip(16);
+    }
+    fn va(&self, t: &Task, data: &[u8]) -> Vec<Buffer> {
+        let h = &t.h;
+        let mut b = Bytes::default();
+        b.w(h.width as i32).w(h.height as i32);
+        for f in &self.refs {
+            b.d(f.as_ref().map_or(u32::MAX, |f| f.name()));
+        }
+        b.d(Self::va_flags(h));
+        b.b(h.level as usize).b(h.sharp as usize);
+        b.b(h.tile_rows).b(h.tile_cols);
+        b.b(h.compressed.start).align(2);
+        b.w(h.compressed.len() as i32);
+        let [tree, predict] = h.seg.probabilities();
+        b.many(&tree).many(&predict);
+        b.b(h.profile).b(h.format.depth).skip(32);
+        let picture = b.done(92);
+        b.d(data.len() as u32).d(0).d(0);
+        Self::va_segments(&mut b, h);
         vec![
             Buffer::one(0, picture),
             Buffer::one(4, b.done(316)),
             Buffer::one(5, data.to_vec()),
         ]
     }
-    /// Some of the pictures that later ones could use may be from another
-    /// decoder.
-    fn dxva(
-        &self,
-        t: &Task,
-        f: &Frame,
-        data: &[u8],
-        known: impl Fn(&Arc<Frame>) -> bool,
-    ) -> Vec<Buffer> {
-        let h = &t.h;
-        let mut b = Bytes::default();
+
+    fn dxva_shape(b: &mut Bytes, h: &Header, f: &Frame) {
         b.b(f.name() as usize).b(h.profile);
         b.w(pack(&[
             (!h.key as usize, 1),
@@ -164,7 +165,9 @@ impl Decoder {
         ]) as i32);
         b.d(h.width as u32).d(h.height as u32);
         b.b(h.format.depth - 8).b(h.format.depth - 8);
-        b.b(h.modes.filter as usize).b(0);
+        b.b(h.modes.filter).b(0);
+    }
+    fn dxva_refs(&self, b: &mut Bytes, t: &Task, known: impl Fn(&Arc<Frame>) -> bool) {
         let name = |f: &Option<Arc<Frame>>| {
             let f = f.as_ref().filter(|f| known(f));
             f.map_or(255, |f| f.name() as usize)
@@ -180,9 +183,12 @@ impl Decoder {
         t.refs.iter().for_each(|f| {
             b.b(name(f));
         });
-        h.bias.iter().for_each(|&v| {
+        t.h.bias.iter().for_each(|&v| {
             b.b(v as usize);
         });
+    }
+    fn dxva_filter(b: &mut Bytes, t: &Task) {
+        let h = &t.h;
         b.b(h.level as usize).b(h.sharp as usize);
         b.b(h.deltas as usize | (h.new_deltas as usize) << 1 | (t.old_mi.is_some() as usize) << 2);
         h.lf_ref.iter().for_each(|&v| {
@@ -195,6 +201,8 @@ impl Decoder {
         h.delta_q.iter().for_each(|&v| {
             b.i(v);
         });
+    }
+    fn dxva_segments(b: &mut Bytes, h: &Header) {
         b.b(pack(&[
             (h.seg.enabled as usize, 1),
             (h.seg.update_map as usize, 1),
@@ -212,6 +220,23 @@ impl Decoder {
         for k in 0..8 {
             b.b((0..4).fold(0, |m, i| m | (feature(k, i).is_some() as usize) << i));
         }
+    }
+    /// Some of the pictures that later ones could use may be from another
+    /// decoder.
+    fn dxva(
+        &self,
+        t: &Task,
+        f: &Frame,
+        data: &[u8],
+        known: impl Fn(&Arc<Frame>) -> bool,
+    ) -> Vec<Buffer> {
+        let h = &t.h;
+        let mut b = Bytes::default();
+
+        Self::dxva_shape(&mut b, h, f);
+        self.dxva_refs(&mut b, t, known);
+        Self::dxva_filter(&mut b, t);
+        Self::dxva_segments(&mut b, h);
         b.b(h.tile_cols).b(h.tile_rows);
         b.w(h.compressed.start as i32);
         b.w(h.compressed.len() as i32)

@@ -45,7 +45,7 @@ impl<'a> Reader<'a> {
     /// Read a bit that is zero with a probability of p / 256.
     #[inline(always)]
     pub fn bit(&mut self, p: u8) -> bool {
-        let cut = 1 + ((self.range - 1) * p as u32 >> 8);
+        let cut = 1 + (((self.range - 1) * p as u32) >> 8);
         let high = (cut as u64) << 56;
         let one = self.value >= high;
         if one {
@@ -96,27 +96,30 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn carry(out: &mut [u8]) {
+        for v in out.iter_mut().rev() {
+            *v = v.wrapping_add(1);
+            if *v != 0 {
+                break;
+            }
+        }
+    }
+    fn add_bit(bottom: u32, cut: u32, out: &mut [u8]) -> u32 {
+        let (sum, over) = bottom.overflowing_add(cut);
+        if over {
+            carry(out);
+        }
+        sum
+    }
     /// The encoder of RFC 6386 section 7.3, with a number as its output.
     fn encode(bits: &[(bool, u8)]) -> Vec<u8> {
         let (mut out, mut range, mut bottom, mut left) = (vec![], 255u32, 0u32, 24);
-        let carry = |out: &mut Vec<u8>| {
-            for v in out.iter_mut().rev() {
-                *v = v.wrapping_add(1);
-                if *v != 0 {
-                    break;
-                }
-            }
-        };
         let end = [(false, 128); 32];
         for &(bit, p) in bits.iter().chain(&end) {
-            let cut = 1 + ((range - 1) * p as u32 >> 8);
+            let cut = 1 + (((range - 1) * p as u32) >> 8);
             if bit {
-                let (sum, over) = bottom.overflowing_add(cut);
-                bottom = sum;
+                bottom = add_bit(bottom, cut, &mut out);
                 range -= cut;
-                if over {
-                    carry(&mut out);
-                }
             } else {
                 range = cut;
             }

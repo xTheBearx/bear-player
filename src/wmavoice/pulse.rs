@@ -11,25 +11,85 @@ pub(super) fn offset(index: usize) -> i32 {
     }
 }
 
-// Rotate the search through the unmasked positions. A negative start
-// wraps within the first pitch interval before scanning later intervals.
-fn extra_position(base: i32, pitch: i32, width: usize, span: i32, index: usize) -> Option<usize> {
-    let mut start = base - (1 << (width - 1));
-    let end = if start < 0 {
-        while start < 0 {
-            start += pitch
+struct Layout {
+    periods: [i32; 2],
+    first: bool,
+    tracks: usize,
+    field: usize,
+    half: i32,
+    extended: bool,
+}
+
+impl Layout {
+    fn read(bits: &mut Bits, periods: [i32; 2]) -> Option<(Self, i32)> {
+        let mut idx = bits.get(6)?;
+        let extended = idx >= 54;
+        if extended {
+            idx = 54 + (idx - 54) * 4 + bits.get(2)?;
         }
-        pitch.min(80)
-    } else {
-        80
-    };
-    let start = start.min(end);
-    (start..end)
-        .chain(0..start)
-        .chain(end..80)
-        .filter(|&x| x < base || (x - base) % pitch >= span)
-        .nth(index)
-        .map(|x| x as usize)
+        let mut center = offset(idx);
+        if center < 0 && center + periods[0] >= 80 {
+            center += periods[0]
+        }
+        let first = center < 80;
+        let (tracks, field, half) = if periods.iter().all(|&p| p > 32) {
+            (3, 4, 12)
+        } else {
+            (4, 3, 8)
+        };
+
+        Some((
+            Self {
+                periods,
+                first,
+                tracks,
+                field,
+                half,
+                extended,
+            },
+            center,
+        ))
+    }
+
+    // Rotate the search through the unmasked positions. A negative start
+    // wraps within the first pitch interval before scanning later intervals.
+    fn extra_position(&self, base: i32, j: usize, width: usize, index: usize) -> Option<usize> {
+        let pitch = self.periods[j];
+        let span = self.half * 2;
+
+        let mut start = base - (1 << (width - 1));
+        let end = if start < 0 {
+            while start < 0 {
+                start += pitch
+            }
+            pitch.min(80)
+        } else {
+            80
+        };
+        let start = start.min(end);
+        (start..end)
+            .chain(0..start)
+            .chain(end..80)
+            .filter(|&x| x < base || (x - base) % pitch >= span)
+            .nth(index)
+            .map(|x| x as usize)
+    }
+
+    fn extra(&self, bits: &mut Bits, j: usize, center: i32, previous: usize) -> Option<usize> {
+        let width = if self.first { 5 - 2 * j } else { 4 };
+        let index = bits.get(width)?;
+        if center >= 80 {
+            return Some(index);
+        }
+        let mut base = center - self.half;
+        if j == 1 && self.first {
+            base = previous as i32 - 80;
+            while base < 0 {
+                base += self.periods[0];
+            }
+        }
+        self.extra_position(base, j, width, index)
+    }
 }
 
 pub(super) struct Window {
@@ -38,17 +98,29 @@ pub(super) struct Window {
 }
 
 impl Window {
-    fn periodic(&mut self, mut data: usize, tracks: usize, field: usize, base: i32, period: i32) {
+    fn periodic(&mut self, mut data: usize, layout: &Layout, base: i32, period: i32) {
+        let tracks = layout.tracks;
+        let field = layout.field;
         let sign = 1 << (field - 1);
         for track in (0..tracks).rev() {
             let mut pos = base + (track + tracks * (data & (sign - 1))) as i32;
+            let value = if data & sign == 0 { 1. } else { -1. };
             while pos < 80 {
                 if pos >= 0 {
-                    self.pulses[pos as usize] += if data & sign == 0 { 1. } else { -1. }
+                    self.pulses[pos as usize] += value
                 }
                 pos += period;
             }
             data >>= field;
+        }
+    }
+    fn fill(&mut self, bits: &mut Bits, layout: &Layout, j: usize, center: i32) -> Option<()> {
+        let data = bits.get(if layout.extended && j == 0 { 10 } else { 12 })?;
+        if center < 80 {
+            self.periodic(data, layout, center - layout.half, layout.periods[j]);
+            Some(())
+        } else {
+            self.pair(data)
         }
     }
     fn pair(&mut self, data: usize) -> Option<()> {
@@ -91,55 +163,22 @@ pub(super) fn windows(packed: u64, last: usize) -> Option<[Window; 2]> {
     let bytes = packed.to_be_bytes();
     let mut bits = Bits::new(&bytes);
     bits.pos = 10;
-    let mut idx = bits.get(6)?;
-    let extended = idx >= 54;
-    if extended {
-        idx = 54 + (idx - 54) * 4 + bits.get(2)?;
-    }
-    let mut center = offset(idx);
-    if center < 0 && center + periods[0] >= 80 {
-        center += periods[0]
-    }
-    let first = center < 80;
-    let (tracks, field, half) = if periods.iter().all(|&p| p > 32) {
-        (3, 4, 12)
-    } else {
-        (4, 3, 8)
-    };
+    let (layout, mut center) = Layout::read(&mut bits, periods)?;
     let mut out = std::array::from_fn(|_| Window {
         pulses: [0.; 80],
         gain: 0,
     });
     let mut extra = 0;
     for (j, w) in out.iter_mut().enumerate() {
-        let period = periods[j];
-        let mut base = center - half;
-        let data = bits.get(if extended && j == 0 { 10 } else { 12 })?;
-        if center < 80 {
-            w.periodic(data, tracks, field, base, period);
-        } else {
-            w.pair(data)?;
-        }
-        let width = if first { 5 - 2 * j } else { 4 };
-        let index = bits.get(width)?;
+        w.fill(&mut bits, &layout, j, center)?;
+        extra = layout.extra(&mut bits, j, center, extra)?;
         let value = if bits.get(1)? == 0 { 1. } else { -1. };
         w.gain = bits.get(7)?;
-        extra = if center >= 80 {
-            index
-        } else {
-            if j == 1 && first {
-                base = extra as i32 - 80;
-                while base < 0 {
-                    base += periods[0]
-                }
-            }
-            extra_position(base, period, width, half * 2, index)?
-        };
-        for pos in (extra..80).step_by(period as usize) {
+        for pos in (extra..80).step_by(periods[j] as usize) {
             w.pulses[pos] += value;
         }
         if j == 0 {
-            center = second_center(center, first, periods);
+            center = second_center(center, layout.first, periods);
         }
     }
     Some(out)

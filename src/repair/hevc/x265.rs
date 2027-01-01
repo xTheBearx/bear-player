@@ -115,7 +115,7 @@ fn checked(bench: &mut Bench, units: &[Unit], mut plan: Plan) -> Option<Plan> {
     let rows = plan.size[1].div_ceil(1 << plan.ctb);
     let exact = |key: &Unit| {
         let head = key.header(&parsed, 0)?;
-        if !head.fine || head.first() != 0 || head.lists() != 2 {
+        if !head.fine || head.first_tree_block() != 0 || head.lists() != 2 {
             return None;
         }
         if head.rows() != 0 && head.rows() != rows {

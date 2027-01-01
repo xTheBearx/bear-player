@@ -1,9 +1,8 @@
 //! Preview text captions on the current frame before committing their style.
 use super::*;
 use captions::{Captions, Edit, Field};
-use dials::Pill;
 
-const FONT_ROWS: usize = 7;
+const LIST_ROWS: usize = 20;
 const STEP: i32 = 42;
 
 struct Layout {
@@ -42,7 +41,7 @@ pub(super) fn draw(b: &mut Bar, p: &Player, s: &Surface, size: (i32, i32)) {
         b.dialog(r, "Caption appearance", Action::Edit(Edit::Cancel));
         let at = (r.x() + 12, r.y() + 64);
         let hint = "Enlarge the window to edit";
-        label(b.c, b.f, hint, at, TEXT, b.theme.ink, size.0 - 24);
+        label(b.c, hint, (at, size.0 - 24), (b.f, TEXT, b.theme.ink));
         return;
     }
     let cc = &p.ui.sub;
@@ -53,14 +52,14 @@ pub(super) fn draw(b: &mut Bar, p: &Player, s: &Surface, size: (i32, i32)) {
     } = layout(size);
     b.dialog(area, "Caption appearance", Action::Edit(Edit::Cancel));
     let title = (preview.x(), preview.y() - 9);
-    label(b.c, b.f, "Preview", title, TEXT, b.theme.ink, 95);
-    fill(b.c, preview, Color::RGB(43, 59, 70));
+    label(b.c, "Preview", (title, 95), (b.f, TEXT, b.theme.ink));
+    fill(b.c, preview, b.theme.window);
     movie(b.c, p, s, zoom::area(preview));
     cc.preview(b.c, b.f, preview);
-    let font = controls(b, cc, fields);
+    let button = controls(b, &p.ui, fields);
     footer(b, area, cc.editor.focus);
-    if let Some(cursor) = cc.editor.cursor {
-        font_list(b, cc, font, cursor);
+    if let Some(cursor) = cc.list_cursor() {
+        dropdown(b, cc, button, cursor);
     }
 }
 
@@ -91,22 +90,29 @@ fn fit(shown: Rect, target: Rect) -> Rect {
     rect(center.x - dx / 2, center.y - dy / 2, dx, dy)
 }
 
-fn controls(b: &mut Bar, cc: &Captions, fields: Rect) -> Rect {
+fn controls(b: &mut Bar, ui: &Desktop, fields: Rect) -> Rect {
+    let cc = &ui.sub;
     let x = fields.x();
     let row = |i| rect(x + 96, fields.y() + i * STEP, 248, 32);
     for (i, field) in Field::ALL.into_iter().enumerate() {
         let r = row(i as i32);
         let pos = (x, r.center().y + 4);
-        label(b.c, b.f, field.name(), pos, TEXT, b.theme.ink, 94);
+        label(b.c, field.name(), (pos, 94), (b.f, TEXT, b.theme.ink));
         let index = cc.selected(field);
-        if field == Field::Font {
-            font_button(b, r, &cc.font_label(index));
+        let first = b.buttons.len();
+        let list = field.dropdown(cc.fonts.len());
+        if list {
+            choice_button(b, r, &cc.field_label(field, index), field);
+            swatch(b, r, field, index);
         } else {
-            options(b, field, r, index);
+            options(b, field, r, ui);
         }
-        focus(b, r, cc.editor.focus == Some(i));
+        let active = cc.editor.focus == Some(i);
+        let offset = if list { 0 } else { cc.focused_option(field) };
+        b.labels.focused(first + offset, active);
+        focus(b, r, active);
     }
-    row(0)
+    row(cc.editor.focus.unwrap_or(0) as i32)
 }
 
 fn focus(b: &mut Bar, r: Rect, active: bool) {
@@ -116,14 +122,13 @@ fn focus(b: &mut Bar, r: Rect, active: bool) {
         outline.set_y(r.y() - 1);
         outline.set_width(r.width() + 2);
         outline.set_height(r.height() + 2);
-        look::frame(b.c, outline, b.theme.accent);
+        look::focus(b.c, outline, b.theme.accent);
     }
 }
 
-fn options(b: &mut Bar, field: Field, r: Rect, chosen: usize) {
-    let mut pill = Pill::default();
-    pill.aim(chosen);
-    let names = field.labels();
+fn options(b: &mut Bar, field: Field, r: Rect, ui: &Desktop) {
+    let pill = &ui.caption_pills[field as usize];
+    let names = ui.sub.option_labels(field);
     let opts = names.iter().enumerate().map(|(i, s)| {
         let pick = Action::Edit(Edit::Pick(field, i));
         (None, s.as_str(), pick)
@@ -131,75 +136,96 @@ fn options(b: &mut Bar, field: Field, r: Rect, chosen: usize) {
     let opts = opts.collect::<Vec<_>>();
     let width = (r.width() as i32 - 2) / opts.len() as i32;
     let at = (r.x(), r.y(), r.height() as i32);
-    b.switch(at, &opts, Some(width), &pill);
-    if field == Field::Color {
-        swatches(b, r, width, chosen);
-    }
+    b.switch(at, &opts, Some(width), pill);
 }
 
-fn swatches(b: &mut Bar, r: Rect, step: i32, chosen: usize) {
-    let y = r.center().y;
-    for (i, (_, color)) in captions::COLORS.iter().enumerate().skip(1) {
-        let center = r.x() + 1 + step * i as i32 + step / 2;
-        let swatch = rect(center - 12, y - 8, 24, 16);
-        fill(b.c, swatch, *color);
-        look::frame(b.c, swatch, b.theme.outline);
-        if i == chosen {
-            look::tick(b.c, center - 4, y, Color::BLACK);
-        }
-        if r.contains_point(b.mouse) && (b.mouse.0 - center).abs() <= step / 2 {
-            let name = captions::COLORS[i].0;
-            label(b.c, b.f, name, (r.x() - 49, y + 4), 11., b.theme.muted, 46);
-        }
+fn swatch(b: &mut Bar, r: Rect, field: Field, index: usize) {
+    if field != Field::Color || index == 0 {
+        return;
     }
+    let patch = rect(r.right() - 47, r.center().y - 7, 14, 14);
+    fill(b.c, patch, captions::COLORS[index].1);
+    look::frame(b.c, patch, b.theme.outline);
 }
 
-fn font_button(b: &mut Bar, r: Rect, name: &str) {
+fn choice_button(b: &mut Bar, r: Rect, name: &str, field: Field) {
     let color = if r.contains_point(b.mouse) {
         b.theme.hover
     } else {
-        b.theme.window
+        b.theme.panel
     };
     fill(b.c, r, color);
-    look::frame(b.c, r, b.theme.outline);
+    look::frame(b.c, r, b.theme.edge);
     let y = r.center().y;
-    let width = r.width() as i32 - 38;
+    let width = r.width() as i32 - 57;
     label(
         b.c,
-        b.f,
         name,
-        (r.x() + 10, y + 4),
-        TEXT,
-        b.theme.ink,
-        width,
+        ((r.x() + 6, y + 4), width),
+        (b.f, TEXT, b.theme.ink),
     );
-    let arrow = Icon::Down;
-    b.theme.icon(b.c, arrow, r.right() - 15, y, b.theme.ink);
-    b.buttons.push((r, Action::Edit(Edit::ToggleFont)));
+    b.theme
+        .icon(b.c, Icon::Down, (r.right() - 15, y), b.theme.ink);
+    b.labels.choice(b.buttons.len(), field.name(), name);
+    b.buttons.push((r, Action::Edit(Edit::Toggle(field))));
 }
 
-fn font_list(b: &mut Bar, cc: &Captions, r: Rect, cursor: usize) {
-    let count = cc.fonts.len() + 1;
-    let shown = count.min(FONT_ROWS);
-    let first = cursor.saturating_sub(shown / 2).min(count - shown);
-    let x = r.x();
-    let y = r.bottom();
+fn visible(count: usize, height: i32, cursor: usize) -> (usize, usize) {
+    let room = ((height - 12) / 22).max(1) as usize;
+    let shown = count.min(LIST_ROWS).min(room);
+    let first = Captions::list_start(cursor, shown, count);
+    (first, shown)
+}
+
+fn dropdown(b: &mut Bar, cc: &Captions, r: Rect, cursor: usize) {
+    let Some(field) = cc.focused_field() else {
+        return;
+    };
+    let count = field.count(cc.fonts.len());
+    let height = zoom::size(b.c).map_or(480, |size| size.1);
+    let (first, shown) = visible(count, height, cursor);
+    let h = shown as i32 * 22 + 2;
+    let y = r.bottom().min(height - h - 4).max(4);
     let w = r.width() as i32;
-    let list = rect(x, y, w, shown as i32 * 25 + 2);
+    let list = rect(r.x(), y, w, h);
     fill(b.c, list, b.theme.panel);
-    look::frame(b.c, list, b.theme.outline);
-    let active = cc.selected(Field::Font);
+    look::frame(b.c, list, b.theme.edge);
+    let margin = if shown < count {
+        look::tokens::SCROLL_BAR
+    } else {
+        0
+    };
     for i in first..first + shown {
-        let row = rect(x + 1, y + 1 + (i - first) as i32 * 25, w - 2, 25);
-        if cursor == i {
-            fill(b.c, row, b.theme.selection);
-        }
-        let pick = Action::Edit(Edit::Pick(Field::Font, i));
-        let name = cc.font_label(i).replace("    ", " ");
-        b.entry(row, &name, pick, i == active);
+        let top = y + 1 + (i - first) as i32 * 22;
+        let row = rect(r.x() + 1, top, w - 2 - margin, 22);
+        option(b, cc, row, (field, i, cursor));
     }
-    let track = rect(r.right() - 6, y + 1, 5, shown as i32 * 25);
+    let track = rect(r.right() - margin - 1, y + 1, margin, h - 2);
     b.scrollbar(track, first, shown, count);
+}
+
+type OptionRow = (Field, usize, usize);
+
+fn option(b: &mut Bar, cc: &Captions, row: Rect, item: OptionRow) {
+    let (field, i, cursor) = item;
+    let theme = b.theme;
+    if cursor == i {
+        fill(b.c, row, theme.selection);
+        b.theme = theme.selected();
+    }
+    let pick = Action::Edit(Edit::Pick(field, i));
+    let name = cc.field_label(field, i).replace("    ", " ");
+    b.labels.focused(b.buttons.len(), cursor == i);
+    b.entry(row, &name, pick, i == cc.selected(field));
+    swatch(b, row, field, i);
+    b.theme = theme;
+}
+
+#[test]
+fn list_scrolls_at_twenty_one_and_keeps_the_cursor_visible() {
+    assert_eq!(visible(20, 480, 19), (0, 20));
+    assert_eq!(visible(21, 480, 20), (1, 20));
+    assert_eq!(visible(2500, 480, 2499), (2480, 20));
 }
 
 fn footer(b: &mut Bar, area: Rect, focus_row: Option<usize>) {
@@ -213,8 +239,14 @@ fn footer(b: &mut Bar, area: Rect, focus_row: Option<usize>) {
     ];
     for (i, (x, width, name, action)) in buttons.into_iter().enumerate() {
         let button = rect(x, y, width, 32);
-        b.button(button, name, Action::Edit(action), action == Edit::Apply);
-        focus(b, button, focus_row == Some(Field::ALL.len() + i));
+        if action == Edit::Apply {
+            b.primary(button, name, Action::Edit(action));
+        } else {
+            b.button(button, name, Action::Edit(action), false);
+        }
+        let active = focus_row == Some(Field::ALL.len() + i);
+        b.labels.focused(b.buttons.len() - 1, active);
+        focus(b, button, active);
     }
 }
 

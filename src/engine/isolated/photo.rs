@@ -1,15 +1,15 @@
 //! Carry opacity and original high-depth samples with each RGB picture.
 
-use super::*;
-use bear_player::{FrameInfo, Photo};
-
-/// Keep native detail, directory pages and audio tracks mutually exclusive.
-#[derive(Serialize, Deserialize)]
-pub(super) enum Choice {
-    Track(usize),
-    Page(usize),
-    Region([usize; 4]),
-}
+use super::pixels::{ImageHeader, read_picture, write_blocks};
+pub(super) use super::wire::Choice;
+use super::wire::{MAX_PICTURE, MAX_PIXELS, ResultIo, Start, bad, bytes, write_bytes};
+use crate::engine::state::{Description, Image, Request};
+use bear_player::{Card, Details, Media, Photo};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    sync::Arc,
+};
 
 type OpenedMedia = (Result<Media, String>, Details);
 
@@ -176,22 +176,6 @@ fn write_samples(out: &mut dyn Write, rgba: &[u16]) -> ResultIo<()> {
     Ok(())
 }
 
-fn write_blocks(out: &mut dyn Write, info: &FrameInfo) -> ResultIo<()> {
-    let mut buf = Vec::with_capacity(20 * info.blocks.len());
-    for block in &info.blocks {
-        buf.extend(block.qp.to_le_bytes());
-        buf.push(block.large as u8);
-        let [a, b] = block.motion;
-        buf.push(a.is_some() as u8 | (b.is_some() as u8) << 1);
-        for motion in block.motion {
-            for v in motion.unwrap_or_default() {
-                buf.extend(v.to_le_bytes())
-            }
-        }
-    }
-    write_bytes(out, &buf, 20 << 20)
-}
-
 pub(super) fn send_image(out: &mut dyn Write, im: Image) -> ResultIo<()> {
     if let Some(info) = im.info {
         write_blocks(out, &info)?;
@@ -208,7 +192,9 @@ pub(super) fn send_image(out: &mut dyn Write, im: Image) -> ResultIo<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{BLOCK, Layout, read_samples, write_samples};
+    use crate::engine::{isolated::wire::write_bytes, state::Description};
+    use bear_player::Media;
 
     #[test]
     fn photo_layout_requires_video_and_a_known_depth() {

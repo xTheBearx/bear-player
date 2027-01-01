@@ -1,7 +1,7 @@
 //! Browse TIFF directories and icon entries without decoding every page.
 
 use super::{Kind, Media, colors, detect, index, raster, series};
-use crate::{le, short};
+use crate::{binary::le, binary::short};
 use std::{collections::BTreeSet, path::Path};
 
 impl Media {

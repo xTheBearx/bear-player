@@ -40,6 +40,9 @@ pub(super) enum Change {
 }
 
 impl Analysis {
+    pub(super) fn busy(&self) -> bool {
+        self.work.is_some()
+    }
     pub(crate) fn begin(&mut self) -> Arc<AtomicBool> {
         self.cancel = Arc::default();
         self.cancel.clone()
@@ -152,7 +155,8 @@ impl Player {
         if a.cancel.load(Ordering::Relaxed) {
             return;
         }
-        self.msg = match value {
+        let ok = matches!(&value, Ok(Ok(_)));
+        let text = match value {
             Ok(Ok(bins)) => {
                 a.peaks = meter::peaks(&bins);
                 a.bins = bins;
@@ -161,6 +165,29 @@ impl Player {
             Ok(Err(e)) => e,
             Err(_) => "Analysis stopped".into(),
         };
+        self.note_result(ok, text);
+    }
+
+    pub(super) fn can_analyze(&self, change: Change) -> bool {
+        let analysis = &self.ui.analysis;
+        match change {
+            Change::Wave => {
+                analysis.busy() || !analysis.bins.is_empty() || self.can_scan_waveform()
+            }
+            Change::Align => !analysis.bins.is_empty() && !self.cues.is_empty(),
+            Change::Undo => analysis.original.is_some(),
+        }
+    }
+
+    fn can_scan_waveform(&self) -> bool {
+        self.list.get(self.idx).is_some_and(|path| {
+            !bear_player::network::remote(path)
+                && !matches!(extension(path).as_str(), "dvd" | "ifo")
+                && self
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| !m.source.live && !m.source.still)
+        })
     }
 
     fn waveform(&mut self) {
@@ -173,13 +200,11 @@ impl Player {
         let Some(path) = self.list.get(self.idx).cloned() else {
             return;
         };
-        if bear_player::network::remote(&path)
-            || self.media.as_ref().is_none_or(|m| m.live || m.still)
-            || matches!(extension(&path).as_str(), "dvd" | "ifo")
-        {
+        if !self.can_scan_waveform() {
             self.msg = "Choose a seekable local audio or video file".into();
             return;
         }
+        let a = &mut self.ui.analysis;
         let stop = a.begin();
         let track = self.ui.audio_index;
         a.track = track;

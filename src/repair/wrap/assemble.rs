@@ -1,7 +1,18 @@
 // Interleave recovered stretches once and feed packets to both files.
-use super::*;
-use crate::repair::Total;
-use output::Copies;
+use super::{
+    headers::shows,
+    input::Stretch,
+    matching::{data, pairs, partners, second},
+    output::Copies,
+    target::Target,
+};
+use crate::{
+    demux::Packet,
+    index,
+    repair::{Job, NOTHING, STOP, Total, matroska},
+};
+use std::{ops::Range, path::Path};
+
 type Ordered = (f64, usize, Packet);
 type Saved = Result<(), String>;
 
@@ -69,7 +80,14 @@ impl Mux<'_> {
         let time = self.total.seconds + p.time;
         self.files.note(&self.targets[j].codec);
         for writer in &mut self.writers {
-            let write = writer.add(j, time, p.length as f64, flags, b, picture);
+            let block = matroska::Block {
+                track: j,
+                time,
+                length: p.length as f64,
+                flags,
+                picture,
+            };
+            let write = writer.add(block, b);
             write.map_err(|e| e.to_string())?;
         }
         Ok(())

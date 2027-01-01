@@ -2,9 +2,12 @@
 use super::{read::Reader, tables::ZIGZAG4, tables::ZIGZAG8};
 use crate::color::Signal;
 
+mod groups;
+pub use groups::Groups;
+
 pub type Lists = ([[u8; 16]; 6], [[u8; 64]; 6]);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Sps {
     pub profile: u32,
     pub constraints: u32,
@@ -63,133 +66,112 @@ impl Sps {
         }
     }
     pub fn parse(r: &mut Reader) -> Option<(usize, Self)> {
-        let profile = r.get(8);
-        let constraints = r.get(8);
-        // The level only announces limits.
-        let level = r.get(8);
+        let mut sps = Self {
+            profile: r.get(8),
+            constraints: r.get(8),
+            // The level only announces limits.
+            level: r.get(8),
+            format: 1,
+            depth: [8, 8],
+            ..Self::default()
+        };
         let id = r.ue() as usize;
         if id > 31 {
             return None;
         }
-        let (mut format, mut separate, mut depth, mut lossless) = (1, false, [8, 8], false);
-        let mut lists = None;
-        if matches!(
-            profile,
-            100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 134 | 135 | 138 | 139
-        ) {
-            format = r.ue() as usize;
-            if format > 3 {
-                return None;
-            }
-            separate = format == 3 && r.flag();
-            depth = [r.ue() as usize, r.ue() as usize];
-            if depth[0] > 6 || depth[1] > 6 {
-                return None;
-            }
-            depth = depth.map(|v| v + 8);
-            lossless = r.flag();
-            if r.flag() {
-                lists = Some(scaling(r, None, if format == 3 { 6 } else { 2 }));
-            }
-        }
-        let frame_bits = r.ue() as usize + 4;
-        let poc_type = r.ue();
-        if frame_bits > 16 || poc_type > 2 {
-            return None;
-        }
-        let mut poc_bits = 0;
-        let mut delta_always_zero = false;
-        let (mut offset_non_ref, mut offset_bottom, mut cycle) = (0, 0, vec![]);
-        if poc_type == 0 {
-            poc_bits = r.ue() as usize + 4;
-            if poc_bits > 16 {
-                return None;
-            }
-        } else if poc_type == 1 {
-            delta_always_zero = r.flag();
-            offset_non_ref = r.se();
-            offset_bottom = r.se();
-            let n = r.ue();
-            if n > 255 {
-                return None;
-            }
-            cycle = (0..n).map(|_| r.se()).collect();
-        }
-        let refs = r.ue() as usize;
-        let gaps = r.flag();
-        let cols = (r.ue() as usize).wrapping_add(1);
-        let units = (r.ue() as usize).wrapping_add(1);
-        if refs > 16 || !(1..=1024).contains(&cols) || !(1..=1024).contains(&units) {
-            return None;
-        }
-        let frame_only = r.flag();
-        let mbaff = !frame_only && r.flag();
-        let rows = if frame_only { units } else { units * 2 };
-        let direct8 = r.flag();
-        if rows > 1024 || cols * rows > 1 << 18 || r.over() {
-            return None;
-        }
-        let mut crop = [0; 4];
+        sps.sample_format(r)?;
+        sps.picture_order(r)?;
+        sps.geometry(r)?;
         if r.flag() {
-            let (x, y) = match format {
-                1 => (2, 2),
-                2 => (2, 1),
-                _ => (1, 1),
-            };
-            let y = if frame_only { y } else { y * 2 };
-            crop = [x, x, y, y].map(|unit| (r.ue() as usize).saturating_mul(unit));
-            // Damaged offsets would leave no picture. Show everything instead.
-            if crop[0].saturating_add(crop[1]) >= cols * 16
-                || crop[2].saturating_add(crop[3]) >= rows * 16
-            {
-                crop = [0; 4]
-            }
+            sps.crop_window(r);
         }
-        let mut sps = Self {
-            profile,
-            constraints,
-            level,
-            format,
-            separate,
-            depth,
-            lossless,
-            lists,
-            frame_bits,
-            poc_type,
-            poc_bits,
-            delta_always_zero,
-            offset_non_ref,
-            offset_bottom,
-            cycle,
-            refs,
-            gaps,
-            cols,
-            rows,
-            frame_only,
-            mbaff,
-            direct8,
-            crop,
-            signal: None,
-            shape: None,
-            fps: None,
-        };
         if r.flag() {
             sps.vui(r)
         }
         Some((id, sps))
     }
-    fn vui(&mut self, r: &mut Reader) {
-        if r.flag() {
-            let kind = r.get(8) as usize;
-            let mut own = (0, 0);
-            if kind == 255 {
-                own = (r.get(16) as usize, r.get(16) as usize)
+    fn sample_format(&mut self, r: &mut Reader) -> Option<()> {
+        if matches!(
+            self.profile,
+            100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 134 | 135 | 138 | 139
+        ) {
+            self.format = r.ue() as usize;
+            if self.format > 3 {
+                return None;
             }
-            self.shape = crate::shape::listed(kind, own).filter(|_| !r.over())
+            self.separate = self.format == 3 && r.flag();
+            self.depth = [r.ue() as usize, r.ue() as usize];
+            if self.depth[0] > 6 || self.depth[1] > 6 {
+                return None;
+            }
+            self.depth = self.depth.map(|v| v + 8);
+            self.lossless = r.flag();
+            if r.flag() {
+                self.lists = Some(scaling(r, None, if self.format == 3 { 6 } else { 2 }));
+            }
         }
-        if r.flag() {
-            r.get(1);
+
+        Some(())
+    }
+    fn picture_order(&mut self, r: &mut Reader) -> Option<()> {
+        self.frame_bits = r.ue() as usize + 4;
+        self.poc_type = r.ue();
+        if self.frame_bits > 16 || self.poc_type > 2 {
+            return None;
         }
+        if self.poc_type == 0 {
+            self.poc_bits = r.ue() as usize + 4;
+            if self.poc_bits > 16 {
+                return None;
+            }
+        } else if self.poc_type == 1 {
+            self.delta_always_zero = r.flag();
+            self.offset_non_ref = r.se();
+            self.offset_bottom = r.se();
+            let n = r.ue();
+            if n > 255 {
+                return None;
+            }
+            self.cycle = (0..n).map(|_| r.se()).collect();
+        }
+
+        Some(())
+    }
+    fn geometry(&mut self, r: &mut Reader) -> Option<()> {
+        self.refs = r.ue() as usize;
+        self.gaps = r.flag();
+        self.cols = (r.ue() as usize).wrapping_add(1);
+        let units = (r.ue() as usize).wrapping_add(1);
+        if self.refs > 16 || !(1..=1024).contains(&self.cols) || !(1..=1024).contains(&units) {
+            return None;
+        }
+        self.frame_only = r.flag();
+        self.mbaff = !self.frame_only && r.flag();
+        self.rows = if self.frame_only { units } else { units * 2 };
+        self.direct8 = r.flag();
+        if self.rows > 1024 || self.cols * self.rows > 1 << 18 || r.over() {
+            return None;
+        }
+
+        Some(())
+    }
+    fn crop_window(&mut self, r: &mut Reader) {
+        let (x, y) = match self.format {
+            1 => (2, 2),
+            2 => (2, 1),
+            _ => (1, 1),
+        };
+        let y = if self.frame_only { y } else { y * 2 };
+        self.crop = [x, x, y, y].map(|unit| (r.ue() as usize).saturating_mul(unit));
+        // Damaged offsets would leave no picture. Show everything instead.
+        if self.crop[0].saturating_add(self.crop[1]) >= self.cols * 16
+            || self.crop[2].saturating_add(self.crop[3]) >= self.rows * 16
+        {
+            self.crop = [0; 4]
+        }
+    }
+
+    fn signal_info(&mut self, r: &mut Reader) -> bool {
         if r.flag() {
             r.get(3);
             let mut signal = Signal {
@@ -203,9 +185,26 @@ impl Sps {
             }
             // Some writers truncate the optional part.
             if r.over() {
-                return;
+                return false;
             }
             self.signal = Some(signal);
+        }
+        true
+    }
+    fn vui(&mut self, r: &mut Reader) {
+        if r.flag() {
+            let kind = r.get(8) as usize;
+            let mut own = (0, 0);
+            if kind == 255 {
+                own = (r.get(16) as usize, r.get(16) as usize)
+            }
+            self.shape = crate::shape::listed(kind, own).filter(|_| !r.over())
+        }
+        if r.flag() {
+            r.get(1);
+        }
+        if !self.signal_info(r) {
+            return;
         }
         if r.flag() {
             r.ue();
@@ -241,29 +240,30 @@ const DEFAULT8: [[u8; 64]; 2] = [
         27, 27, 27, 28, 28, 28, 28, 28, 30, 30, 30, 30, 32, 32, 32, 33, 33, 35,
     ],
 ];
+fn list<const N: usize>(r: &mut Reader, fallback: [u8; N], default: [u8; N]) -> [u8; N] {
+    if !r.flag() {
+        return fallback;
+    }
+    let (mut last, mut next) = (8i32, 8i32);
+    let mut out = [0; N];
+    for (i, value) in out.iter_mut().enumerate() {
+        if next != 0 {
+            next = (last + r.se()) & 255;
+            if i == 0 && next == 0 {
+                return default;
+            }
+        }
+        if next != 0 {
+            last = next
+        }
+        *value = last as u8
+    }
+    out
+}
+
 // Lists stay in zigzag order. A missing list repeats an earlier one, or the
 // sequence list or the default when it is the first.
 fn scaling(r: &mut Reader, base: Option<&Lists>, large: usize) -> Lists {
-    fn list<const N: usize>(r: &mut Reader, fallback: [u8; N], default: [u8; N]) -> [u8; N] {
-        if !r.flag() {
-            return fallback;
-        }
-        let (mut last, mut next) = (8i32, 8i32);
-        let mut out = [0; N];
-        for i in 0..N {
-            if next != 0 {
-                next = (last + r.se()) & 255;
-                if i == 0 && next == 0 {
-                    return default;
-                }
-            }
-            if next != 0 {
-                last = next
-            }
-            out[i] = last as u8
-        }
-        out
-    }
     let mut out = ([[0; 16]; 6], [[0; 64]; 6]);
     for i in 0..6 {
         let default = DEFAULT4[i / 3];
@@ -295,43 +295,46 @@ pub struct Scales {
     pub four: [[[i32; 16]; 6]; 6],
     pub eight: [[[i32; 64]; 6]; 6],
 }
+const V4: [[i32; 3]; 6] = [
+    [10, 16, 13],
+    [11, 18, 14],
+    [13, 20, 16],
+    [14, 23, 18],
+    [16, 25, 20],
+    [18, 29, 23],
+];
+const V8: [[i32; 6]; 6] = [
+    [20, 18, 32, 19, 25, 24],
+    [22, 19, 35, 21, 28, 26],
+    [26, 23, 42, 24, 33, 31],
+    [28, 25, 45, 26, 35, 33],
+    [32, 28, 51, 30, 40, 38],
+    [36, 32, 58, 34, 46, 43],
+];
 impl Scales {
     fn new((four, eight): &Lists) -> Box<Self> {
-        const V4: [[i32; 3]; 6] = [
-            [10, 16, 13],
-            [11, 18, 14],
-            [13, 20, 16],
-            [14, 23, 18],
-            [16, 25, 20],
-            [18, 29, 23],
-        ];
-        const V8: [[i32; 6]; 6] = [
-            [20, 18, 32, 19, 25, 24],
-            [22, 19, 35, 21, 28, 26],
-            [26, 23, 42, 24, 33, 31],
-            [28, 25, 45, 26, 35, 33],
-            [32, 28, 51, 30, 40, 38],
-            [36, 32, 58, 34, 46, 43],
-        ];
         let mut out = Box::new(Self {
             four: [[[0; 16]; 6]; 6],
             eight: [[[0; 64]; 6]; 6],
         });
         for i in 0..6 {
             for q in 0..6 {
-                for (k, &pos) in ZIGZAG4.iter().enumerate() {
-                    let (x, y) = (pos as usize % 4, pos as usize / 4);
-                    let class = if x % 2 != y % 2 { 2 } else { x % 2 };
-                    out.four[i][q][pos as usize] = four[i][k] as i32 * V4[q][class]
-                }
-                for (k, &pos) in ZIGZAG8.iter().enumerate() {
-                    let (x, y) = (pos as usize % 8, pos as usize / 8);
-                    let class = [0, 3, 4, 3, 3, 1, 5, 1, 4, 5, 2, 5, 3, 1, 5, 1][y % 4 * 4 + x % 4];
-                    out.eight[i][q][pos as usize] = eight[i][k] as i32 * V8[q][class]
-                }
+                out.fill_scales(i, q, four, eight);
             }
         }
         out
+    }
+    fn fill_scales(&mut self, i: usize, q: usize, four: &[[u8; 16]; 6], eight: &[[u8; 64]; 6]) {
+        for (k, &pos) in ZIGZAG4.iter().enumerate() {
+            let (x, y) = (pos as usize % 4, pos as usize / 4);
+            let class = if x % 2 != y % 2 { 2 } else { x % 2 };
+            self.four[i][q][pos as usize] = four[i][k] as i32 * V4[q][class]
+        }
+        for (k, &pos) in ZIGZAG8.iter().enumerate() {
+            let (x, y) = (pos as usize % 8, pos as usize / 8);
+            let class = [0, 3, 4, 3, 3, 1, 5, 1, 4, 5, 2, 5, 3, 1, 5, 1][y % 4 * 4 + x % 4];
+            self.eight[i][q][pos as usize] = eight[i][k] as i32 * V8[q][class]
+        }
     }
 }
 
@@ -353,182 +356,67 @@ pub struct Pps {
     pub lists: Box<Lists>,
     pub scales: Box<Scales>,
 }
-/// Slice group map description for flexible macroblock ordering.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Groups {
-    pub count: usize,
-    pub kind: u32,
-    pub runs: Vec<usize>,
-    pub boxes: Vec<(usize, usize)>,
-    pub reverse: bool,
-    pub rate: usize,
-    pub ids: Vec<u8>,
-}
-impl Groups {
-    /// Slice group of every macroblock address, section 8.2.2.
-    pub fn map(&self, sps: &Sps, field: bool, cycle: usize) -> Vec<u8> {
-        let w = sps.cols;
-        let h = sps.rows / if sps.frame_only { 1 } else { 2 };
-        let size = w * h;
-        let first = cycle.saturating_mul(self.rate).min(size);
-        let upper = if self.reverse { size - first } else { first };
-        let (front, back) = (self.reverse as u8, !self.reverse as u8);
-        let mut map = vec![0u8; size];
-        match self.kind {
-            0 => {
-                let mut i = 0;
-                for g in (0..self.count).cycle() {
-                    if i >= size {
-                        break;
-                    }
-                    let end = i.saturating_add(self.runs[g]).min(size);
-                    map[i..end].fill(g as u8);
-                    i = end
-                }
-            }
-            1 => {
-                for (i, v) in map.iter_mut().enumerate() {
-                    *v = ((i % w + i / w * self.count / 2) % self.count) as u8
-                }
-            }
-            2 => {
-                map.fill(self.count as u8 - 1);
-                for (g, &(a, b)) in self.boxes.iter().enumerate().rev() {
-                    for y in a / w..(b / w + 1).min(h) {
-                        for x in a % w..b % w + 1 {
-                            map[y * w + x] = g as u8
-                        }
-                    }
-                }
-            }
-            3 => {
-                map.fill(1);
-                let (w, h) = (w as i32, h as i32);
-                let r = self.reverse as i32;
-                let (mut x, mut y) = ((w - r) / 2, (h - r) / 2);
-                let (mut left, mut top, mut right, mut bottom) = (x, y, x, y);
-                let (mut dx, mut dy) = (r - 1, r);
-                let mut k = 0;
-                while k < first {
-                    let v = &mut map[(y * w + x) as usize];
-                    k += *v as usize;
-                    *v = 0;
-                    if dx == -1 && x == left {
-                        left = (left - 1).max(0);
-                        x = left;
-                        (dx, dy) = (0, 2 * r - 1)
-                    } else if dx == 1 && x == right {
-                        right = (right + 1).min(w - 1);
-                        x = right;
-                        (dx, dy) = (0, 1 - 2 * r)
-                    } else if dy == -1 && y == top {
-                        top = (top - 1).max(0);
-                        y = top;
-                        (dx, dy) = (1 - 2 * r, 0)
-                    } else if dy == 1 && y == bottom {
-                        bottom = (bottom + 1).min(h - 1);
-                        y = bottom;
-                        (dx, dy) = (2 * r - 1, 0)
-                    } else {
-                        (x, y) = (x + dx, y + dy)
-                    }
-                }
-            }
-            4 => {
-                map[..upper].fill(front);
-                map[upper..].fill(back)
-            }
-            5 => {
-                for k in 0..size {
-                    map[k % h * w + k / h] = if k < upper { front } else { back }
-                }
-            }
-            _ => {
-                for (v, &g) in map.iter_mut().zip(&self.ids) {
-                    *v = g
-                }
-            }
-        }
-        if sps.frame_only || field {
-            return map;
-        }
-        (0..size * 2)
-            .map(|i| {
-                if sps.mbaff {
-                    map[i / 2]
-                } else {
-                    map[i / (2 * w) * w + i % w]
-                }
-            })
-            .collect()
-    }
-}
 /// Sequence parameter set used by a picture parameter set.
 pub fn owner(r: &mut Reader) -> Option<(usize, usize)> {
     let (id, sps) = (r.ue() as usize, r.ue() as usize);
     (id < 256 && sps < 32).then_some((id, sps))
 }
-impl Pps {
-    /// Parsing depends on the sequence, so it happens when the set is used.
-    pub fn parse(r: &mut Reader, sps: &Sps) -> Option<Self> {
+
+/// Fields common to pictures with and without the optional transform data.
+struct PictureFields {
+    cabac: bool,
+    bottom_delta: bool,
+    groups: Option<Groups>,
+    active: [usize; 2],
+    weighted: bool,
+    bipred: u32,
+    qp: i32,
+    qs: i32,
+    first: i32,
+    filter: bool,
+    constrained: bool,
+    redundant: bool,
+}
+
+impl PictureFields {
+    fn read(r: &mut Reader) -> Option<Self> {
         owner(r)?;
         let cabac = r.flag();
         let bottom_delta = r.flag();
         let count = r.ue() as usize + 1;
-        let mut groups = None;
-        if count > 1 {
-            if count > 8 {
-                return None;
-            }
-            let mut g = Groups {
-                count,
-                kind: r.ue(),
-                runs: vec![],
-                boxes: vec![],
-                reverse: false,
-                rate: 0,
-                ids: vec![],
-            };
-            match g.kind {
-                0 => g.runs = (0..count).map(|_| r.ue() as usize + 1).collect(),
-                1 => (),
-                2 => {
-                    g.boxes = (1..count)
-                        .map(|_| (r.ue() as usize, r.ue() as usize))
-                        .collect()
-                }
-                3..=5 => {
-                    g.reverse = r.flag();
-                    g.rate = r.ue() as usize + 1
-                }
-                6 => {
-                    let n = r.ue() as usize + 1;
-                    if n > 1 << 18 {
-                        return None;
-                    }
-                    let bits = (count - 1).ilog2() as usize + 1;
-                    g.ids = (0..n).map(|_| r.get(bits) as u8).collect()
-                }
-                _ => return None,
-            }
-            groups = Some(g)
-        }
-        let active = [r.ue() as usize + 1, r.ue() as usize + 1];
-        let weighted = r.flag();
-        let bipred = r.get(2);
-        let (qp, qs) = (26 + r.se(), 26 + r.se());
-        let first = r.se();
-        let filter = r.flag();
-        let constrained = r.flag();
-        let redundant = r.flag();
-        if active.iter().any(|&n| n > 32)
-            || bipred > 2
-            || !(-48..=51).contains(&qp)
-            || !(-12..=12).contains(&first)
-            || r.over()
-        {
-            return None;
-        }
+
+        let groups = if count > 1 {
+            Some(Groups::parse(r, count)?)
+        } else {
+            None
+        };
+        let base = Self {
+            cabac,
+            bottom_delta,
+            groups,
+            active: [r.ue() as usize + 1, r.ue() as usize + 1],
+            weighted: r.flag(),
+            bipred: r.get(2),
+            qp: 26 + r.se(),
+            qs: 26 + r.se(),
+            first: r.se(),
+            filter: r.flag(),
+            constrained: r.flag(),
+            redundant: r.flag(),
+        };
+        base.valid(r).then_some(base)
+    }
+
+    fn valid(&self, r: &Reader) -> bool {
+        !self.active.iter().any(|&n| n > 32)
+            && self.bipred <= 2
+            && (-48..=51).contains(&self.qp)
+            && (-12..=12).contains(&self.first)
+            && !r.over()
+    }
+
+    fn extensions(&self, r: &mut Reader, sps: &Sps) -> Option<(bool, i32, Lists)> {
+        let first = self.first;
         let (mut transform8, mut second) = (false, first);
         let mut lists = sps.lists.unwrap_or(([[16; 16]; 6], [[16; 64]; 6]));
         if r.more() {
@@ -546,22 +434,43 @@ impl Pps {
                 return None;
             }
         }
+
+        Some((transform8, second, lists))
+    }
+}
+impl Pps {
+    /// Parsing depends on the sequence, so it happens when the set is used.
+    pub fn parse(r: &mut Reader, sps: &Sps) -> Option<Self> {
+        let base = PictureFields::read(r)?;
+        let (transform8, second, lists) = base.extensions(r, sps)?;
         Some(Self {
-            cabac,
-            bottom_delta,
-            groups,
-            active,
-            weighted,
-            bipred,
-            qp,
-            qs,
-            chroma: [first, second],
-            filter,
-            constrained,
-            redundant,
+            cabac: base.cabac,
+            bottom_delta: base.bottom_delta,
+            groups: base.groups,
+            active: base.active,
+            weighted: base.weighted,
+            bipred: base.bipred,
+            qp: base.qp,
+            qs: base.qs,
+            chroma: [base.first, second],
+            filter: base.filter,
+            constrained: base.constrained,
+            redundant: base.redundant,
             transform8,
             scales: Scales::new(&lists),
             lists: Box::new(lists),
         })
+    }
+}
+
+#[test]
+fn absent_scaling_lists_follow_their_own_plane_fallbacks() {
+    let base = ([[11; 16]; 6], std::array::from_fn(|i| [22 + i as u8; 64]));
+    let mut r = Reader::new(&[0; 16]);
+    let (small, large) = scaling(&mut r, Some(&base), 2);
+    assert_eq!(r.pos, 8);
+    assert_eq!(small, base.0);
+    for (i, list) in large.iter().enumerate() {
+        assert_eq!(list, &base.1[i % 2]);
     }
 }

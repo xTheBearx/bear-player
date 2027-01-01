@@ -5,15 +5,21 @@
 /// wrong scale of the coefficients shows there.
 pub fn edges<T: Into<i32> + Copy>(p: &[T], w: usize) -> f64 {
     let (mut edge, mut inner) = ([0u64; 2], [0u64; 2]);
+    let mut add = |at: usize, d: u32| {
+        let t = if at.is_multiple_of(4) {
+            &mut edge
+        } else {
+            &mut inner
+        };
+        t[0] += d as u64;
+        t[1] += 1;
+    };
     for (y, pair) in p.windows(2 * w).step_by(w).enumerate() {
         for x in 1..w {
             let v = pair[w + x].into();
             let (a, b) = (pair[w + x - 1].into(), pair[x].into());
-            for (at, d) in [(x, v.abs_diff(a)), (y + 1, v.abs_diff(b))] {
-                let t = if at % 4 == 0 { &mut edge } else { &mut inner };
-                t[0] += d as u64;
-                t[1] += 1
-            }
+            add(x, v.abs_diff(a));
+            add(y + 1, v.abs_diff(b));
         }
     }
     let mean = |t: [u64; 2]| (t[0] as f64 + 1.) / t[1].max(1) as f64;

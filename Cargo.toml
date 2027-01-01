@@ -1,6 +1,6 @@
 [package]
 name = "bear-player"
-version = "0.6.6"
+version = "0.6.7"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/xTheBearx/bear-player"
@@ -12,6 +12,7 @@ wma-trace = []
 own-sdl = ["sdl2/bundled", "sdl2/static-link"]
 
 [dependencies]
+accesskit = "0.25.2"
 moxcms = "0.8.2"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive", "rc"] }
@@ -28,16 +29,19 @@ image = { version = "0.25.10", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
+accesskit_windows = "0.35.3"
+raw-window-handle = "0.6"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Isolation",
     "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Pipes",
     "Win32_System_Threading", "Win32_System_SystemInformation",
 ] }
-sdl2 = { version = "0.39", features = ["bundled", "static-link"] }
+sdl2 = { version = "0.39", features = ["bundled", "static-link", "raw-window-handle"] }
 
 [target.'cfg(not(windows))'.dependencies]
 sdl2 = "0.39"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = "0.24.2"
 libc = "0.2"
 zbus = { version = "6.11", default-features = false, features = ["default-rt", "service"] }

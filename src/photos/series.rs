@@ -7,7 +7,7 @@ fn options() -> Options {
     Options::new()
         .with_max_threads(1)
         .with_max_pixels(8192 * 8192)
-        .with_max_memory_bytes(crate::LIMIT as u64 * 2)
+        .with_max_memory_bytes(crate::binary::LIMIT as u64 * 2)
 }
 
 pub(super) fn decode(kind: Kind, b: &[u8], playback: bool) -> Option<Media> {
@@ -291,7 +291,7 @@ impl Series {
         let m = &mut self.media;
         if self.times.len() > 1 {
             m.fps = self.times.len() as f64 / self.elapsed;
-            let times = crate::Timeline::from_display_times;
+            let times = crate::timing::Timeline::from_display_times;
             m.timeline = times(self.times, self.elapsed)?;
         }
         m.photo.as_ref()?;

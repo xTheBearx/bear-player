@@ -1,8 +1,7 @@
 // The size of the interface. All places are counted in units, and a unit is a
 // pixel at 100%. What draws turns them into pixels, so that text and lines
 // are as sharp as the screen allows. A picture is not measured in units.
-use super::*;
-use sdl2::rect::Rect;
+use sdl2::{event::Event, rect::Rect, render::WindowCanvas};
 use std::cell::Cell;
 thread_local! {
     /// Pixels of a unit.
@@ -43,15 +42,6 @@ pub(super) fn units(r: Rect) -> Rect {
     let (right, bottom) = (back(r.right()), back(r.bottom()));
     Rect::new(x, y, (right - x).max(1) as u32, (bottom - y).max(1) as u32)
 }
-/// How far a letter moves the pen, in pixels.
-pub(crate) fn advance(m: &bear_player::font::Metrics) -> i32 {
-    m.advance_width.round() as i32
-}
-/// Width of a text in units.
-pub(crate) fn width(f: &Font, s: impl Iterator<Item = char>, size: f32) -> i32 {
-    let pixels: i32 = s.map(|ch| advance(&f.metrics(ch, size * get()))).sum();
-    (pixels as f32 / get()).ceil() as i32
-}
 /// Size of the window in units. The last ones may be cut off.
 pub(super) fn size(c: &WindowCanvas) -> Result<(i32, i32), String> {
     let (w, h) = c.output_size()?;
@@ -74,54 +64,71 @@ fn wanted(video: &sdl2::VideoSubsystem, screen: i32) -> f32 {
     // Small differences would only cost sharpness.
     (zoom * 20.).round() / 20.
 }
+#[cfg(target_os = "linux")]
+mod xft {
+    pub(super) fn dpi_of(resources: &str) -> Option<f32> {
+        let mut lines = resources.lines().filter_map(|l| l.split_once(':'));
+        let (_, dpi) = lines.find(|(name, _)| name.trim() == "Xft.dpi")?;
+        dpi.trim().parse().ok()
+    }
+
+    #[test]
+    fn reads_only_xft_dpi() {
+        let text = "Xft.antialias:\t1\nXft.dpi:\t192\nXcursor.size:\t48\n";
+        assert_eq!(dpi_of(text), Some(192.));
+        assert_eq!(dpi_of("Xft.hinting: 1"), None);
+    }
+}
+
 /// The desktop tells programs under X11 with `Xft.dpi` how large they should
 /// be. SDL has loaded the library already.
 #[cfg(all(target_os = "linux", not(test)))]
-#[allow(unsafe_code)]
 fn desktop_dpi() -> Option<f32> {
+    static FOUND: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(xresources::read)
+}
+#[cfg(all(target_os = "linux", not(test)))]
+#[allow(unsafe_code)]
+mod xresources {
+    use super::xft::dpi_of;
     use std::ffi::{CStr, c_char, c_int, c_void};
     type Open = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type Text = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
-    static FOUND: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    // SAFETY: these are the types of Xlib. The display is not shared, and the
-    // text belongs to it, so it is read before the display is closed.
-    *FOUND.get_or_init(|| unsafe {
-        let mode = libc::RTLD_NOLOAD | libc::RTLD_LAZY;
-        let library = libc::dlopen(c"libX11.so.6".as_ptr(), mode);
-        if library.is_null() {
-            return None;
+    pub(super) fn read() -> Option<f32> {
+        // SAFETY: these are the types of Xlib. The display is not shared, and the
+        // text belongs to it, so it is read before the display is closed.
+        unsafe {
+            let mode = libc::RTLD_NOLOAD | libc::RTLD_LAZY;
+            let library = libc::dlopen(c"libX11.so.6".as_ptr(), mode);
+            if library.is_null() {
+                return None;
+            }
+            let find = |name: &CStr| {
+                let f = libc::dlsym(library, name.as_ptr());
+                (!f.is_null()).then_some(f)
+            };
+            let open: Open = std::mem::transmute(find(c"XOpenDisplay")?);
+            let text: Text = std::mem::transmute(find(c"XResourceManagerString")?);
+            let close: Close = std::mem::transmute(find(c"XCloseDisplay")?);
+            let display = open(std::ptr::null());
+            if display.is_null() {
+                return None;
+            }
+            let all = text(display);
+            let dpi = if all.is_null() {
+                None
+            } else {
+                dpi_of(&CStr::from_ptr(all).to_string_lossy())
+            };
+            close(display);
+            dpi
         }
-        let find = |name: &CStr| {
-            let f = libc::dlsym(library, name.as_ptr());
-            (!f.is_null()).then_some(f)
-        };
-        let open: Open = std::mem::transmute(find(c"XOpenDisplay")?);
-        let text: Text = std::mem::transmute(find(c"XResourceManagerString")?);
-        let close: Close = std::mem::transmute(find(c"XCloseDisplay")?);
-        let display = open(std::ptr::null());
-        if display.is_null() {
-            return None;
-        }
-        let all = text(display);
-        let dpi = if all.is_null() {
-            None
-        } else {
-            dpi_of(&CStr::from_ptr(all).to_string_lossy())
-        };
-        close(display);
-        dpi
-    })
+    }
 }
 #[cfg(any(all(unix, test), not(any(windows, target_os = "linux"))))]
 fn desktop_dpi() -> Option<f32> {
     None
-}
-#[cfg(target_os = "linux")]
-fn dpi_of(resources: &str) -> Option<f32> {
-    let mut lines = resources.lines().filter_map(|l| l.split_once(':'));
-    let (_, dpi) = lines.find(|(name, _)| name.trim() == "Xft.dpi")?;
-    dpi.trim().parse().ok()
 }
 /// The first window, on the first screen.
 pub(crate) fn first(video: &sdl2::VideoSubsystem) -> (u32, u32) {
@@ -174,21 +181,29 @@ impl Fit {
 pub(super) fn mini() -> (u32, u32) {
     window((400, 225))
 }
+// Match the rounded edges in area(). At fractional zoom the first pixel
+// of a new control may lie before the unrounded start of that control.
+fn hit_unit(point: i32) -> i32 {
+    let pixel = (point as f32 * DENSITY.get()).floor() as i32;
+    let unit = (pixel as f32 / get()).floor() as i32;
+    let next = unit.saturating_add(1);
+    if at(next) <= pixel { next } else { unit }
+}
+
 /// An event with its place in units.
 pub(super) fn event(mut e: Event) -> Event {
-    let scale = DENSITY.get() / get();
     if let Event::MouseMotion { x, y, .. }
     | Event::MouseButtonDown { x, y, .. }
     | Event::MouseButtonUp { x, y, .. } = &mut e
     {
         for v in [x, y] {
-            *v = (*v as f32 * scale).floor() as i32
+            *v = hit_unit(*v);
         }
     }
     e
 }
 #[cfg(test)]
-pub(super) fn with<T>(zoom: f32, run: impl FnOnce() -> T) -> T {
+pub(crate) fn with<T>(zoom: f32, run: impl FnOnce() -> T) -> T {
     let old = ZOOM.replace(zoom);
     let result = run();
     ZOOM.set(old);
@@ -212,6 +227,19 @@ mod tests {
         }
     }
     #[test]
+    fn every_pixel_of_the_layout_strip_hits_its_drawn_unit() {
+        for percent in SIZES {
+            with(percent as f32 / 100., || {
+                for unit in -30..350 {
+                    for pixel in at(unit)..at(unit + 1) {
+                        assert_eq!(hit_unit(pixel), unit, "{percent}% at {pixel}");
+                    }
+                }
+            })
+        }
+    }
+
+    #[test]
     fn clicks_hit_what_is_drawn() {
         for percent in SIZES {
             with(percent as f32 / 100., || {
@@ -231,12 +259,7 @@ mod tests {
                         let Event::MouseButtonUp { x: u, y: v, .. } = e else {
                             panic!()
                         };
-                        // Half a pixel may belong to either side.
-                        if shown.left() < x && x < shown.right() - 1 {
-                            assert!((36..=68).contains(&u) && (52..=70).contains(&v), "{x} {u}");
-                        }
-                        let far = x < shown.left() - 1 || x > shown.right();
-                        assert!(!far || !button.contains_point((u, 55)), "{x} {u}");
+                        assert_eq!(button.contains_point((u, v)), shown.contains_point((x, y)));
                     }
                 }
             })
@@ -248,11 +271,5 @@ mod tests {
         assert_eq!(fitting(1.5, Some((1920, 1040))), 1.5);
         assert_eq!(fitting(3., Some((1720, 1040))), 2.);
         assert_eq!(fitting(2., Some((800, 400))), 1.);
-        #[cfg(target_os = "linux")]
-        {
-            let text = "Xft.antialias:\t1\nXft.dpi:\t192\nXcursor.size:\t48\n";
-            assert_eq!(dpi_of(text), Some(192.));
-            assert_eq!(dpi_of("Xft.hinting: 1"), None);
-        }
     }
 }

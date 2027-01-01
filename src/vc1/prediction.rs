@@ -2,12 +2,41 @@
 
 use super::*;
 
+type Destination<'a> = (&'a mut Block, bool);
+
+/// The second prediction of an average rounds the other way.
+fn fast_uv(v: Vector, average: bool) -> Vector {
+    v.map(|t| {
+        if average {
+            t + (t & 1) * t.signum()
+        } else {
+            t - (t & 1) * t.signum()
+        }
+    })
+}
+
+impl Area {
+    fn square(size: usize) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            w: size,
+            h: size,
+            step: 1,
+        }
+    }
+}
+
 impl Work<'_> {
-    fn view(&self, dir: usize, plane: usize, parity: Option<usize>) -> Option<View<'_>> {
+    fn reference(&self, dir: usize, parity: Option<usize>) -> Option<&Frame> {
         let p = self.p;
         let own = usize::from(p.bottom);
         let near = p.second && dir == 0 && parity == Some(1 - own);
-        let f = if near { self.pair } else { self.refs[dir] }?;
+        if near { self.pair } else { self.refs[dir] }
+    }
+
+    fn view(&self, dir: usize, plane: usize, parity: Option<usize>) -> Option<View<'_>> {
+        let f = self.reference(dir, parity)?;
         let stride = f.strides[plane];
         let data = &f.planes[plane][..];
         // Advanced profile extends the coded size, the others whole
@@ -38,14 +67,10 @@ impl Work<'_> {
     // Predict one plane of a part of a macroblock.
     fn predict(
         &self,
-        dir: usize,
-        plane: usize,
-        k: usize,
-        mut v: Vector,
-        parity: Option<usize>,
-        area: Area,
-        out: &mut Block,
-        average: bool,
+        (dir, parity): (usize, Option<usize>),
+        (plane, k): (usize, usize),
+        (mut v, area): (Vector, Area),
+        (out, average): Destination<'_>,
     ) -> Option<()> {
         let size = if plane == 0 { 16 } else { 8 };
         let x = (k % self.mw * size + area.x) as i32;
@@ -58,9 +83,21 @@ impl Work<'_> {
             v[1] = 4 * (v[1] >> 2).clamp(-16 - y, view.h - y) + (v[1] & 3);
         }
         let mode = (plane == 0 && self.p.cubic, self.p.rounding);
-        view.fetch((x, y), v, area, mode, &mut out[plane], average);
+        view.fetch(((x, y), v), area, mode, (&mut out[plane], average));
         Some(())
     }
+
+    fn shifted(&self, mut v: Vector, same: bool) -> (Vector, Option<usize>) {
+        let p = self.p;
+        let own = usize::from(p.bottom);
+        // Lines of opposite fields lie half a line apart.
+        if p.field() && !same {
+            v[1] += 4 * own as i32 - 2
+        }
+        let parity = p.field().then_some(if same { own } else { 1 - own });
+        (v, parity)
+    }
+
     // Compensate a macroblock of a progressive picture or a field with one
     // vector or with four for luma.
     pub(super) fn compensate(
@@ -68,19 +105,8 @@ impl Work<'_> {
         k: usize,
         dir: usize,
         split: bool,
-        out: &mut Block,
-        average: bool,
+        (out, average): Destination<'_>,
     ) -> Option<()> {
-        let p = self.p;
-        let own = usize::from(p.bottom);
-        let parity = |same: bool| p.field().then_some(if same { own } else { 1 - own });
-        // Lines of opposite fields lie half a line apart.
-        let shift = |mut v: Vector, same: bool| {
-            if p.field() && !same {
-                v[1] += 4 * own as i32 - 2
-            }
-            v
-        };
         let side = if split { 8 } else { 16 };
         for part in 0..if split { 4 } else { 1 } {
             if self.intra[k] & (32 >> part) != 0 {
@@ -95,30 +121,22 @@ impl Work<'_> {
                 h: side,
                 step: 1,
             };
-            let v = shift(self.mv[dir][i], same);
-            self.predict(dir, 0, k, v, parity(same), area, out, average)?
+            let (v, parity) = self.shifted(self.mv[dir][i], same);
+            self.predict((dir, parity), (0, k), (v, area), (out, average))?;
         }
+        self.chroma(k, dir, (out, average))
+    }
+
+    fn chroma(&self, k: usize, dir: usize, (out, average): Destination<'_>) -> Option<()> {
         let (v, same) = self.dominant(dir, k);
-        let mut v = shift(v.map(halve), same);
+
+        let (mut v, parity) = self.shifted(v.map(halve), same);
         if self.s.fast_uv {
-            // The second prediction of an average rounds the other way.
-            v = v.map(|t| {
-                if average {
-                    t + (t & 1) * t.signum()
-                } else {
-                    t - (t & 1) * t.signum()
-                }
-            })
+            v = fast_uv(v, average);
         }
-        let area = Area {
-            x: 0,
-            y: 0,
-            w: 8,
-            h: 8,
-            step: 1,
-        };
+        let area = Area::square(8);
         for plane in [1, 2] {
-            self.predict(dir, plane, k, v, parity(same), area, out, average)?
+            self.predict((dir, parity), (plane, k), (v, area), (out, average))?
         }
         Some(())
     }
@@ -164,54 +182,78 @@ impl Work<'_> {
             if !self.paired[k] && !quad {
                 let v = self.mv[dirs[0]][4 * k];
                 let v = if plane == 0 { v } else { v.map(halve) };
-                let area = Area {
-                    x: 0,
-                    y: 0,
-                    w: size,
-                    h: size,
-                    step: 1,
-                };
-                self.predict(dirs[0], plane, k, v, None, area, out, average)?;
+                let area = Area::square(size);
+
+                self.predict((dirs[0], None), (plane, k), (v, area), (out, average))?;
                 continue;
             }
             for part in 0..4 {
                 let dir = dirs[part / 2];
-                let mut v = self.mv[dir][4 * k + part];
-                let mut area = Area {
-                    x: part % 2 * size / 2,
-                    y: part / 2 * size / 2,
-                    w: size / 2,
-                    h: size / 2,
-                    step: 1,
-                };
-                if quad {
-                    if plane > 0 {
-                        v = v.map(halve)
-                    }
-                    self.predict(dir, plane, k, v, None, area, out, average)?;
-                    continue;
-                }
-                if plane > 0 {
-                    // Fields keep their parity in the integer part.
-                    const FIELD: [i32; 16] = [0, 0, 1, 2, 4, 4, 5, 6, 2, 2, 3, 8, 6, 6, 7, 12];
-                    v = [halve(v[0]), (v[1] >> 4) * 8 + FIELD[(v[1] & 15) as usize]]
-                }
-                let f = part / 2;
-                let line = (k / self.mw * size + f) as i32 + (v[1] >> 2);
-                let view = self.view(dir, plane, Some((line & 1) as usize))?;
-                area.y = f;
-                area.step = 2;
-                let x = (k % self.mw * size + area.x) as i32;
-                view.fetch(
-                    (x, line >> 1),
-                    [v[0], v[1] & 3],
-                    area,
-                    (plane == 0, self.p.rounding),
-                    &mut out[plane],
-                    average,
-                );
+                self.interlaced_part((plane, k), dir, (part, quad), (out, average))?;
             }
         }
         Some(())
     }
+
+    fn interlaced_part(
+        &self,
+        (plane, k): (usize, usize),
+        dir: usize,
+        (part, quad): (usize, bool),
+        output: Destination<'_>,
+    ) -> Option<()> {
+        let size = if plane == 0 { 16 } else { 8 };
+        let mut v = self.mv[dir][4 * k + part];
+        let mut area = Area {
+            x: part % 2 * size / 2,
+            y: part / 2 * size / 2,
+            w: size / 2,
+            h: size / 2,
+            step: 1,
+        };
+        if quad {
+            if plane > 0 {
+                v = v.map(halve)
+            }
+
+            return self.predict((dir, None), (plane, k), (v, area), output);
+        }
+        area.y = part / 2;
+        area.step = 2;
+        self.paired_prediction((dir, plane, k), v, area, output)
+    }
+
+    fn paired_prediction(
+        &self,
+        (dir, plane, k): (usize, usize, usize),
+        mut v: Vector,
+        area: Area,
+        (out, average): Destination<'_>,
+    ) -> Option<()> {
+        let size = if plane == 0 { 16 } else { 8 };
+        if plane > 0 {
+            // Fields keep their parity in the integer part.
+            const FIELD: [i32; 16] = [0, 0, 1, 2, 4, 4, 5, 6, 2, 2, 3, 8, 6, 6, 7, 12];
+            v = [halve(v[0]), (v[1] >> 4) * 8 + FIELD[(v[1] & 15) as usize]]
+        }
+
+        let f = area.y;
+        let line = (k / self.mw * size + f) as i32 + (v[1] >> 2);
+        let view = self.view(dir, plane, Some((line & 1) as usize))?;
+        let x = (k % self.mw * size + area.x) as i32;
+        view.fetch(
+            ((x, line >> 1), [v[0], v[1] & 3]),
+            area,
+            (plane == 0, self.p.rounding),
+            (&mut out[plane], average),
+        );
+        Some(())
+    }
+}
+
+#[test]
+fn chroma_fast_path_rounds_toward_zero_then_away_when_averaging() {
+    assert_eq!(fast_uv([-3, 5], false), [-2, 4]);
+    assert_eq!(fast_uv([-3, 5], true), [-4, 6]);
+    assert_eq!(fast_uv([-4, 8], true), [-4, 8]);
 }

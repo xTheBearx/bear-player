@@ -18,62 +18,57 @@ fn mean3(a: i32, b: i32, c: i32) -> i32 {
 /// Edge samples in one row: left from bottom to top, corner, then top.
 type Edge = [i32; 25];
 
-/// Directional prediction shared by 4x4 and 8x8 blocks. Returns None when a
-/// required neighbour is missing.
-#[inline(always)]
-fn directional<const N: usize>(e: &Edge, mode: u8, near: Near, half: i32) -> Option<[[i32; N]; N]> {
-    let top = |i: usize| e[N + 1 + i];
-    let left = |i: usize| e[N - 1 - i];
-    let three = |i: usize| mean3(e[i - 1], e[i], e[i + 1]);
-    let two = |i: usize| (e[i] + e[i + 1] + 1) >> 1;
-    let mut o = [[0; N]; N];
-    let each = |o: &mut [[i32; N]; N], f: &dyn Fn(usize, usize) -> i32| {
-        for (y, row) in o.iter_mut().enumerate() {
-            for (x, v) in row.iter_mut().enumerate() {
-                *v = f(x, y)
-            }
-        }
-    };
-    let needed = match mode {
+type Pixels<const N: usize> = [[i32; N]; N];
+fn available(mode: u8, near: Near) -> bool {
+    match mode {
         0 | 3 | 7 => near.top,
         1 | 8 => near.left,
         2 => true,
         _ => near.top && near.left && near.corner,
-    };
-    if !needed {
-        return None;
     }
-    match mode {
-        0 => o = [std::array::from_fn(top); N],
-        1 => o = std::array::from_fn(|y| [left(y); N]),
-        2 => {
-            let sum = |f: &dyn Fn(usize) -> i32| (0..N).map(f).sum::<i32>();
-            let n = N as i32;
-            let v = match (near.top, near.left) {
-                (true, true) => (sum(&top) + sum(&left) + n) / (2 * n),
-                (true, false) => (sum(&top) + n / 2) / n,
-                (false, true) => (sum(&left) + n / 2) / n,
-                _ => half,
-            };
-            o = [[v; N]; N]
-        }
-        3 => {
-            // Every diagonal has one value.
-            let line: [i32; 16] = std::array::from_fn(|i| {
-                if i + 2 < 2 * N {
-                    three(N + 2 + i)
-                } else {
-                    mean3(top(2 * N - 2), top(2 * N - 1), top(2 * N - 1))
-                }
-            });
-            o = std::array::from_fn(|y| std::array::from_fn(|x| line[x + y]))
-        }
-        4 => {
-            let line: [i32; 16] =
-                std::array::from_fn(|i| if i < 2 * N - 1 { three(i + 1) } else { 0 });
-            o = std::array::from_fn(|y| std::array::from_fn(|x| line[N - 1 + x - y]))
-        }
-        5 => each(&mut o, &|x, y| {
+}
+#[inline(always)]
+fn dc<const N: usize>(e: &Edge, near: Near, half: i32) -> i32 {
+    let top = |i: usize| e[N + 1 + i];
+    let left = |i: usize| e[N - 1 - i];
+    let sum = |f: &dyn Fn(usize) -> i32| (0..N).map(f).sum::<i32>();
+    let n = N as i32;
+    match (near.top, near.left) {
+        (true, true) => (sum(&top) + sum(&left) + n) / (2 * n),
+        (true, false) => (sum(&top) + n / 2) / n,
+        (false, true) => (sum(&left) + n / 2) / n,
+        _ => half,
+    }
+}
+#[inline(always)]
+fn diagonal<const N: usize>(e: &Edge, mode: u8) -> Pixels<N> {
+    let top = |i: usize| e[N + 1 + i];
+    let three = |i: usize| mean3(e[i - 1], e[i], e[i + 1]);
+    if mode == 3 {
+        // Every diagonal has one value.
+        let line: [i32; 16] = std::array::from_fn(|i| {
+            if i + 2 < 2 * N {
+                three(N + 2 + i)
+            } else {
+                mean3(top(2 * N - 2), top(2 * N - 1), top(2 * N - 1))
+            }
+        });
+        std::array::from_fn(|y| std::array::from_fn(|x| line[x + y]))
+    } else {
+        let line: [i32; 16] = std::array::from_fn(|i| if i < 2 * N - 1 { three(i + 1) } else { 0 });
+        std::array::from_fn(|y| std::array::from_fn(|x| line[N - 1 + x - y]))
+    }
+}
+#[inline(always)]
+fn project<const N: usize>(f: impl Fn(usize, usize) -> i32) -> Pixels<N> {
+    std::array::from_fn(|y| std::array::from_fn(|x| f(x, y)))
+}
+#[inline(always)]
+fn inward<const N: usize>(e: &Edge, mode: u8) -> Pixels<N> {
+    let three = |i: usize| mean3(e[i - 1], e[i], e[i + 1]);
+    let two = |i: usize| (e[i] + e[i + 1] + 1) >> 1;
+    if mode == 5 {
+        project(|x, y| {
             if 2 * x + 1 < y {
                 three(N + 1 + 2 * x - y)
             } else if (2 * x + y) % 2 == 0 {
@@ -81,8 +76,9 @@ fn directional<const N: usize>(e: &Edge, mode: u8, near: Near, half: i32) -> Opt
             } else {
                 three(N + x - y / 2)
             }
-        }),
-        6 => each(&mut o, &|x, y| {
+        })
+    } else {
+        project(|x, y| {
             if 2 * y + 1 < x {
                 three(N - 1 + x - 2 * y)
             } else if x % 2 == 0 {
@@ -90,12 +86,21 @@ fn directional<const N: usize>(e: &Edge, mode: u8, near: Near, half: i32) -> Opt
             } else {
                 three(N + x / 2 - y)
             }
-        }),
-        7 => each(&mut o, &|x, y| {
+        })
+    }
+}
+#[inline(always)]
+fn outward<const N: usize>(e: &Edge, mode: u8) -> Pixels<N> {
+    let left = |i: usize| e[N - 1 - i];
+    let three = |i: usize| mean3(e[i - 1], e[i], e[i + 1]);
+    let two = |i: usize| (e[i] + e[i + 1] + 1) >> 1;
+    if mode == 7 {
+        project(|x, y| {
             let i = N + 1 + x + y / 2;
             if y % 2 == 0 { two(i) } else { three(i + 1) }
-        }),
-        8 => each(&mut o, &|x, y| {
+        })
+    } else {
+        project(|x, y| {
             let k = y + x / 2;
             if x + 2 * y > 2 * N - 3 {
                 left(N - 1)
@@ -106,10 +111,28 @@ fn directional<const N: usize>(e: &Edge, mode: u8, near: Near, half: i32) -> Opt
             } else {
                 three(N - 2 - k)
             }
-        }),
-        _ => return None,
+        })
     }
-    Some(o)
+}
+/// Directional prediction shared by 4x4 and 8x8 blocks. Returns None when a
+/// required neighbour is missing.
+#[inline(always)]
+fn directional<const N: usize>(e: &Edge, mode: u8, near: Near, half: i32) -> Option<[[i32; N]; N]> {
+    let top = |i: usize| e[N + 1 + i];
+    let left = |i: usize| e[N - 1 - i];
+
+    if !available(mode, near) {
+        return None;
+    }
+    Some(match mode {
+        0 => [std::array::from_fn(top); N],
+        1 => std::array::from_fn(|y| [left(y); N]),
+        2 => [[dc::<N>(e, near, half); N]; N],
+        3 | 4 => diagonal(e, mode),
+        5 | 6 => inward(e, mode),
+        7 | 8 => outward(e, mode),
+        _ => return None,
+    })
 }
 #[inline(always)]
 fn gather<P: Sample, const N: usize>(p: &[P], at: usize, stride: usize, near: Near) -> Edge {
@@ -143,11 +166,9 @@ fn store<P: Sample, const N: usize>(p: &mut [P], at: usize, stride: usize, o: &[
 }
 pub fn four<P: Sample>(
     p: &mut [P],
-    at: usize,
-    stride: usize,
-    mode: u8,
+    (at, stride): (usize, usize),
+    (mode, max): (u8, i32),
     near: Near,
-    max: i32,
 ) -> Option<()> {
     let e = gather::<P, 4>(p, at, stride, near);
     store(
@@ -158,15 +179,7 @@ pub fn four<P: Sample>(
     );
     Some(())
 }
-pub fn eight<P: Sample>(
-    p: &mut [P],
-    at: usize,
-    stride: usize,
-    mode: u8,
-    near: Near,
-    max: i32,
-) -> Option<()> {
-    let e = gather::<P, 8>(p, at, stride, near);
+fn smooth(e: Edge, near: Near) -> Edge {
     // Smooth the edge, using only what is available.
     let mut f = e;
     if near.left {
@@ -188,6 +201,16 @@ pub fn eight<P: Sample>(
         }
         f[24] = mean3(e[23], e[24], e[24])
     }
+    f
+}
+pub fn eight<P: Sample>(
+    p: &mut [P],
+    (at, stride): (usize, usize),
+    (mode, max): (u8, i32),
+    near: Near,
+) -> Option<()> {
+    let e = gather::<P, 8>(p, at, stride, near);
+    let f = smooth(e, near);
     store(
         p,
         at,
@@ -196,7 +219,7 @@ pub fn eight<P: Sample>(
     );
     Some(())
 }
-fn rows<P: Sample>(p: &mut [P], at: usize, stride: usize, w: usize, h: usize, v: i32) {
+fn rows<P: Sample>(p: &mut [P], (at, stride): (usize, usize), (w, h): (usize, usize), v: i32) {
     for line in p[at..].chunks_mut(stride).take(h) {
         line[..w].fill(P::clip(v, i32::MAX))
     }
@@ -204,8 +227,7 @@ fn rows<P: Sample>(p: &mut [P], at: usize, stride: usize, w: usize, h: usize, v:
 /// Copy the line above, or repeat the sample to the left of every line.
 pub fn straight<P: Sample>(
     p: &mut [P],
-    at: usize,
-    stride: usize,
+    (at, stride): (usize, usize),
     (w, h): (usize, usize),
     down: bool,
 ) {
@@ -220,7 +242,7 @@ pub fn straight<P: Sample>(
     }
 }
 /// Fit a plane through the edges of a 16x16, 8x8, or 8x16 block.
-fn plane<P: Sample>(p: &mut [P], at: usize, stride: usize, (w, h): (usize, usize), max: i32) {
+fn plane<P: Sample>(p: &mut [P], (at, stride): (usize, usize), (w, h): (usize, usize), max: i32) {
     let top = |i: usize| p[at + i - stride - 1].int();
     let left = |i: usize| p[at + i * stride - stride - 1].int();
     let slope = |n: usize, f: &dyn Fn(usize) -> i32| {
@@ -248,15 +270,13 @@ fn plane<P: Sample>(p: &mut [P], at: usize, stride: usize, (w, h): (usize, usize
 }
 pub fn sixteen<P: Sample>(
     p: &mut [P],
-    at: usize,
-    stride: usize,
-    mode: u8,
+    (at, stride): (usize, usize),
+    (mode, max): (u8, i32),
     near: Near,
-    max: i32,
 ) -> Option<()> {
     match mode {
-        0 if near.top => straight(p, at, stride, (16, 16), true),
-        1 if near.left => straight(p, at, stride, (16, 16), false),
+        0 if near.top => straight(p, (at, stride), (16, 16), true),
+        1 if near.left => straight(p, (at, stride), (16, 16), false),
         2 => {
             let top = || p[at - stride..][..16].iter().map(|v| v.int()).sum::<i32>();
             let left = || (0..16).map(|y| p[at + y * stride - 1].int()).sum::<i32>();
@@ -266,96 +286,121 @@ pub fn sixteen<P: Sample>(
                 (false, true) => (left() + 8) >> 4,
                 _ => (max + 1) / 2,
             };
-            rows(p, at, stride, 16, 16, v)
+            rows(p, (at, stride), (16, 16), v)
         }
-        3 if near.top && near.left && near.corner => plane(p, at, stride, (16, 16), max),
-        _ => return None,
-    }
-    Some(())
-}
-/// Chroma prediction for 4:2:0 and 4:2:2. Constrained prediction beside a
-/// macroblock pair can make only one half of the left edge available.
-#[allow(clippy::too_many_arguments)]
-pub fn chroma<P: Sample>(
-    p: &mut [P],
-    at: usize,
-    stride: usize,
-    h: usize,
-    mode: u8,
-    near: Near,
-    left: [bool; 2],
-    max: i32,
-) -> Option<()> {
-    match mode {
-        0 => {
-            for y in (0..h).step_by(4) {
-                for x in [0, 4] {
-                    let at = at + y * stride + x;
-                    let top = || {
-                        let i = at - y * stride - stride;
-                        p[i..i + 4].iter().map(|v| v.int()).sum::<i32>()
-                    };
-                    let side = || {
-                        (0..4)
-                            .map(|i| p[at - x + i * stride - 1].int())
-                            .sum::<i32>()
-                    };
-                    let ok = left[2 * y / h];
-                    // Corner blocks prefer their own edge over an average.
-                    let v = match (near.top, ok) {
-                        (false, false) => (max + 1) / 2,
-                        (true, true) if (x > 0) == (y > 0) => (top() + side() + 4) >> 3,
-                        (true, true) if x > 0 => (top() + 2) >> 2,
-                        (_, true) => (side() + 2) >> 2,
-                        _ => (top() + 2) >> 2,
-                    };
-                    rows(p, at, stride, 4, 4, v)
-                }
-            }
-        }
-        1 if near.left => straight(p, at, stride, (8, h), false),
-        2 if near.top => straight(p, at, stride, (8, h), true),
-        3 if near.top && near.left && near.corner => plane(p, at, stride, (8, h), max),
+        3 if near.top && near.left && near.corner => plane(p, (at, stride), (16, 16), max),
         _ => return None,
     }
     Some(())
 }
 
-#[test]
-fn directions() {
-    // A picture whose samples depend only on x + 2y keeps that slope in the
-    // plane mode, and flat edges give flat blocks for every mode.
-    let mut p: Vec<u8> = (0..24 * 24).map(|i| (i % 24 + i / 24 * 2) as u8).collect();
-    let near = Near {
+fn side_sum<P: Sample>(p: &[P], at: usize, stride: usize) -> i32 {
+    (0..4).map(|i| p[at + i * stride - 1].int()).sum()
+}
+fn chroma_dc<P: Sample>(
+    p: &mut [P],
+    (at, stride, h): (usize, usize, usize),
+    max: i32,
+    (near, left): (Near, [bool; 2]),
+) {
+    for y in (0..h).step_by(4) {
+        for x in [0, 4] {
+            let at = at + y * stride + x;
+            let top = || {
+                let i = at - y * stride - stride;
+                p[i..i + 4].iter().map(|v| v.int()).sum::<i32>()
+            };
+            let side = || side_sum(p, at - x, stride);
+            let ok = left[2 * y / h];
+            // Corner blocks prefer their own edge over an average.
+            let v = match (near.top, ok) {
+                (false, false) => (max + 1) / 2,
+                (true, true) if (x > 0) == (y > 0) => (top() + side() + 4) >> 3,
+                (true, true) if x > 0 => (top() + 2) >> 2,
+                (_, true) => (side() + 2) >> 2,
+                _ => (top() + 2) >> 2,
+            };
+            rows(p, (at, stride), (4, 4), v)
+        }
+    }
+}
+
+/// Chroma prediction for 4:2:0 and 4:2:2. Constrained prediction beside a
+/// macroblock pair can make only one half of the left edge available.
+pub fn chroma<P: Sample>(
+    p: &mut [P],
+    (at, stride, h): (usize, usize, usize),
+    (mode, max): (u8, i32),
+    (near, left): (Near, [bool; 2]),
+) -> Option<()> {
+    match mode {
+        0 => {
+            chroma_dc(p, (at, stride, h), max, (near, left));
+        }
+        1 if near.left => straight(p, (at, stride), (8, h), false),
+        2 if near.top => straight(p, (at, stride), (8, h), true),
+        3 if near.top && near.left && near.corner => plane(p, (at, stride), (8, h), max),
+        _ => return None,
+    }
+    Some(())
+}
+
+#[cfg(test)]
+fn all_edges() -> Near {
+    Near {
         left: true,
         top: true,
         right: true,
         corner: true,
-    };
+    }
+}
+#[test]
+fn plane_preserves_linear_slope() {
+    let mut p: Vec<u8> = (0..24 * 24).map(|i| (i % 24 + i / 24 * 2) as u8).collect();
     let want = p.clone();
-    sixteen(&mut p, 25, 24, 3, near, 255).unwrap();
+    sixteen(&mut p, (25, 24), (3, 255), all_edges()).unwrap();
     assert_eq!(p, want);
+}
+#[test]
+fn all_directions_preserve_flat_edges() {
+    let near = all_edges();
     for mode in 0..9 {
         let mut p = vec![77u16; 24 * 24];
         for y in 0..8 {
             p[25 + y * 24..33 + y * 24].fill(9)
         }
-        eight(&mut p, 25, 24, mode, near, 1023).unwrap();
-        four(&mut p, 25 + 24 * 8, 24, mode, near, 1023).unwrap();
+        eight(&mut p, (25, 24), (mode, 1023), near).unwrap();
+        four(&mut p, (25 + 24 * 8, 24), (mode, 1023), near).unwrap();
         assert!(p[25..33].iter().all(|&v| v == 77), "mode {mode}");
     }
-    assert!(
-        four(
-            &mut p,
-            25,
-            24,
-            4,
-            Near {
-                corner: false,
-                ..near
-            },
-            255
-        )
-        .is_none()
-    );
+}
+#[test]
+fn corner_required_for_down_right() {
+    let mut p = [0u8; 24 * 24];
+    let near = Near {
+        corner: false,
+        ..all_edges()
+    };
+    assert!(four(&mut p, (25, 24), (4, 255), near).is_none());
+}
+
+#[test]
+fn available_edges_gate_each_direction() {
+    for mode in 0..9 {
+        for bits in 0..8 {
+            let near = Near {
+                left: bits & 1 != 0,
+                top: bits & 2 != 0,
+                corner: bits & 4 != 0,
+                right: false,
+            };
+            let valid = match mode {
+                0 | 3 | 7 => bits & 2 != 0,
+                1 | 8 => bits & 1 != 0,
+                2 => true,
+                _ => bits == 7,
+            };
+            assert_eq!(directional::<8>(&[0; 25], mode, near, 128).is_some(), valid);
+        }
+    }
 }

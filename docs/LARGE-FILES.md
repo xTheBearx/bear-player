@@ -1,9 +1,40 @@
 # Reviewing large Bear Player files
 
 Bear Design recommends 500 lines per source file, calls for a review above
-1,000 and sets a maximum of 2,500. The 23 files reviewed below each have a
-reason to stay together for now. The checker will continue to report their
-size. This review covers file size only.
+1,000 and sets a maximum of 2,500. The 23 entries below record the earlier
+ownership review. See the updated splits below and run the unfiltered
+checker for current sizes. An entry here grants no exemption.
+
+## Splits on 2026-12-31
+
+- AC-3 block decoding and transient correction now live in `src/ac3/`.
+- DTS Express separates the residual grid and synthesis stages under
+  `src/dts/express/`.
+- MPEG separates the slice, indexed reader and tests in `src/mpeg/`.
+- DVD menu composition lives in `src/dvd/buttons.rs`.
+- Opus splits framing, SILK parameters and hybrid resampling under
+  `src/opus/`. The later CELT split is described below.
+- VC-1 separates plane handling, picture syntax, field interpolation,
+  reconstruction and frame handling under `src/vc1/`.
+
+## Follow-up work on the compliance branch
+
+- The MP4 reader separates descriptions, metadata, sample tables and
+  fragments. DVD title and register logic live beside the menu code.
+- AAC separates layout, channel syntax and synthesis. The DTS core,
+  lossless and extension readers have distinct modules. CELT separates
+  its decoding stages under `src/opus/celt/`.
+- HEVC separates picture setup from coding tree decoding. Sequence,
+  scaling and slice parameters live under `src/hevc/params/`.
+- AV1 groups probability tables by syntax element. MPEG-4, Theora and
+  VP9 keep their own packet and reconstruction state.
+- The Windows Media test driver delegates fixture creation, comparison
+  and self-checks to `tests/wma_cases/`.
+
+Run the checker after moving a responsibility. Its file review threshold
+and preferred length are independent.
+
+## Earlier review
 
 ## How to decide where to split
 

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(target_os = "linux")]
 mod export;
+mod readback;
 #[cfg(target_os = "linux")]
 use export::Planes;
 
@@ -130,8 +131,7 @@ struct Display {
 unsafe impl Send for Display {}
 unsafe impl Sync for Display {}
 impl Display {
-    fn open(path: &str) -> Option<Self> {
-        let file = File::options().read(true).write(true).open(path).ok()?;
+    fn load(file: &File) -> Option<(Library, Pointer, Pointer)> {
         // SAFETY: documented functions of the library, which is never
         // unloaded. The file stays open.
         unsafe {
@@ -151,6 +151,14 @@ impl Display {
             if display.is_null() {
                 return None;
             }
+            Some((library, display, main))
+        }
+    }
+    fn open(path: &str) -> Option<Self> {
+        let file = File::options().read(true).write(true).open(path).ok()?;
+        let (library, display, main) = Self::load(&file)?;
+        // SAFETY: the live library and its display were returned by load.
+        unsafe {
             // Messages would end up between those of the program.
             type Quiet = unsafe extern "C" fn(Pointer, Pointer, Pointer) -> Pointer;
             for name in [c"vaSetInfoCallback", c"vaSetErrorCallback"] {
@@ -164,6 +172,22 @@ impl Display {
             if (library.initialize)(display, a, b) != 0 {
                 return None;
             }
+            let name = Self::vendor(main, display);
+            Some(Self {
+                library,
+                display,
+                name,
+                lock: Mutex::new(()),
+                _file: file,
+            })
+        }
+    }
+
+    /// # Safety
+    /// The display must be initialized by the loaded VA library.
+    unsafe fn vendor(main: Pointer, display: Pointer) -> String {
+        // SAFETY: vaQueryVendorString returns a borrowed C string for this display.
+        unsafe {
             let vendor = dlsym(main, c"vaQueryVendorString".as_ptr());
             let mut name = String::from("VA-API");
             if !vendor.is_null() {
@@ -174,13 +198,7 @@ impl Display {
                     name += &CStr::from_ptr(text).to_string_lossy()
                 }
             }
-            Some(Self {
-                library,
-                display,
-                name,
-                lock: Mutex::new(()),
-                _file: file,
-            })
+            name
         }
     }
 }
@@ -276,20 +294,10 @@ struct Decoder {
     size: (usize, usize),
 }
 impl Decoder {
-    fn set_up(&mut self, profile: c_int, count: usize) -> Option<()> {
+    fn surfaces(&self, count: usize, (w, h): (c_uint, c_uint)) -> Option<Vec<u32>> {
         let (l, d) = (&self.display.library, self.display.display);
-        let (w, h) = (self.size.0 as c_uint, self.size.1 as c_uint);
-        // SAFETY: the pointers lead to as many values as are named.
+        // SAFETY: list contains count slots, and wish describes a single layout.
         unsafe {
-            let mut id = 0;
-            let mut want = Attribute {
-                kind: 0,
-                value: layout(self.wide),
-            };
-            if (l.create_config)(d, profile, DECODE, &mut want, 1, &mut id) != 0 {
-                return None;
-            }
-            self.config = Some(id);
             let mut list = vec![0; count];
             let n = count as c_uint;
             // The layout in memory, which can be set.
@@ -307,6 +315,24 @@ impl Decoder {
             if done != 0 {
                 return None;
             }
+            Some(list)
+        }
+    }
+    fn set_up(&mut self, profile: c_int, count: usize) -> Option<()> {
+        let (l, d) = (&self.display.library, self.display.display);
+        let (w, h) = (self.size.0 as c_uint, self.size.1 as c_uint);
+        // SAFETY: the pointers lead to as many values as are named.
+        unsafe {
+            let mut id = 0;
+            let mut want = Attribute {
+                kind: 0,
+                value: layout(self.wide),
+            };
+            if (l.create_config)(d, profile, DECODE, &mut want, 1, &mut id) != 0 {
+                return None;
+            }
+            self.config = Some(id);
+            let mut list = self.surfaces(count, (w, h))?;
             self.surfaces = list.clone();
             // The pictures are whole frames in memory.
             const PROGRESSIVE: c_int = 1;
@@ -318,6 +344,28 @@ impl Decoder {
             self.context = Some(id)
         }
         Some(())
+    }
+
+    fn render(&self, context: u32, slot: usize, buffers: &[Buffer], made: &mut [u32]) -> bool {
+        let (l, d) = (&self.display.library, self.display.display);
+        // SAFETY: the decoder is locked and each buffer was created for this context.
+        unsafe {
+            let mut fine = (l.begin)(d, context, self.surfaces[slot]) == 0;
+            if fine {
+                // The description of the picture comes first.
+                let n = buffers.iter().take_while(|b| b.kind < 4).count();
+                for part in [0..n, n..made.len()] {
+                    let part = &mut made[part];
+                    if !part.is_empty() {
+                        let n = part.len() as c_int;
+                        fine &= (l.render)(d, context, part.as_mut_ptr(), n) == 0
+                    }
+                }
+                fine &= (l.end)(d, context) == 0
+            }
+
+            fine
+        }
     }
 }
 impl Drop for Decoder {
@@ -368,19 +416,7 @@ impl Machine for Decoder {
                 made.push(id)
             }
             if fine {
-                fine = (l.begin)(d, context, self.surfaces[slot]) == 0;
-                if fine {
-                    // The description of the picture comes first.
-                    let n = buffers.iter().take_while(|b| b.kind < 4).count();
-                    for part in [0..n, n..made.len()] {
-                        let part = &mut made[part];
-                        if !part.is_empty() {
-                            let n = part.len() as c_int;
-                            fine &= (l.render)(d, context, part.as_mut_ptr(), n) == 0
-                        }
-                    }
-                    fine &= (l.end)(d, context) == 0
-                }
+                fine = self.render(context, slot, buffers, &mut made)
             }
             for id in made {
                 (l.destroy_buffer)(d, id);
@@ -391,107 +427,8 @@ impl Machine for Decoder {
     fn read(&self, slot: usize) -> Option<Reading> {
         let display = self.display.clone();
         let (surface, wide, depth) = (self.surfaces[slot], self.wide, self.depth);
-        let (w, h) = self.size;
-        Some(Box::new(move || {
-            let (l, d) = (&display.library, display.display);
-            // SAFETY: the surface lives at least as long as the caller, who
-            // keeps the decoder. An image is destroyed after its use.
-            unsafe {
-                // This also tells when decoding failed.
-                if (l.sync)(d, surface) != 0 {
-                    return None;
-                }
-                let guard = display.lock.lock().unwrap();
-                let kind = Kind {
-                    code: code(wide),
-                    order: 1,
-                    bits: if wide { 24 } else { 12 },
-                    depth: 0,
-                    masks: [0; 4],
-                    reserved: [0; 4],
-                };
-                let mut image: Image = std::mem::zeroed();
-                let mut fine = (l.create_image)(d, &kind, w as c_int, h as c_int, &mut image) == 0;
-                if fine {
-                    let (w, h) = (w as c_uint, h as c_uint);
-                    fine = (l.get_image)(d, surface, 0, 0, w, h, image.id) == 0;
-                    if !fine {
-                        (l.destroy_image)(d, image.id);
-                    }
-                }
-                if !fine && (l.derive_image)(d, surface, &mut image) != 0 {
-                    return None;
-                }
-                let mut data = null_mut();
-                let mapped = (l.map)(d, image.buffer, &mut data) == 0;
-                drop(guard);
-                let sheet = mapped.then(|| sheet(&image, data.cast(), wide, depth, h));
-                let _guard = display.lock.lock().unwrap();
-                if mapped {
-                    (l.unmap)(d, image.buffer);
-                }
-                (l.destroy_image)(d, image.id);
-                sheet?
-            }
-        }))
+
+        let size = self.size;
+        Some(Box::new(move || display.read(surface, (wide, depth), size)))
     }
-}
-/// Copy an image.
-/// # Safety
-/// `data` must be the memory of the image.
-unsafe fn sheet(m: &Image, data: *const u8, wide: bool, depth: usize, h: usize) -> Option<Sheet> {
-    let [stride, second, _] = m.pitches.map(|v| v as usize);
-    let [luma, chroma, _] = m.offsets.map(|v| v as usize);
-    let rows = h.div_ceil(2);
-    let fits = chroma + rows * stride <= m.size as usize && luma + h * stride <= chroma;
-    if m.kind.code != code(wide) || m.planes != 2 || stride != second || !fits {
-        return None;
-    }
-    let n = chroma + rows * stride - luma;
-    let mut out = vec![0; n];
-    // SAFETY: the sizes were compared above.
-    unsafe { copy(data.add(luma), &mut out) }
-    Some(Sheet {
-        data: out,
-        stride,
-        chroma: chroma - luma,
-        depth,
-    })
-}
-/// Copy from memory which may be slow to read in small pieces.
-/// # Safety
-/// `from` must have as many bytes as `to`.
-unsafe fn copy(from: *const u8, to: &mut [u8]) {
-    #[cfg(not(target_arch = "x86_64"))]
-    let at = 0;
-    #[cfg(target_arch = "x86_64")]
-    let mut at = 0;
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("sse4.1") {
-        // SAFETY: checked.
-        at = unsafe { stream(from, to) }
-    }
-    // SAFETY: what the function above has left.
-    unsafe { std::ptr::copy_nonoverlapping(from.add(at), to.as_mut_ptr().add(at), to.len() - at) }
-}
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse4.1")]
-unsafe fn stream(from: *const u8, to: &mut [u8]) -> usize {
-    use std::arch::x86_64::*;
-    let mut at = 0;
-    if !from.addr().is_multiple_of(16) {
-        return 0;
-    }
-    // SAFETY: within both pieces of memory, the first of which is aligned.
-    unsafe {
-        while at + 64 <= to.len() {
-            let v: [__m128i; 4] =
-                std::array::from_fn(|i| _mm_stream_load_si128(from.add(at + 16 * i).cast()));
-            for (i, v) in v.into_iter().enumerate() {
-                _mm_storeu_si128(to.as_mut_ptr().add(at + 16 * i).cast(), v)
-            }
-            at += 64
-        }
-    }
-    at
 }

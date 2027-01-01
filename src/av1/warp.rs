@@ -58,6 +58,17 @@ pub fn estimate(b: &Block, samples: &[[i32; 4]]) -> Option<[i32; 6]> {
     let mv = b.mi.mv[0];
     let (suy, sux) = (mid_y * 8, mid_x * 8);
     let (duy, dux) = (suy + mv.y as i32, sux + mv.x as i32);
+
+    let mut p = fit(samples, [suy, sux, duy, dux])?;
+    let (mx, my) = (mid_x as i64, mid_y as i64);
+    let vx = mv.x as i64 * 8192 - (mx * (p[2] - 65536) as i64 + my * p[3] as i64);
+    let vy = mv.y as i64 * 8192 - (mx * p[4] as i64 + my * (p[5] - 65536) as i64);
+    p[0] = vx.clamp(-(1 << 23), (1 << 23) - 1) as i32;
+    p[1] = vy.clamp(-(1 << 23), (1 << 23) - 1) as i32;
+    shear(&p).map(|_| p)
+}
+
+fn fit(samples: &[[i32; 4]], [suy, sux, duy, dux]: [i32; 4]) -> Option<[i32; 6]> {
     let mut a = [0i32; 3];
     let (mut bx, mut by) = ([0i32; 2], [0i32; 2]);
     for v in samples {
@@ -74,11 +85,10 @@ pub fn estimate(b: &Block, samples: &[[i32; 4]]) -> Option<[i32; 6]> {
         by[0] += product(sx, dy) + 4;
         by[1] += product(sy, dy) + 8;
     }
-    let (a, bx, by) = (
-        a.map(|v| v as i64),
-        bx.map(|v| v as i64),
-        by.map(|v| v as i64),
-    );
+
+    solve(a.map(i64::from), bx.map(i64::from), by.map(i64::from))
+}
+fn solve(a: [i64; 3], bx: [i64; 2], by: [i64; 2]) -> Option<[i32; 6]> {
     let det = a[0] * a[2] - a[1] * a[1];
     if det == 0 {
         return None;
@@ -101,12 +111,13 @@ pub fn estimate(b: &Block, samples: &[[i32; 4]]) -> Option<[i32; 6]> {
     p[3] = divide(-a[1] * bx[0] + a[0] * bx[1], 0);
     p[4] = divide(a[2] * by[0] - a[1] * by[1], 0);
     p[5] = divide(-a[1] * by[0] + a[0] * by[1], 65536);
-    let (mx, my) = (mid_x as i64, mid_y as i64);
-    let vx = mv.x as i64 * 8192 - (mx * (p[2] - 65536) as i64 + my * p[3] as i64);
-    let vy = mv.y as i64 * 8192 - (mx * p[4] as i64 + my * (p[5] - 65536) as i64);
-    p[0] = vx.clamp(-(1 << 23), (1 << 23) - 1) as i32;
-    p[1] = vy.clamp(-(1 << 23), (1 << 23) - 1) as i32;
-    shear(&p).map(|_| p)
+
+    Some(p)
+}
+#[test]
+fn warp_fit_rejects_motion_outliers_at_256() {
+    assert_eq!(fit(&[[0, 0, 256, 0], [0, 0, 0, -256]], [0; 4]), None);
+    assert!(fit(&[[0, 0, 255, 0]], [0; 4]).is_some());
 }
 vectorized! {
     /// Predict 8x8 samples from 15 rows of 15 reference samples. The result
