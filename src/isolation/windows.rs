@@ -2,11 +2,10 @@
 //! sends IPC pipes and one read-only file handle, never a user-supplied
 //! path. The decoder gets no capabilities (including network access).
 use std::{
-    ffi::{OsStr, c_void},
+    ffi::OsStr,
     fs::File,
     io,
     os::windows::{
-        ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
@@ -15,41 +14,26 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use windows_sys::Win32::{
-    Foundation::{
-        DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
-    },
+    Foundation::{DuplicateHandle, HANDLE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             SDDL_REVISION_1,
         },
-        FreeSid, GetTokenInformation,
+        GetTokenInformation,
         Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
-        PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
-        TOKEN_USER, TokenIsAppContainer, TokenUser,
+        PSID, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+        TokenIsAppContainer, TokenUser,
     },
     Storage::FileSystem::{
         CreateDirectoryW, FILE_GENERIC_READ, FILE_TYPE_DISK, GetFileType,
         GetVolumeInformationByHandleW,
     },
-    System::{
-        JobObjects::*, Pipes::CreatePipe, SystemInformation::GetSystemWindowsDirectoryW,
-        Threading::*,
-    },
+    System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
-fn check(ok: i32) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain(Some(0)).collect()
-}
+mod native;
+use native::{Sid, check, wide};
 
 fn current_token() -> io::Result<OwnedHandle> {
     let mut raw = null_mut();
@@ -122,14 +106,6 @@ impl Drop for Profile {
         unsafe { DeleteAppContainerProfile(self.0.as_ptr()) };
     }
 }
-struct Sid(PSID);
-impl Drop for Sid {
-    fn drop(&mut self) {
-        // SAFETY: CreateAppContainerProfile returns a SID freed with FreeSid.
-        unsafe { FreeSid(self.0) };
-    }
-}
-
 fn profile(name: &str) -> io::Result<(Profile, Sid)> {
     let name = wide(name);
     let label = wide("Bear Player decoder");
@@ -300,19 +276,6 @@ fn pipe(bytes: u32) -> io::Result<(File, File)> {
         check(CreatePipe(&mut read, &mut write, null(), bytes))?;
         Ok((File::from_raw_handle(read), File::from_raw_handle(write)))
     }
-}
-
-fn environment(media: &File) -> io::Result<Vec<u16>> {
-    let mut root = [0u16; 512];
-    // SAFETY: the size is in UTF-16 units and matches the buffer.
-    let n = unsafe { GetSystemWindowsDirectoryW(root.as_mut_ptr(), root.len() as u32) } as usize;
-    if n == 0 || n >= root.len() {
-        return Err(io::Error::last_os_error());
-    }
-    let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-    let local: Vec<_> = local.encode_wide().collect();
-    let handle = media.as_raw_handle() as usize;
-    super::windows_env::block(handle, &local, &root[..n])
 }
 
 pub(super) struct Process {

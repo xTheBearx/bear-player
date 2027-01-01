@@ -1,5 +1,5 @@
 //! Offer a temporary decoder choice without changing GPU colour conversion.
-use super::{Action, Row};
+use crate::desktop::{Action, view::labels::Row};
 use Action::{CancelDecoder, Card, Consent, Decode, Keep};
 
 const SCANNING: &str = "Hardware decoding is off while scanning";

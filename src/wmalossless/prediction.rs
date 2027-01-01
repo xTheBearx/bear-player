@@ -1,6 +1,42 @@
 //! Restore predicted samples and enforce the reconstruction precision.
 
-use super::*;
+use super::state::{Channel, Filter};
+use crate::bits::Bits;
+
+pub(super) fn signed(b: &mut Bits, width: usize) -> Option<i32> {
+    let sign = 1i32 << (width - 1);
+    Some(((b.get(width)? as i32) ^ sign) - sign)
+}
+
+pub(super) fn residual(b: &mut Bits, previous: u32) -> Option<i32> {
+    // The remainder width is ceil(log2(previous magnitude)), with no
+    // remainder bits after either zero or one.
+    let k = (u32::BITS - previous.saturating_sub(1).leading_zeros()) as usize;
+    let mut q = 0u64;
+    while b.flag()? {
+        q += 1;
+        if q > 32 {
+            return None;
+        }
+    }
+    if q == 32 {
+        let bits = b.get(5)? + 1;
+        q += b.get(bits)? as u64;
+    }
+    if q > (u32::MAX >> k) as u64 {
+        return None;
+    }
+    let folded = (q << k) | b.get(k)? as u64;
+    let v = u32::try_from(folded).ok()?;
+    Some(((v >> 1) as i32) ^ -((v & 1) as i32))
+}
+
+pub(super) struct Prediction {
+    pub(super) depth: usize,
+    pub(super) reset: bool,
+    pub(super) joint: bool,
+    pub(super) decay: usize,
+}
 
 impl Prediction {
     pub(super) fn predict(

@@ -1,6 +1,8 @@
 //! Exercise seeking, stalled playback and live streams.
 
 use super::*;
+use crate::{Player, initialize};
+use sdl2::keyboard::Keycode as K;
 
 #[test]
 fn random_seeks_supersede_prefetch() {

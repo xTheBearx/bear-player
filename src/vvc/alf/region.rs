@@ -1,5 +1,44 @@
 //! Split tree blocks at virtual boundaries and extend missing neighbours.
-use super::*;
+use super::super::filter::{Frame, Strip};
+
+/// Samples with enough of their neighbourhood.
+pub(super) struct Source<'a> {
+    pub(super) d: &'a [u16],
+    pub(super) at: usize,
+    pub(super) stride: usize,
+}
+/// An area of the picture whose filters see the same limits.
+#[derive(Clone, Copy)]
+pub(super) struct Area {
+    /// First sample and the one after the last.
+    pub(super) x: [usize; 2],
+    pub(super) y: [usize; 2],
+    /// Limits across and down that replace samples beyond them.
+    pub(super) closed: [[bool; 2]; 2],
+    /// Corners before and behind that belong to other slices.
+    pub(super) corner: [bool; 2],
+}
+/// Distance of a line from the line above which later rows are not needed,
+/// as offsets of the filter's lines and the shift of the result.
+pub(super) fn reach(y: usize, bound: usize) -> (usize, u32) {
+    let d = if y >= bound { y - bound } else { bound - 1 - y };
+    (d, if d == 0 { 10 } else { 7 })
+}
+/// Like `clamp`, whose check of the limits would prevent vectors.
+#[inline(always)]
+pub(super) fn bound(v: i16, k: i16) -> i16 {
+    v.max(-k).min(k)
+}
+#[derive(Clone, Copy)]
+pub(super) struct Region {
+    pub(super) size: (usize, usize),
+    pub(super) from: usize,
+    pub(super) bound: usize,
+    pub(super) depth: usize,
+}
+pub(super) fn limit(i: u8, depth: usize) -> i16 {
+    (1i32 << (depth - [0, 3, 5, 7][i as usize & 3])).min(i16::MAX as i32) as i16
+}
 
 impl Frame<'_> {
     /// Split a tree block at virtual boundaries.

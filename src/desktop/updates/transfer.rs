@@ -1,5 +1,5 @@
 //! A request has its own channel, cancellation flag and transfer counter.
-use super::{Event, Result};
+use super::{config::Result, manifest::Release};
 use std::io::Read;
 use std::process::{Child, Stdio};
 use std::sync::Arc;
@@ -9,6 +9,16 @@ use std::time::Duration;
 
 const FAILED: &str = "GitHub request failed";
 const CANCEL: &str = "Update cancelled";
+
+pub(super) enum Event {
+    Checked(Option<Release>),
+    Manual,
+    Opened,
+    Downloading(u64),
+    Verifying,
+    Ready(Sender<()>),
+    Started,
+}
 
 #[derive(Default)]
 struct Progress {

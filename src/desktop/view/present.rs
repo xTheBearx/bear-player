@@ -141,8 +141,8 @@ fn splitter(b: &mut Bar, ui: &Desktop) {
 }
 
 fn update_indicators(p: &mut Player) -> bool {
-    let menu_changed = p.ui.menu == Some(super::Menu::Disc)
-        && p.ui.disc_picture.as_mut().is_some_and(|pic| pic.tick());
+    let menu_changed =
+        p.ui.menu == Some(Menu::Disc) && p.ui.disc_picture.as_mut().is_some_and(|pic| pic.tick());
     p.ui.pills[0].aim(p.ui.layout as usize);
     p.ui.pills[1].aim(p.sound.fine as usize);
     p.ui.pills[2].aim(p.sound.dynamics);
@@ -296,8 +296,8 @@ impl Targets {
     }
 }
 
-use super::Menu as M;
-use super::menus::Row;
+use super::labels::Row;
+use crate::desktop::Menu as M;
 
 struct Popup {
     menu: Menu,

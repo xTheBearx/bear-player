@@ -1,5 +1,6 @@
 //! WMA Lossless prediction state at reset boundaries.
-use super::{Bits, Channel, CrossFilter, Filter, FixedFilter, State, seed_width};
+use super::state::{Channel, CrossFilter, Filter, FixedFilter, State, seed_width};
+use crate::bits::Bits;
 
 impl CrossFilter {
     fn seeds(b: &mut Bits, weights: &mut [Vec<i16>], channels: usize, width: usize) -> Option<()> {

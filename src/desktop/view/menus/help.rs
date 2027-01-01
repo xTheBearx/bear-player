@@ -1,7 +1,12 @@
 //! In-app help, playback diagnostics and manual update controls.
 
-use super::{Action, Desktop, K, M, Player, Row, VERSION};
+use crate::Player;
+use crate::desktop::{
+    Action, Desktop, Menu as M,
+    view::labels::{Row, VERSION},
+};
 use Action::*;
+use sdl2::keyboard::Keycode as K;
 
 const GUIDE: &str = "How to use Bear Player";
 
@@ -73,7 +78,7 @@ fn update_rows(ui: &Desktop, items: &mut Vec<Row>) {
 fn help_is_last_with_four_commands_in_order() {
     let mut rows = Vec::new();
     commands(&mut rows);
-    let titles = super::super::TITLES;
+    let titles = crate::desktop::view::labels::TITLES;
     assert_eq!(titles.last(), Some(&(M::Help, "Help")));
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0].0, "How to use Bear Player    F1");

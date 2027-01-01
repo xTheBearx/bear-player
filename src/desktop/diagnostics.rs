@@ -1,6 +1,5 @@
 //! Open a local folder without blocking playback on a file manager.
 mod log;
-use super::Player;
 pub(super) use log::Log;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -9,34 +8,30 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 #[derive(Default)]
 pub(super) struct Folder(Option<Receiver<bool>>);
 
-impl Player {
-    pub(super) fn open_diagnostics(&mut self) {
-        let file = self.ui.history.file.as_deref();
-        let Some(dir) = file.and_then(Path::parent) else {
-            self.msg = "No diagnostics folder in private mode".into();
-            return;
-        };
+impl Folder {
+    pub(super) fn open(&mut self, file: Option<&Path>) -> Result<(), &'static str> {
+        let dir = file
+            .and_then(Path::parent)
+            .ok_or("No diagnostics folder in private mode")?;
         let path = dir.join("diagnostics");
         let (tx, rx) = mpsc::channel();
         let task = std::thread::Builder::new().spawn(move || {
             let shown = manager().is_some_and(|cmd| open_folder(&path, cmd));
             let _ = tx.send(shown);
         });
-        if task.is_ok() {
-            self.ui.folder.0 = Some(rx);
-        } else {
-            self.msg = "Could not start the file manager".into();
-        }
+        task.map_err(|_| "Could not start the file manager")?;
+        self.0 = Some(rx);
+        Ok(())
     }
-
-    pub(super) fn poll_diagnostics(&mut self) {
-        let Some(rx) = &self.ui.folder.0 else { return };
-        match rx.try_recv() {
-            Ok(true) => (),
-            Err(TryRecvError::Empty) => return,
-            _ => self.msg = "Could not open the diagnostics folder".into(),
-        }
-        self.ui.folder.0 = None;
+    pub(super) fn poll(&mut self) -> Result<(), &'static str> {
+        let Some(rx) = &self.0 else { return Ok(()) };
+        let result = match rx.try_recv() {
+            Ok(true) => Ok(()),
+            Err(TryRecvError::Empty) => return Ok(()),
+            _ => Err("Could not open the diagnostics folder"),
+        };
+        self.0 = None;
+        result
     }
 }
 
@@ -76,4 +71,20 @@ fn missing_file_manager_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let missing = Command::new(dir.path().join("missing"));
     assert!(!open_folder(dir.path(), missing));
+}
+
+#[test]
+fn diagnostics_need_a_profile_and_report_a_failed_open_once() {
+    let mut folder = Folder::default();
+    assert_eq!(
+        folder.open(None),
+        Err("No diagnostics folder in private mode")
+    );
+    assert!(folder.0.is_none());
+    let (tx, rx) = mpsc::channel();
+    folder.0 = Some(rx);
+    assert!(folder.poll().is_ok() && folder.0.is_some());
+    tx.send(false).unwrap();
+    assert_eq!(folder.poll(), Err("Could not open the diagnostics folder"));
+    assert!(folder.0.is_none() && folder.poll().is_ok());
 }

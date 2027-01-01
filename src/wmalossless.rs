@@ -2,166 +2,14 @@
 // samples immediately, without a transform window or a priming frame.
 use crate::{bits::Bits, surround::Mixed};
 
+mod state;
+pub(crate) use state::State;
+mod blocks;
+mod prediction;
+use blocks::{Block, Weights};
 mod reset;
 #[cfg(test)]
 mod tests;
-fn signed(b: &mut Bits, width: usize) -> Option<i32> {
-    let sign = 1i32 << (width - 1);
-    Some(((b.get(width)? as i32) ^ sign) - sign)
-}
-
-fn residual(b: &mut Bits, previous: u32) -> Option<i32> {
-    // The remainder width is ceil(log2(previous magnitude)), with no
-    // remainder bits after either zero or one.
-    let k = (u32::BITS - previous.saturating_sub(1).leading_zeros()) as usize;
-    let mut q = 0u64;
-    while b.flag()? {
-        q += 1;
-        if q > 32 {
-            return None;
-        }
-    }
-    if q == 32 {
-        let bits = b.get(5)? + 1;
-        q += b.get(bits)? as u64;
-    }
-    if q > (u32::MAX >> k) as u64 {
-        return None;
-    }
-    let folded = (q << k) | b.get(k)? as u64;
-    let v = u32::try_from(folded).ok()?;
-    Some(((v >> 1) as i32) ^ -((v & 1) as i32))
-}
-
-// Both adaptive predictors use signed 16-bit weights and a wrapping
-// 32-bit dot product. The reconstructed sample is range checked separately.
-#[derive(Clone, Default)]
-struct Filter {
-    shift: usize,
-    fast_prefix: usize,
-    weights: Vec<i16>,
-    history: Vec<i32>,
-}
-
-// The seed width minus two occupies just enough bits to represent
-// the shift. With shift zero the width is implicitly two.
-fn seed_width(b: &mut Bits, shift: usize) -> Option<usize> {
-    let bits = (usize::BITS - shift.leading_zeros()) as usize;
-    Some(2 + b.get(bits)?)
-}
-
-impl Filter {
-    fn read_weights(&mut self, b: &mut Bits) -> Option<()> {
-        let bits = self.weights.len().next_power_of_two().ilog2() as usize;
-        let count = 1 + b.get(bits)?;
-        let width = seed_width(b, self.shift)?;
-        for weight in self.weights.get_mut(..count)? {
-            // Align the transmitted fraction to the stage's binary
-            // point before interpreting the low word as signed.
-            let raw = b.get(width)? as u64;
-            let aligned = (raw << (self.shift + 2)) >> width;
-            *weight = aligned as i16;
-        }
-        Some(())
-    }
-}
-
-#[derive(Clone, Default)]
-struct Channel {
-    accumulator: u64,
-    stages: Vec<Filter>,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct State {
-    channels: Vec<Channel>,
-    joint: bool,
-    fixed: Option<FixedFilter>,
-    cross: Option<CrossFilter>,
-    decay: usize,
-    factor: i64,
-}
-
-#[derive(Clone)]
-struct FixedFilter {
-    shift: usize,
-    coefficients: Vec<i16>,
-    history: Vec<std::collections::VecDeque<i32>>,
-}
-impl FixedFilter {
-    fn read(b: &mut Bits, channels: usize) -> Option<Self> {
-        let count = 1 + b.get(4)?;
-        let shift = b.get(4)?;
-        let coefficients = (0..count)
-            .map(|_| Some((1 + b.get(shift)?) as i16))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            shift,
-            coefficients,
-            history: vec![Default::default(); channels],
-        })
-    }
-    fn apply(&mut self, ch: usize, values: &mut [i32]) -> Option<()> {
-        let history = self.history.get_mut(ch)?;
-        for sample in values {
-            // The filter shifts the signed low word of the dot product.
-            let sum: i32 = history
-                .iter()
-                .rev()
-                .zip(&self.coefficients)
-                .fold(0i32, |sum, (&x, &k)| {
-                    sum.wrapping_add(x.wrapping_mul(i32::from(k)))
-                });
-            *sample = sample.checked_add(sum >> self.shift)?;
-            if history.len() == self.coefficients.len() {
-                history.pop_front();
-            }
-            history.push_back(*sample);
-        }
-        Some(())
-    }
-}
-
-// Two to 32 prior sample times. Later channels can also use the
-// channels already reconstructed at the current sample time.
-#[derive(Clone, Default)]
-struct CrossFilter {
-    shift: usize,
-    weights: Vec<Vec<i16>>,
-    history: std::collections::VecDeque<i32>,
-}
-impl CrossFilter {
-    fn sample(
-        history: &std::collections::VecDeque<i32>,
-        weights: &mut [i16],
-        shift: usize,
-        error: i32,
-    ) -> Option<i32> {
-        let mut sum = (1i32 << shift) / 2;
-        for (&x, w) in history.iter().rev().zip(weights) {
-            sum = sum.wrapping_add(x.wrapping_mul(i32::from(*w)));
-            *w = w.wrapping_add((error.signum() * x.signum()) as i16);
-        }
-        error.checked_add(sum >> shift)
-    }
-
-    fn apply(&mut self, planes: &mut [Vec<i32>], active: usize) -> Option<()> {
-        let limit = self.weights.last()?.len();
-        let channels = planes.len();
-        for i in 0..planes[0].len() {
-            for (ch, (plane, weights)) in planes.iter_mut().zip(&mut self.weights).enumerate() {
-                if active & (1 << (channels - 1 - ch)) != 0 {
-                    plane[i] = Self::sample(&self.history, weights, self.shift, plane[i])?;
-                }
-                if self.history.len() == limit {
-                    self.history.pop_front();
-                }
-                self.history.push_back(plane[i]);
-            }
-        }
-        Some(())
-    }
-}
 
 // Keep the end of the most recent read and a bounded set of seek points.
 // Keys identify the next frame to decode, never a partially decoded frame.
@@ -194,21 +42,6 @@ impl Cache {
         }
         if last {
             self.tail = Some((next, state.clone()));
-        }
-    }
-}
-
-mod prediction;
-#[cfg(test)]
-use prediction::reconstruct;
-use prediction::restore;
-/// Gains of a channel in what `samples` hold.
-type Weights = [f64; 10];
-fn mix_plane(samples: &mut [Mixed], values: &[i32], width: usize, weights: Weights) {
-    let scale = 1. / (1u32 << (width - 1)) as f64;
-    for (sample, &x) in samples.iter_mut().zip(values) {
-        for (dest, weight) in sample.iter_mut().zip(weights) {
-            *dest += (x as f64 * scale * weight) as f32;
         }
     }
 }
@@ -427,8 +260,3 @@ impl Layout {
         routing
     }
 }
-
-mod blocks;
-#[cfg(test)]
-use blocks::restore_stereo;
-use blocks::{Block, Prediction};

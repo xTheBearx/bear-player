@@ -5,16 +5,13 @@ use super::header::{Header, Sequence};
 use super::intra::Place;
 use super::paint::Paint;
 use super::tables::*;
-use super::warp;
-use crate::planar::Plane;
-use crate::simd::{Round, signed, signed_mut, vectorized, weigh, weigh8};
+use crate::simd::vectorized;
 use std::sync::LazyLock;
 mod motion;
 
-/// Row length of predictions and masks.
-const ROW: usize = 128;
-/// Largest reference area: twice the block size and the filter length.
-const EDGE: usize = 2 * ROW + 16;
+mod workspace;
+pub use workspace::Buffers;
+use workspace::ROW;
 
 /// Size of a reference relative to the current frame.
 #[derive(Clone, Copy, Default)]
@@ -43,25 +40,6 @@ impl Scale {
     }
     pub fn same(&self) -> bool {
         self.x == 1 << 14 && self.y == 1 << 14
-    }
-}
-pub struct Buffers {
-    pred: [[i16; ROW * ROW]; 2],
-    /// A single prediction still to be blended.
-    single: [u16; ROW * ROW],
-    mask: [u8; ROW * ROW],
-    middle: [i16; (EDGE) * ROW],
-    edge: [u16; EDGE * EDGE],
-}
-impl Default for Buffers {
-    fn default() -> Self {
-        Self {
-            pred: [[0; ROW * ROW]; 2],
-            single: [0; ROW * ROW],
-            mask: [0; ROW * ROW],
-            middle: [0; EDGE * ROW],
-            edge: [0; EDGE * EDGE],
-        }
     }
 }
 /// Where a prediction goes.

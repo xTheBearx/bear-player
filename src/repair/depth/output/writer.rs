@@ -1,5 +1,33 @@
 // Write the same MP4 media bytes once to each copy. Only the index varies.
-use super::*;
+use crate::{
+    binary::be,
+    containers::atom,
+    demux::{Codec, Input, Packet, Track},
+    index,
+    repair::{Job, NOTHING, Part, STOP, boxes, clips, guess},
+};
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
+use tempfile::NamedTempFile as Staged;
+
+pub(super) type Saved<T> = Result<T, String>;
+pub(super) type Second = Option<(Staged, usize)>;
+
+pub(super) struct Movie {
+    pub(super) main: Staged,
+    pub(super) second: Second,
+    pub(super) record: Option<Vec<u8>>,
+}
+
+pub(super) fn error(out: &Path, cause: impl std::fmt::Display) -> String {
+    if index::active().is_none() {
+        return STOP.into();
+    }
+    format!("Cannot save {} ({cause})", out.display())
+}
 
 type Places = Vec<Vec<(u64, u32)>>;
 type Sinks<'a> = [&'a mut dyn Write];

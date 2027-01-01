@@ -1,7 +1,13 @@
 //! Write and verify dense, moving Y4M files with per-frame index markers.
-use super::*;
-
-use std::io::Write;
+use super::display::{Check, Draw, advance, with_display};
+use crate::Player;
+use sdl2::keyboard::Keycode as K;
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {

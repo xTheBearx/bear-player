@@ -1,5 +1,7 @@
 // Ignore old hits after a keyboard shortcut or drop has changed menus.
-use super::*;
+#[cfg(test)]
+use crate::desktop::view;
+use crate::desktop::{Action, Menu};
 
 pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
     use Action::{CancelDecoder, CheckUpdate, Consent};

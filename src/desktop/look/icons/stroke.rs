@@ -1,6 +1,11 @@
 //! Cache pixel coverage, leaving theme and pressed-state ink to draw time.
-use super::*;
+use super::geometry::{Paths, Point, paths};
+use crate::desktop::{
+    look::{Icon, tokens},
+    zoom,
+};
 use sdl2::rect::Point as Pixel;
+use sdl2::{pixels::Color, render::WindowCanvas};
 use std::{cell::RefCell, collections::BTreeMap};
 
 const LEVELS: usize = 20;

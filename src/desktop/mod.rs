@@ -8,10 +8,6 @@ mod editor;
 mod events;
 mod sound;
 pub use events::run;
-#[cfg(test)]
-mod exercise;
-#[cfg(test)]
-pub use exercise::exercise;
 mod access;
 mod analysis;
 mod associations;
@@ -26,10 +22,13 @@ mod decoder;
 mod deinterlace;
 mod diagnostics;
 mod dials;
+#[cfg(test)]
+pub(crate) mod exercise;
 pub mod files;
 mod focus;
 mod gallery;
 mod health;
+mod help;
 mod integration;
 mod keys;
 mod library;

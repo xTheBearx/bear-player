@@ -3,7 +3,7 @@ mod writer;
 use super::*;
 use tempfile::NamedTempFile as Staged;
 use verify::Expected;
-type Saved<T> = Result<T, String>;
+use writer::{Movie, Saved, Second, error};
 
 fn sibling(primary: &Path, bits: usize, serial: usize) -> PathBuf {
     let mut name = primary.file_stem().unwrap_or_default().to_owned();
@@ -31,21 +31,6 @@ fn publish(mut file: Staged, primary: &Path, bits: usize) -> Saved<PathBuf> {
         }
     }
     Err("No free name for the second repair".into())
-}
-
-type Second = Option<(Staged, usize)>;
-
-struct Movie {
-    main: Staged,
-    second: Second,
-    record: Option<Vec<u8>>,
-}
-
-fn error(out: &Path, cause: impl std::fmt::Display) -> String {
-    if index::active().is_none() {
-        return STOP.into();
-    }
-    format!("Cannot save {} ({cause})", out.display())
 }
 
 impl Job<'_> {

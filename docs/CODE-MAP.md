@@ -174,6 +174,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/inter/motion.rs`](../src/av1/inter/motion.rs) | Warped, scaled and translational sample prediction. |
 | [`src/av1/inter/tests.rs`](../src/av1/inter/tests.rs) | Compound prediction and output padding. |
 | [`src/av1/inter/wedges.rs`](../src/av1/inter/wedges.rs) | Wedge mask construction by block shape, sign and index. |
+| [`src/av1/inter/workspace.rs`](../src/av1/inter/workspace.rs) | Prediction, edge padding and intermediate samples for AV1 motion compensation. |
 | [`src/av1/inter.rs`](../src/av1/inter.rs) | Inter prediction (section 7.11.3 of the specification). |
 | [`src/av1/intra/angles.rs`](../src/av1/intra/angles.rs) | Directional prediction, smoothing and interpolating reference edges. |
 | [`src/av1/intra.rs`](../src/av1/intra.rs) | Intra prediction (sections 7.11.2, 7.11.4 and 7.11.5 of the specification). |
@@ -370,6 +371,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/gallery/tests.rs`](../src/desktop/gallery/tests.rs) | Check page ownership, navigation, filtering and real desktop selection. |
 | [`src/desktop/gallery.rs`](../src/desktop/gallery.rs) | Browse a local photo folder without blocking playback or replacing a queue. |
 | [`src/desktop/health.rs`](../src/desktop/health.rs) | Bounded, path-free UI heartbeat. |
+| [`src/desktop/help.rs`](../src/desktop/help.rs) | Route Help menu commands and manual tab events on the desktop thread. |
 | [`src/desktop/icon.rs`](../src/desktop/icon.rs) | Decode the embedded orange Bear Player mark with transparent rounded corners. |
 | [`src/desktop/integration/protocol.rs`](../src/desktop/integration/protocol.rs) | Media commands and playback state exchanged with the desktop. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
@@ -382,6 +384,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
 | [`src/desktop/linux/bus.rs`](../src/desktop/linux/bus.rs) | Drive MPRIS notifications and track changes of desktop tray ownership. |
 | [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
+| [`src/desktop/look/icons/geometry.rs`](../src/desktop/look/icons/geometry.rs) | Logical paths shared by icon painting and stroke coverage tests. |
 | [`src/desktop/look/icons/stroke.rs`](../src/desktop/look/icons/stroke.rs) | Cache pixel coverage, leaving theme and pressed-state ink to draw time. |
 | [`src/desktop/look/icons.rs`](../src/desktop/look/icons.rs) | Draw 16 px controls in current text ink and fill transport symbols. |
 | [`src/desktop/look/system.rs`](../src/desktop/look/system.rs) | Keep platform queries off the presentation and input threads. |
@@ -413,6 +416,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/preload.rs`](../src/desktop/preload.rs) | Warm the two neighbouring local photographs after navigation settles. |
 | [`src/desktop/restless/focus.rs`](../src/desktop/restless/focus.rs) | Regain focus after menu clicks and regular display and audio changes. |
 | [`src/desktop/restless/gestures.rs`](../src/desktop/restless/gestures.rs) | Seeded mouse, menu, keyboard and focus-switching exercises. |
+| [`src/desktop/restless/rows.rs`](../src/desktop/restless/rows.rs) | Locate the exact quit or discard action a stress-test snapshot can authorize. |
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
 | [`src/desktop/scroll.rs`](../src/desktop/scroll.rs) | Move queue, details and popup scroll thumbs using the painted geometry. |
 | [`src/desktop/segment/avi.rs`](../src/desktop/segment/avi.rs) | Mux uncompressed 24-bit DIB pictures with interleaved 16-bit PCM. |
@@ -430,6 +434,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/signature.rs`](../src/desktop/signature.rs) | The signed list of the installers of a release. |
 | [`src/desktop/slideshow.rs`](../src/desktop/slideshow.rs) | Map still-image controls to the slideshow clock on the event thread. |
 | [`src/desktop/soak/dense.rs`](../src/desktop/soak/dense.rs) | Write and verify dense, moving Y4M files with per-frame index markers. |
+| [`src/desktop/soak/display.rs`](../src/desktop/soak/display.rs) | Shared SDL setup and playback clock for long-running movie tests. |
 | [`src/desktop/soak/mixed.rs`](../src/desktop/soak/mixed.rs) | Exercise rapid replacement, sound changes and mixed playback over time. |
 | [`src/desktop/soak.rs`](../src/desktop/soak.rs) | Optional long-running playback, display and large-file checks with SDL. |
 | [`src/desktop/sound.rs`](../src/desktop/sound.rs) | Audition audio changes during playback and roll them back on dismissal. |
@@ -437,6 +442,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/storage/tests.rs`](../src/desktop/storage/tests.rs) | Deterministic back pressure and cancellation checks without real disk stalls. |
 | [`src/desktop/storage.rs`](../src/desktop/storage.rs) | Ordered desktop I/O. |
 | [`src/desktop/tiles.rs`](../src/desktop/tiles.rs) | Refine the visible portion of a large photograph after panning stops. |
+| [`src/desktop/updates/config.rs`](../src/desktop/updates/config.rs) | Release identity and common error type for update checks. |
 | [`src/desktop/updates/delivery.rs`](../src/desktop/updates/delivery.rs) | Treat an unrecognised or relocated binary as a standalone copy. |
 | [`src/desktop/updates/manifest.rs`](../src/desktop/updates/manifest.rs) | The public checksum file, signed update list and GitHub metadata must all refer to the same installer and the same release. |
 | [`src/desktop/updates/transfer.rs`](../src/desktop/updates/transfer.rs) | A request has its own channel, cancellation flag and transfer counter. |
@@ -454,6 +460,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/field.rs`](../src/desktop/view/field.rs) | Lay out a clipped single-line field and its exact pointer boundaries. |
 | [`src/desktop/view/flyout.rs`](../src/desktop/view/flyout.rs) | Place a single child menu against its parent and scroll the two separately. |
 | [`src/desktop/view/guide.rs`](../src/desktop/view/guide.rs) | Show the help tab beside the playing file, with its own text and scroll. |
+| [`src/desktop/view/labels.rs`](../src/desktop/view/labels.rs) | Menu row data and text layout shared by menu builders and views. |
 | [`src/desktop/view/menus/decoder.rs`](../src/desktop/view/menus/decoder.rs) | Offer a temporary decoder choice without changing GPU colour conversion. |
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
@@ -628,6 +635,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/isolation/linux.rs`](../src/isolation/linux.rs) | Linux decoder process. |
 | [`src/isolation/mod.rs`](../src/isolation/mod.rs) | A fresh copy of this executable per open file. |
 | [`src/isolation/windows/launch.rs`](../src/isolation/windows/launch.rs) | Keep AppContainer attributes and child handles alive throughout process creation. |
+| [`src/isolation/windows/native.rs`](../src/isolation/windows/native.rs) | Shared Win32 errors, UTF-16 strings and owned AppContainer identifiers. |
 | [`src/isolation/windows/tests.rs`](../src/isolation/windows/tests.rs) | Native AppContainer launch, handle routing and teardown checks. |
 | [`src/isolation/windows.rs`](../src/isolation/windows.rs) | A fresh least-privilege AppContainer for each local decoder. |
 | [`src/isolation/windows_env.rs`](../src/isolation/windows_env.rs) | Build the Windows decoder's explicit UTF-16 environment block. |
@@ -746,8 +754,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/planar.rs`](../src/planar.rs) | Decoded pictures held as planes of 16 bit samples, and their delivery. |
 | [`src/playback_failure.rs`](../src/playback_failure.rs) | Keep retry policy independent of decoder and operating system wording. |
 | [`src/png.rs`](../src/png.rs) | Verify PNG chunks and save RGB, transparent and high-precision frames. |
+| [`src/pool/shared.rs`](../src/pool/shared.rs) | Synchronization and reusable scratch storage for decoder jobs. |
 | [`src/pool/tests.rs`](../src/pool/tests.rs) | Check worker lifetimes, cancellation and row buffer ownership. |
-| [`src/pool/tools.rs`](../src/pool/tools.rs) | Reuse scratch storage between jobs without sharing it while in use. |
 | [`src/pool.rs`](../src/pool.rs) | Threads that decode pictures side by side. |
 | [`src/qmf/noise/second.rs`](../src/qmf/noise/second.rs) | ISO/IEC 14496-3 SBR complex noise sequence, indices 256 through 511. |
 | [`src/qmf/noise.rs`](../src/qmf/noise.rs) | ISO/IEC 14496-3 SBR complex noise sequence in decoder traversal order. |
@@ -923,6 +931,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/vvc/inter/merge.rs`](../src/vvc/inter/merge.rs) | Merge candidates and the motion refinements applied to them. |
 | [`src/vvc/inter/sent.rs`](../src/vvc/inter/sent.rs) | Explicit VVC motion vectors, predictor selection and precision. |
 | [`src/vvc/inter.rs`](../src/vvc/inter.rs) | Motion of inter units and of units that copy from their own picture, H.266 7.3.11.7, 8.5.2, 8.5.4 and 8.6.2. |
+| [`src/vvc/intra/border.rs`](../src/vvc/intra/border.rs) | Reconstructed reference lines shared by directional and matrix prediction. |
 | [`src/vvc/intra/matrix.rs`](../src/vvc/intra/matrix.rs) | Matrix-based intra prediction and interpolation. |
 | [`src/vvc/intra.rs`](../src/vvc/intra.rs) | Prediction from neighbouring samples, H.266 8.4.5.2. |
 | [`src/vvc/mod.rs`](../src/vvc/mod.rs) | H.266 / VVC base layer: Main 10 and Main 10 4:4:4 with up to 12 bits. |
@@ -972,6 +981,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/wmalossless/blocks.rs`](../src/wmalossless/blocks.rs) | Read each distinct channel interval and reconstruct its coded planes. |
 | [`src/wmalossless/prediction.rs`](../src/wmalossless/prediction.rs) | Restore predicted samples and enforce the reconstruction precision. |
 | [`src/wmalossless/reset.rs`](../src/wmalossless/reset.rs) | WMA Lossless prediction state at reset boundaries. |
+| [`src/wmalossless/state.rs`](../src/wmalossless/state.rs) | Predictor coefficients, channel history and lossless reconstruction state. |
 | [`src/wmalossless/tests.rs`](../src/wmalossless/tests.rs) | Regression tests for WMA Lossless prediction, channel layouts and seeking. |
 | [`src/wmalossless.rs`](../src/wmalossless.rs) | Lossless frames use the WMA Professional packet index but contribute samples immediately, without a transform window or a priming frame. |
 | [`src/wmapro/block.rs`](../src/wmapro/block.rs) | WMA Professional spectrum decoding and gain reconstruction for one block. |

@@ -1,17 +1,23 @@
 //! Read each distinct channel interval and reconstruct its coded planes.
-use super::*;
+use super::prediction::{Prediction, restore, signed};
+use super::state::State;
+use crate::{bits::Bits, surround::Mixed};
+
+/// Gains of a channel in what `samples` hold.
+pub(super) type Weights = [f64; 10];
+fn mix_plane(samples: &mut [Mixed], values: &[i32], width: usize, weights: Weights) {
+    let scale = 1. / (1u32 << (width - 1)) as f64;
+    for (sample, &x) in samples.iter_mut().zip(values) {
+        for (dest, weight) in sample.iter_mut().zip(weights) {
+            *dest += (x as f64 * scale * weight) as f32;
+        }
+    }
+}
 
 pub(super) struct Block {
     pub(super) depth: usize,
     pub(super) reset: bool,
     pub(super) windows: bool,
-}
-
-pub(super) struct Prediction {
-    pub(super) depth: usize,
-    pub(super) reset: bool,
-    pub(super) joint: bool,
-    pub(super) decay: usize,
 }
 
 pub(super) fn restore_stereo(planes: &mut [Vec<i32>]) -> Option<()> {

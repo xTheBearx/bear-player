@@ -227,7 +227,7 @@ impl Bar<'_> {
         );
     }
     pub(super) fn scrollbar(&mut self, r: Rect, first: usize, shown: usize, all: usize) {
-        if let Some(thumb) = super::thumb_rect(r, first, shown, all) {
+        if let Some(thumb) = thumb_rect(r, first, shown, all) {
             self.buttons.push((r, Action::Scroll(first, shown, all)));
             look::round(
                 self.c,

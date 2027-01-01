@@ -1,5 +1,8 @@
 //! Treat an unrecognised or relocated binary as a standalone copy.
-use super::{CURRENT, Event, REPO, Result, Worker};
+use super::{
+    config::{CURRENT, REPO, Result},
+    transfer::{Event, Worker},
+};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -107,13 +110,6 @@ mod tests {
         assert!(!allow_installer(true, || panic!("must skip probing")));
         assert!(!allow_installer(false, || false));
         assert!(allow_installer(false, || true));
-        let mut updates = super::super::Updates::default();
-        assert!(!updates.finish(Ok(Event::Manual)));
-        updates.install();
-        updates.download();
-        assert!(updates.manual() && !updates.busy());
-        updates.cancel();
-        assert!(!updates.manual());
     }
 
     #[test]

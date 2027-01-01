@@ -1,5 +1,8 @@
 //! Fractional interpolation for direct and compound motion.
-use super::*;
+use super::super::workspace::{EDGE, ROW};
+#[cfg(test)]
+use crate::av1::tables::SUBPEL;
+use crate::simd::{Round, signed, signed_mut, weigh, weigh8};
 pub(super) type Filters<'a> = [Option<&'a [i16; 8]>; 2];
 type Middle = [i16; EDGE * ROW];
 

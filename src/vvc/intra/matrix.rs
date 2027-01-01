@@ -1,5 +1,6 @@
 //! Matrix-based intra prediction and interpolation.
-use super::*;
+use super::super::tables::{MIP_LARGE, MIP_MIDDLE, MIP_SMALL};
+use super::border::Border;
 
 /// Matrix based prediction from a few averages of the border.
 pub fn matrix(

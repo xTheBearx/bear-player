@@ -2,29 +2,18 @@
 // from JSON and construct our own from validated tags and fixed package names.
 use super::signature;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::io::Write;
 #[cfg(windows)]
 use std::process::Command;
 use std::sync::mpsc::Sender;
+mod config;
 mod delivery;
 mod manifest;
 mod transfer;
-use transfer::{Task, Worker};
+use config::{BAD, CURRENT, REPO, Result};
+use manifest::Release;
+use transfer::{Event, Task, Worker};
 
-const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const REPO: &str = "xTheBearx/bear-player";
-const BAD: &str = "Invalid release details";
-type Result<T> = std::result::Result<T, &'static str>;
-
-#[derive(Debug)]
-struct Release {
-    tag: String,
-    name: String,
-    size: u64,
-    digest: String,
-    sums: manifest::Sums,
-}
 fn version(s: &str) -> Result<[u32; 3]> {
     let mut parts = s.split('.');
     let mut nums = [0; 3];
@@ -76,25 +65,6 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     manifest::file(tag, name, assets).map(Some)
 }
 impl Release {
-    fn verify(&self, bytes: &[u8]) -> Result<()> {
-        if bytes.len() as u64 != self.size
-            || !self
-                .digest
-                .eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(bytes)))
-        {
-            return Err("Installer verification failed");
-        }
-        Ok(())
-    }
-    /// GitHub and the publisher have to agree on the installer. Whoever can
-    /// change the files of a release does not have the key of the publisher.
-    fn vouched(&self, list: &[u8], certificate: &[u8]) -> Result<()> {
-        let v = self.tag.strip_prefix('v').unwrap_or(&self.tag);
-        signature::digest(list, certificate, v, &self.name)
-            .filter(|d| self.digest.eq_ignore_ascii_case(d))
-            .map(|_| ())
-            .ok_or("Wrong signature. The update was not installed")
-    }
     fn download(&self, worker: &Worker) -> Result<Event> {
         let get = |name: &str, limit| {
             worker.fetch(
@@ -144,15 +114,6 @@ impl Release {
         Ok(Event::Started)
     }
 }
-enum Event {
-    Checked(Option<Release>),
-    Manual,
-    Opened,
-    Downloading(u64),
-    Verifying,
-    Ready(Sender<()>),
-    Started,
-}
 
 #[derive(Default)]
 enum Stage {
@@ -188,7 +149,7 @@ impl Updates {
     pub fn manual(&self) -> bool {
         matches!(self.stage, Stage::Manual)
     }
-    fn page(&mut self) {
+    pub(super) fn page(&mut self) {
         if self.manual() {
             let task = Task::start(delivery::open_page);
             self.begin(Stage::Checking, "Opening download page…", task);
@@ -302,38 +263,23 @@ impl Updates {
     }
 }
 
-impl super::Player {
-    pub(super) fn update_action(&mut self, action: super::Action) {
-        use super::Action::{CheckUpdate, DownloadUpdate, InstallUpdate};
-        self.ui.menu = Some(super::Menu::Updates);
-        match action {
-            CheckUpdate => self.ui.updates.check(),
-            DownloadUpdate => self.ui.updates.download(),
-            InstallUpdate => self.request_install(),
-            super::Action::ReleasePage => self.ui.updates.page(),
-            _ => unreachable!("expected an update command"),
-        }
-    }
-
-    pub(super) fn request_install(&mut self) {
-        if self.ui.updates.ready() && self.confirm_exit(true) {
-            self.ui.updates.install();
-        }
-    }
-
-    pub(super) fn poll_update(&mut self) -> Option<bool> {
-        use super::Menu::{Unsaved, Updates};
-        if !matches!(self.ui.menu, Some(Updates | Unsaved)) {
-            self.ui.updates.cancel();
-        }
-        self.ui.updates.poll()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn manual_updates_skip_automatic_download_and_install() {
+        let mut updates = Updates::default();
+        assert!(!updates.finish(Ok(Event::Manual)));
+        updates.install();
+        updates.download();
+        assert!(updates.manual() && !updates.busy());
+        updates.cancel();
+        assert!(!updates.manual());
+    }
+
     fn fixture() -> Value {
         let file = b"test checksums";
         let name = package("0.10.0").unwrap();

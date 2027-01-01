@@ -1,9 +1,8 @@
 //! Loopback media server for the desktop browser integration test.
-use super::*;
-
 use std::{
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
+    time::Duration,
 };
 
 pub(super) fn serve(udp: UdpSocket, tcp: TcpListener, base: String) {
@@ -47,28 +46,29 @@ fn read_request(stream: &mut TcpStream, step: usize, buf: &mut [u8]) -> String {
 }
 
 fn response(step: usize, req: &str, base: &str) -> String {
+    // Literal wire responses keep the fixture independent of the player's
+    // XML escaping code, including the second layer of DIDL escaping.
     match step {
-        0 => format!(
-            "<service><serviceType>{TYPE}2</serviceType>\
-                     <controlURL>/browse</controlURL></service>"
-        ),
+        0 => concat!(
+            "<service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:2",
+            "</serviceType><controlURL>/browse</controlURL></service>"
+        )
+        .into(),
         1 => {
             assert!(req.starts_with("POST /browse"));
-            format!(
-                "<Result>{}</Result>",
-                escape("<container id=\"a&amp;b\"><dc:title>Music</dc:title></container>")
+            concat!(
+                "<Result>&lt;container id=\"a&amp;amp;b\"&gt;",
+                "&lt;dc:title&gt;Music&lt;/dc:title&gt;&lt;/container&gt;</Result>"
             )
+            .into()
         }
         _ => {
             assert!(req.contains("<ObjectID>a&amp;b</ObjectID>"));
             format!(
-                "<Result>{}</Result><NumberReturned>1</NumberReturned>\
-                         <TotalMatches>4</TotalMatches>",
-                escape(&format!(
-                    "<item><dc:title>Track</dc:title>\
-                             <res>http://192.168.1.99/bad</res>\
-                             <res>{base}/track.mp3?a=1&amp;b=2</res></item>"
-                ))
+                "<Result>&lt;item&gt;&lt;dc:title&gt;Track&lt;/dc:title&gt;\
+                &lt;res&gt;http://192.168.1.99/bad&lt;/res&gt;\
+                &lt;res&gt;{base}/track.mp3?a=1&amp;amp;b=2&lt;/res&gt;&lt;/item&gt;</Result>\
+                <NumberReturned>1</NumberReturned><TotalMatches>4</TotalMatches>"
             )
         }
     }

@@ -1,5 +1,33 @@
 //! Keep AppContainer attributes and child handles alive throughout process creation.
-use super::*;
+use super::native::{Sid, check, wide};
+use crate::isolation::windows_env;
+use std::{
+    ffi::c_void,
+    fs::File,
+    io,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
+    Security::SECURITY_CAPABILITIES,
+    System::{
+        SystemInformation::GetSystemWindowsDirectoryW,
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+        },
+    },
+};
+
 struct Attributes(Vec<usize>);
 impl Drop for Attributes {
     fn drop(&mut self) {
@@ -128,6 +156,19 @@ impl Policy {
             Ok(OwnedHandle::from_raw_handle(info.hProcess))
         }
     }
+}
+
+fn environment(media: &File) -> io::Result<Vec<u16>> {
+    let mut root = [0u16; 512];
+    // SAFETY: the size is in UTF-16 units and matches the buffer.
+    let n = unsafe { GetSystemWindowsDirectoryW(root.as_mut_ptr(), root.len() as u32) } as usize;
+    if n == 0 || n >= root.len() {
+        return Err(io::Error::last_os_error());
+    }
+    let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+    let local: Vec<_> = local.encode_wide().collect();
+    let handle = media.as_raw_handle() as usize;
+    windows_env::block(handle, &local, &root[..n])
 }
 
 pub(super) struct Command<'a> {

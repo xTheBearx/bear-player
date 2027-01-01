@@ -1,7 +1,12 @@
 // Per-recording repair commands in File → This file.
-use super::mend::{Choice, Mend, Offer, Prompt};
-use super::{Action, D, Font, M, Row, filename, wrap};
+use crate::desktop::{
+    Action, Menu as M, filename,
+    files::Dialog as D,
+    mend::{Choice, Mend, Offer, Prompt},
+    view::labels::{Row, wrap},
+};
 use bear_player::RepairDepth::{Auto, Both, Eight, Ten};
+use bear_player::font::Font;
 
 pub(super) fn queue() -> Vec<Row> {
     use Action::*;

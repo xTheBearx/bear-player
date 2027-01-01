@@ -1,10 +1,10 @@
 //! Navigation and search for the embedded offline manual.
-use super::{Action, Event, K, Menu, Player, WindowCanvas as Canvas};
-use sdl2::keyboard::Mod;
-use sdl2::mouse::MouseButton;
+use sdl2::{
+    keyboard::{Keycode as K, Mod},
+    rect::Rect,
+    render::WindowCanvas as Canvas,
+};
 use std::sync::LazyLock;
-
-type Input = Result<bool, String>;
 
 const HELP: &str = include_str!("../../docs/HELP.md");
 
@@ -45,7 +45,7 @@ pub(super) enum Target {
     Clear,
     Topic(usize),
     Article,
-    Scroll(super::Rect),
+    Scroll(Rect),
 }
 
 pub(super) struct Manual {
@@ -57,7 +57,7 @@ pub(super) struct Manual {
     pub first: usize,
     pub layout: Option<(usize, i32, f32)>,
     pub lines: Vec<(String, f32)>,
-    drag: Option<super::Rect>,
+    drag: Option<Rect>,
     pub page: usize,
     pub highlight: bool,
 }
@@ -88,7 +88,7 @@ impl Manual {
         };
     }
 
-    fn select(&mut self, target: Target) -> bool {
+    pub(super) fn select(&mut self, target: Target) -> bool {
         match target {
             Target::Close => *self = Self::default(),
             Target::Player => return false,
@@ -130,19 +130,19 @@ impl Manual {
         self.first = 0;
     }
 
-    fn scroll(&mut self, by: isize) {
+    pub(super) fn scroll(&mut self, by: isize) {
         let limit = self.lines.len().saturating_sub(self.page);
         self.first = self.first.saturating_add_signed(by).min(limit);
     }
 
-    fn paste(&mut self, c: &Canvas) {
+    pub(super) fn paste(&mut self, c: &Canvas) {
         let clipboard = c.window().subsystem().clipboard();
         if let Ok(text) = clipboard.clipboard_text() {
             self.edit(&text, false);
         }
     }
 
-    fn pointer(&mut self, y: i32, left: bool) {
+    pub(super) fn pointer(&mut self, y: i32, left: bool) {
         if !left {
             self.drag = None;
         }
@@ -184,7 +184,7 @@ impl Manual {
         };
     }
 
-    fn key(&mut self, k: K, held: Mod) -> Option<Target> {
+    pub(super) fn key(&mut self, k: K, held: Mod) -> Option<Target> {
         let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
         let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         match k {
@@ -213,86 +213,6 @@ impl Manual {
             _ => self.navigate(k),
         }
     }
-}
-
-impl Player {
-    pub(super) fn read_manual(&mut self, target: Target, old: Option<Menu>) {
-        let guide = Some(Menu::Guide);
-        let can_switch = matches!(target, Target::Resume | Target::Close);
-        if old != guide && (!can_switch || old.is_some()) {
-            self.ui.menu = old;
-        } else if self.ui.manual.select(target) {
-            self.ui.menu = guide;
-        }
-    }
-
-    pub(super) fn manual_event(&mut self, e: &Event, c: &mut Canvas) -> Input {
-        let active = self.ui.menu == Some(Menu::Guide);
-        if !active && !self.ui.manual.open {
-            return Ok(false);
-        }
-        if let Event::MouseButtonDown {
-            mouse_btn, x, y, ..
-        } = *e
-        {
-            let target = self.hit(x, y);
-            if middle(mouse_btn, target) {
-                self.action(Action::Manual(Target::Close), c)?;
-                return Ok(true);
-            }
-            if active && mouse_btn == MouseButton::Left {
-                if let Some(action) = target.filter(manual_hit) {
-                    self.action(action, c)?;
-                    self.ui.manual.pointer(y, true);
-                }
-                return Ok(true);
-            }
-        }
-        if !active {
-            return Ok(false);
-        }
-        self.read_event(e, c)
-    }
-
-    fn read_event(&mut self, e: &Event, c: &mut Canvas) -> Input {
-        let state = &mut self.ui.manual;
-        match e {
-            Event::KeyDown {
-                keycode: Some(k),
-                keymod,
-                ..
-            } => {
-                let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-                if ctrl && *k == K::V {
-                    state.paste(c);
-                } else if let Some(target) = state.key(*k, *keymod) {
-                    self.action(Action::Manual(target), c)?;
-                }
-            }
-            Event::TextInput { text, .. } => state.edit(text, false),
-            Event::MouseWheel { y, .. } => state.scroll(-3 * *y as isize),
-            Event::MouseMotion {
-                x, y, mousestate, ..
-            } => {
-                self.ui.mouse = (*x, *y);
-                state.pointer(*y, mousestate.left());
-            }
-            Event::MouseButtonUp { .. } => state.drag = None,
-            Event::MouseButtonDown { .. } => (),
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-}
-
-fn manual_hit(action: &Action) -> bool {
-    matches!(action, Action::Manual(_) | Action::Menu(_))
-}
-
-fn middle(button: MouseButton, target: Option<Action>) -> bool {
-    use Target::*;
-    let tab = matches!(target, Some(Action::Manual(Close | Resume)));
-    button == MouseButton::Middle && tab
 }
 
 #[cfg(test)]
@@ -345,9 +265,6 @@ mod tests {
             let target = guide.key(k, Mod::LCTRLMOD).unwrap();
             assert!(matches!(target, Target::Close));
         }
-        let tab = Some(Action::Manual(Target::Resume));
-        assert!(middle(MouseButton::Middle, tab));
-        assert!(!middle(MouseButton::Left, tab));
         assert!(!guide.select(Target::Close));
         assert!(!guide.open);
         assert_eq!(guide.selected, 0);

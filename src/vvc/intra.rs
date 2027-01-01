@@ -1,31 +1,14 @@
 // Prediction from neighbouring samples, H.266 8.4.5.2.
-use super::tables::*;
+mod border;
+pub use border::Border;
+use border::LONG;
+
 pub const PLANAR: i32 = 0;
 pub const DC: i32 = 1;
 pub const ACROSS: i32 = 18;
 pub const DOWN: i32 = 50;
 /// Chroma predicted from luma with both, the left or the top neighbours.
 pub const LINEAR: i32 = 81;
-/// Longest row of neighbours: two blocks, reference lines and what wide
-/// angles read past the end.
-const LONG: usize = 208;
-/// Neighbours of a block. Both rows start with the corner and those of
-/// reference line `line` with samples beyond it.
-#[derive(Clone)]
-pub struct Border {
-    pub left: [u16; LONG],
-    pub top: [u16; LONG],
-    pub line: usize,
-}
-impl Default for Border {
-    fn default() -> Self {
-        Self {
-            left: [0; LONG],
-            top: [0; LONG],
-            line: 0,
-        }
-    }
-}
 fn smooth(row: &mut [u16; LONG], n: usize, before: u16) {
     let mut last = before as u32;
     for i in 0..n {

@@ -1,6 +1,5 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
-use super::*;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
 pub(crate) use crate::playback_failure::Failure;
@@ -17,22 +16,27 @@ pub(crate) mod test_photos;
 pub use slides::SLIDE_SECONDS;
 pub(crate) use startup::{Ahead, Loader};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use bear_player::{
-    Card, Details, Facts, Planes,
+    Card, Details, Facts, Media, Planes,
+    font::Font,
     surround::{Full, Pcm, front},
+    text::{Cue, extension},
 };
 use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
 pub(crate) use metadata::{for_export, for_preview};
 use producer::planes;
-use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-#[cfg(test)]
-pub(crate) use tests::exercise;
+use std::{
+    collections::VecDeque,
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 type OpenResult = Result<Playback, String>;
 struct Request {
     /// An explicit foreground grant, never inherited by auxiliary readers.

@@ -1,5 +1,7 @@
 //! Resampling when the reference dimensions differ from the current picture.
-use super::*;
+use super::super::{Scale, To, workspace::ROW};
+use super::{Sampling, window};
+use crate::av1::{paint::Paint, tables::SUBPEL};
 
 struct Scaled {
     at: [i64; 2],

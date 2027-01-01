@@ -10,7 +10,7 @@ mod soundtracks;
 #[cfg(unix)]
 mod sparse;
 
-pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
+pub(crate) fn run(p: &mut Player, ctx: &sdl2::Sdl) {
     let dir = workspace(p);
     let mut c = canvas(ctx);
     let font = test_font();

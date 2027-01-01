@@ -13,6 +13,9 @@ pub(super) mod feedback;
 mod field;
 mod flyout;
 mod guide;
+mod labels;
+use labels::wrap;
+pub(super) use labels::{TITLES, VERSION};
 mod menus;
 mod navigator;
 mod panel;
@@ -34,20 +37,6 @@ pub(super) use present::present;
 use stage::stage;
 /// Size of ordinary text.
 const TEXT: f32 = look::tokens::BODY;
-/// Menus over the picture and their titles.
-pub(super) const TITLES: [(super::Menu, &str); 8] = [
-    (super::Menu::Files, "File"),
-    (super::Menu::View, "View"),
-    (super::Menu::Play, "Playback"),
-    (super::Menu::Audio, "Audio"),
-    (super::Menu::Subtitles, "Captions"),
-    (super::Menu::Video, "Video"),
-    (super::Menu::Recent, "Recent"),
-    (super::Menu::Help, "Help"),
-];
-/// Shown at the right end of the status bar.
-pub(super) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-
 pub(super) fn dialog_name(menu: Menu) -> Option<&'static str> {
     use Menu::*;
     Some(match menu {
@@ -212,29 +201,6 @@ impl<'a> Surface<'a> {
 fn measure(f: &Font, s: &str, px: f32) -> i32 {
     zoom::width(f, s.chars().take(300), px)
 }
-/// Break a text into lines of a limited width, between words if possible.
-fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    let mut used = 0;
-    for word in s.split_inclusive(' ').take(2000) {
-        let n = zoom::width(f, word.chars(), px);
-        if used > 0 && used + n > width {
-            lines.push(String::new());
-            used = 0
-        }
-        for ch in word.chars() {
-            let n = zoom::width(f, std::iter::once(ch), px);
-            if used + n > width {
-                lines.push(String::new());
-                used = 0
-            }
-            lines.last_mut().unwrap().push(ch);
-            used += n
-        }
-    }
-    lines
-}
-
 fn playback_diagnostics(p: &Player, m: &Playback) -> String {
     format!(
         "{:.1} ms decode   {} frames   {:.1} MiB ready   \

@@ -4,28 +4,8 @@ use super::*;
 mod dense;
 mod mixed;
 
-type Check = Result<(), String>;
-type Draw<'a> = dyn FnMut(&mut Player) -> Check + 'a;
-
-fn with_display(run: impl FnOnce(&mut Player, &mut Draw<'_>) -> Check) -> Check {
-    let (mut p, mut canvas, _ctx, font) = initialize()?;
-    let creator = canvas.texture_creator();
-    let mut surface = view::Surface::new(&creator);
-
-    run(&mut p, &mut |player| {
-        view::present(&mut surface, &mut canvas, &font, player)
-    })
-}
-
-fn advance(p: &mut Player, previous: &mut Instant, now: Instant) -> Result<bool, String> {
-    p.tick((now - *previous).as_secs_f64())?;
-    *previous = now;
-    if !p.playing {
-        return Ok(false);
-    }
-    p.prepare_video()?;
-    Ok(true)
-}
+mod display;
+use display::{Check, Draw, advance, with_display};
 
 fn checksum(bytes: &[u8]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};

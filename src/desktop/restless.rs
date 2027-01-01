@@ -4,6 +4,7 @@
 use super::*;
 pub(super) mod focus;
 mod gestures;
+mod rows;
 use sdl2::{
     event::WindowEvent,
     keyboard::{Mod, Scancode},
@@ -85,9 +86,9 @@ fn snapshot(p: &Player, round: u64, asking: bool) -> Beat {
         ready: m.is_some_and(|m| m.source.video && !m.source.still),
         scanning: crate::antivirus::enabled(),
         scan_row: scan.map(|b| b.0),
-        replace_row: focus::discard_row(p, p.ui.lib.replacing_queue()),
-        quit_row: focus::quit_row(&p.ui.buttons),
-        confirm_quit: focus::discard_row(p, p.ui.lib.quitting_player()),
+        replace_row: rows::discard_row(p, p.ui.lib.replacing_queue()),
+        quit_row: rows::quit_row(&p.ui.buttons),
+        confirm_quit: rows::discard_row(p, p.ui.lib.quitting_player()),
         pos: p.pos,
         shown: m.and_then(|m| m.output.shown),
         about: status(p),

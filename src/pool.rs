@@ -5,13 +5,12 @@
 //! Jobs start in the order they were given and wait only for earlier ones.
 //! The oldest job therefore never waits, and there is always progress.
 use std::{
-    any::Any,
     cell::UnsafeCell,
     collections::VecDeque,
     ops::{Index, IndexMut, Range, RangeFrom},
     slice::SliceIndex,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering::*},
     },
 };
@@ -45,10 +44,6 @@ pub(crate) fn threads() -> usize {
 thread_local! {
     /// This thread works for a crew, whose other threads are busy as well.
     static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-/// A lock whose data stays usable after a panic elsewhere.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 /// In tests, let other threads run at random moments to find races.
 #[inline(always)]
@@ -488,8 +483,9 @@ impl<T: Clone> Shelf<T> {
         Writer { rows, base: 0 }
     }
 }
-mod tools;
-pub(crate) use tools::Tools;
+mod shared;
+pub(crate) use shared::Tools;
+use shared::lock;
 
 #[cfg(test)]
 mod tests;

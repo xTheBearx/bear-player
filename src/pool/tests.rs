@@ -1,7 +1,11 @@
 //! Check worker lifetimes, cancellation and row buffer ownership.
 
-use super::*;
+use super::{Crew, Field, FieldWriter, Shelf, Ticket, promise};
 use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, atomic::Ordering::Relaxed},
+};
 
 const ROWS: usize = 40;
 const WIDTH: usize = 8;

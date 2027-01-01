@@ -254,6 +254,7 @@ fn sample_keys(input: &mut Input, t: &Track) -> Checked<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn track(codec: Codec, times: &[f64]) -> Track {
         let mut t = Track::new(codec, "");

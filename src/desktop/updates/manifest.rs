@@ -1,11 +1,22 @@
 //! The public checksum file, signed update list and GitHub metadata must
 //! all refer to the same installer and the same release.
-use super::{BAD, Release, Result, Sha256, Value, signature};
-use sha2::Digest;
+use super::config::{BAD, Result};
+use crate::desktop::signature;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 pub(super) const NAME: &str = "SHA256SUMS";
 const ERROR: &str = "Invalid SHA256SUMS. Nothing was installed";
+
+#[derive(Debug)]
+pub(super) struct Release {
+    pub(super) tag: String,
+    pub(super) name: String,
+    pub(super) size: u64,
+    digest: String,
+    pub(super) sums: Sums,
+}
 
 #[derive(Debug)]
 pub(super) struct Sums {
@@ -70,6 +81,26 @@ fn index(bytes: &[u8]) -> Result<HashMap<&str, &str>> {
 }
 
 impl Release {
+    pub(super) fn verify(&self, bytes: &[u8]) -> Result<()> {
+        if bytes.len() as u64 != self.size
+            || !self
+                .digest
+                .eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(bytes)))
+        {
+            return Err("Installer verification failed");
+        }
+        Ok(())
+    }
+    /// GitHub and the publisher have to agree on the installer. Whoever can
+    /// change the files of a release does not have the key of the publisher.
+    pub(super) fn vouched(&self, list: &[u8], certificate: &[u8]) -> Result<()> {
+        let v = self.tag.strip_prefix('v').unwrap_or(&self.tag);
+        signature::digest(list, certificate, v, &self.name)
+            .filter(|d| self.digest.eq_ignore_ascii_case(d))
+            .map(|_| ())
+            .ok_or("Wrong signature. The update was not installed")
+    }
+
     pub(super) fn checksums(&self, list: &[u8], bytes: &[u8]) -> Result<()> {
         let digest = |b: &[u8]| format!("{:x}", Sha256::digest(b));
         if bytes.len() as u64 != self.sums.size

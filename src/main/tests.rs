@@ -17,9 +17,9 @@ fn transport() {
     step_and_loop(&mut p);
     restart_after_scrub(&mut p);
     transition::exercise(&mut p);
-    desktop::exercise(&mut p, &ctx);
+    desktop::exercise::run(&mut p, &ctx);
     devices::exercise(&mut p, &ctx);
-    engine::exercise(&mut p);
+    engine::tests::exercise(&mut p);
 }
 
 pub(crate) fn player(ctx: &sdl2::Sdl) -> Player {

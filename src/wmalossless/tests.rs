@@ -1,5 +1,9 @@
 //! Regression tests for WMA Lossless prediction, channel layouts and seeking.
-use super::*;
+use super::blocks::restore_stereo;
+use super::prediction::{reconstruct, residual, restore};
+use super::state::{CrossFilter, Filter, FixedFilter, State, seed_width};
+use super::{Cache, Format, Grid, Layout};
+use crate::{bits::Bits, surround::Mixed};
 #[test]
 fn independent_layout_bounds() {
     // Empty masks cannot advance any channel.

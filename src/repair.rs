@@ -25,7 +25,6 @@ mod sound;
 mod wrap;
 use crate::{
     binary::be,
-    containers::atom,
     demux::{Codec, Input, Packet, Track, mp4, number},
     index,
 };
@@ -34,7 +33,6 @@ use sample::Sample;
 use scan::{Map, Shape};
 use std::{
     fs::File,
-    io::{BufWriter, Write},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},

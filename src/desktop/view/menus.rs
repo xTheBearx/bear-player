@@ -1,6 +1,6 @@
 //! Build each popup's rows without depending on menu placement or scrolling.
-use super::Menu as M;
 use super::*;
+use crate::desktop::Menu as M;
 use Action::*;
 use M::{About, Guide, Help, Updates};
 use choices::Kind;
@@ -12,7 +12,7 @@ mod help;
 mod lists;
 mod repair;
 mod tracks;
-pub(super) type Row = (String, Action, bool);
+pub(super) use super::labels::Row;
 
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
     let mut items = vec![];
