@@ -33,6 +33,13 @@ fn content_width(text: i32, icon: bool) -> i32 {
     text + if icon { ICON_BOX + ICON_GAP } else { 0 }
 }
 
+// The label painter elides names at this width. Keep the whole name in
+// the accessibility tree and in the tooltip for long embedded font names.
+fn text_room(r: Rect, width: i32, icon: bool) -> i32 {
+    let margin = content_width(0, icon) + 12;
+    width.min((r.width() as i32 - margin).max(0))
+}
+
 // Center the icon and its label as a single group, even for fixed-width cells.
 // With an icon, align the body text with Queue and Details on the same row.
 fn contents(r: Rect, text: i32, has_icon: bool) -> Contents {
@@ -73,7 +80,8 @@ impl Bar<'_> {
     fn choice(&mut self, r: Rect, (icon, s, a): OptionLabel<'_>, chosen: bool) {
         let theme = self.theme;
         let color = if chosen { theme.on_lock } else { theme.ink };
-        let n = measure(self.f, s, TEXT);
+        let width = measure(self.f, s, TEXT);
+        let n = text_room(r, width, icon.is_some());
         let positions = contents(r, n, icon.is_some());
         if let (Some(icon), Some(at)) = (icon, positions.icon) {
             theme.icon(self.c, icon, at, color);
@@ -157,4 +165,16 @@ fn text_only_choices_keep_their_original_center() {
     let pos = contents(rect(30, 40, 80, 24), 21, false);
     assert_eq!(pos.baseline, (60, 56));
     assert_eq!(pos.icon, None);
+}
+
+#[test]
+fn long_caption_font_labels_fit_their_own_option() {
+    for count in 2..=4 {
+        let r = rect(207, 110, (248 - 2) / count, 30);
+        let n = text_room(r, 1400, false);
+        let (x, _) = contents(r, n, false).baseline;
+        assert!(n > 0 && x > r.x());
+        assert!(x + n + 4 < r.right());
+        assert_eq!(text_room(r, 32, false), 32);
+    }
 }

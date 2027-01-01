@@ -207,17 +207,28 @@ fn slider(p: &Player, a: Action) -> Node {
     node
 }
 
-fn button(p: &Player, i: usize, a: Action) -> Node {
-    let checked = p.ui.labels.checks.contains(&i);
-    let role = match a {
+fn button_role(ui: &Desktop, a: Action, checked: bool) -> Role {
+    match a {
         Action::Track(_)
         | Action::Manual(Target::Topic(_))
         | Action::Gallery(gallery::Command::Open(_)) => Role::ListItem,
         Action::Group(_) | Action::View(_) => Role::RadioButton,
+        Action::Edit(captions::Edit::Pick(field, _)) => {
+            if field.dropdown(ui.sub.fonts.len()) {
+                Role::ListItem
+            } else {
+                Role::RadioButton
+            }
+        }
         _ if checked => Role::CheckBox,
-        _ if p.ui.menu.is_some_and(|m| !view::modal(m)) => Role::MenuItem,
+        _ if ui.menu.is_some_and(|m| !view::modal(m)) => Role::MenuItem,
         _ => Role::Button,
-    };
+    }
+}
+
+fn button(p: &Player, i: usize, a: Action) -> Node {
+    let checked = p.ui.labels.checks.contains(&i);
+    let role = button_role(&p.ui, a, checked);
     let mut node = Node::new(role);
     let selected = p.ui.labels.selected.contains(&i);
     if let Action::Track(index) = a {

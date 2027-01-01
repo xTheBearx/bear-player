@@ -150,8 +150,10 @@ fn update_indicators(p: &mut Player) -> bool {
     if let Some(d) = p.ui.preferences.draft.as_ref() {
         p.ui.pills[4].aim(preferences::Choice::Scheme.index(d));
     }
-    for field in captions::Field::ALL.into_iter().filter(|f| !f.dropdown()) {
-        p.ui.pills[2 + field as usize].aim(p.ui.sub.selected(field));
+    for field in captions::Field::ALL {
+        if !field.dropdown(p.ui.sub.fonts.len()) {
+            p.ui.caption_pills[field as usize].aim(p.ui.sub.selected(field));
+        }
     }
 
     menu_changed

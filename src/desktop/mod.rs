@@ -354,8 +354,9 @@ pub struct Desktop {
     band: Option<usize>,
     /// The menu is longer than its place.
     long: bool,
-    /// Views, sound, defaults, preferences and caption option groups.
-    pills: [dials::Pill; 8],
+    /// Layout, sound, defaults and preference option groups.
+    pills: [dials::Pill; 5],
+    caption_pills: [dials::Pill; captions::Field::ALL.len()],
     beside: dials::Beside,
     pub rescue: Rescue,
     pub(crate) health: health::Health,

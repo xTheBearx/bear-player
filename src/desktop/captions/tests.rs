@@ -129,14 +129,14 @@ fn click(p: &mut Player, c: &mut WindowCanvas, f: &Font, pick: Edit) {
     let at = area.center();
     let action = p.hit(at.x, at.y).unwrap();
     assert!(matches!(action, Action::Edit(edit) if edit == pick));
-    p.action(action, c).unwrap();
+    p.click_test_control(c, area);
 }
 
 pub(crate) fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     let before = p.ui.sub.applied;
     p.action(Action::Menu(Menu::Style), c).unwrap();
     for (field, i) in [(Size, 5), (Color, 2), (Outline, 3), (Position, 1)] {
-        if field.dropdown() {
+        if field.dropdown(p.ui.sub.fonts.len()) {
             click(p, c, f, Edit::Toggle(field));
         }
         click(p, c, f, Edit::Pick(field, i));
@@ -155,6 +155,35 @@ pub(crate) fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     click(p, c, f, Edit::Apply);
     assert_eq!(p.ui.sub.applied, Appearance::default());
     p.ui.sub.applied = before;
+    font_controls(p, c, f);
+}
+
+fn font_controls(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
+    let saved = std::mem::take(&mut p.ui.sub);
+    let enabled = p.ui.labels.enabled;
+    p.ui.labels.enabled = true;
+    let face = Field::Font;
+    for i in 1..=3 {
+        p.ui.sub.fonts = vec![unnamed_font(); i];
+        p.action(Action::Menu(Menu::Style), c).unwrap();
+        click(p, c, f, Edit::Pick(face, i));
+        assert_eq!(p.ui.sub.selected(face), i);
+        assert_eq!(p.ui.sub.applied.value(face), 0);
+        assert_eq!(p.ui.caption_pills[face as usize].chosen(), i);
+        assert_eq!(p.ui.pills[2].chosen(), p.sound.dynamics);
+        view::draw(c, f, p).unwrap();
+        access::caption_option(p, i);
+        p.check_caption_tab_order(c);
+        click(p, c, f, Edit::Cancel);
+    }
+    p.ui.sub.fonts = vec![unnamed_font(); 4];
+    p.action(Action::Menu(Menu::Style), c).unwrap();
+    click(p, c, f, Edit::Toggle(face));
+    click(p, c, f, Edit::Pick(face, 4));
+    click(p, c, f, Edit::Apply);
+    assert_eq!(p.ui.sub.applied.value(face), 4);
+    p.ui.sub = saved;
+    p.ui.labels.enabled = enabled;
 }
 
 // Small nameless font for selection tests without platform dependencies.
@@ -210,8 +239,8 @@ fn numeric_size_and_named_colors_work_closed_or_in_a_list() {
     key(&mut cc, K::Return);
     assert_eq!(cc.selected(Color), 4);
     assert_eq!(Color.labels()[4], "Green");
-    assert!(Color.dropdown() && Size.dropdown());
-    assert!(!Outline.dropdown() && !Background.dropdown());
+    assert!(Color.dropdown(0) && Size.dropdown(0));
+    assert!(!Outline.dropdown(0) && !Background.dropdown(0));
     key(&mut cc, K::Escape);
     assert_eq!(cc.editor.draft, cc.applied);
 }
@@ -245,4 +274,91 @@ fn tab_leaves_the_list_without_committing_an_unconfirmed_choice() {
         assert_eq!(cc.focused_field(), Some(destination));
         assert_eq!(cc.selected(Color), 0);
     }
+}
+
+#[test]
+fn automatic_counts_toward_the_font_option_group() {
+    let mut cc = Captions::default();
+    for embedded in 0..=5 {
+        cc.fonts = vec![unnamed_font(); embedded];
+        cc.begin_style();
+        key(&mut cc, K::Tab);
+        let list = !matches!(embedded, 1..=3);
+        assert_eq!(Field::Font.dropdown(embedded), list);
+        assert_eq!(cc.style_key(K::Space, false).is_some(), list);
+        key(&mut cc, K::End);
+        assert_eq!(cc.selected(Field::Font), embedded);
+        key(&mut cc, K::Up);
+        assert_eq!(cc.selected(Field::Font), embedded.saturating_sub(1));
+        assert_eq!(cc.focused_field(), Some(Field::Font));
+        key(&mut cc, K::Home);
+        cc.style_text("embedded");
+        assert_eq!(cc.selected(Field::Font), usize::from(embedded > 0));
+    }
+}
+
+#[test]
+fn late_font_metadata_replaces_an_open_list_without_changing_the_draft() {
+    let mut cc = Captions::default();
+    cc.begin_style();
+    cc.edit(Edit::Toggle(Field::Font));
+    assert_eq!(cc.list_cursor(), Some(0));
+    cc.fonts.push(unnamed_font());
+    assert_eq!(cc.list_cursor(), None);
+    key(&mut cc, K::Right);
+    assert_eq!(cc.selected(Field::Font), 1);
+    cc.fonts.extend(vec![unnamed_font(); 3]);
+    assert_eq!(cc.selected(Field::Font), 1);
+    key(&mut cc, K::Space);
+    assert_eq!(cc.list_cursor(), Some(1));
+    key(&mut cc, K::Escape);
+    key(&mut cc, K::Escape);
+    assert_eq!(cc.applied, Appearance::default());
+}
+
+#[test]
+fn screen_reader_focus_moves_without_choosing_an_embedded_font() {
+    let mut cc = Captions {
+        fonts: vec![unnamed_font(); 3],
+        ..Captions::default()
+    };
+    let face = Field::Font;
+    cc.begin_style();
+    cc.focus_control(Edit::Pick(face, 2));
+    assert_eq!(cc.focused_option(face), 2);
+    assert_eq!(cc.selected(face), 0);
+    assert_eq!(cc.list_cursor(), None);
+    key(&mut cc, K::Space);
+    assert_eq!(cc.selected(face), 2);
+    assert_eq!(cc.applied.value(face), 0);
+    cc.focus_control(Edit::Pick(face, 1));
+    key(&mut cc, K::Left);
+    assert_eq!(cc.selected(face), 0);
+    cc.focus_control(Edit::Cancel);
+    assert!(key(&mut cc, K::Return));
+    assert_eq!(cc.applied.value(face), 0);
+}
+
+#[test]
+fn dragging_the_font_thumb_moves_the_list_without_committing_a_selection() {
+    let mut ui = Desktop {
+        menu: Some(Menu::Style),
+        page: 9,
+        ..Desktop::default()
+    };
+    ui.sub.fonts = vec![unnamed_font(); 45];
+    ui.sub.begin_style();
+    ui.sub.edit(Edit::Toggle(Field::Font));
+    let r = Rect::new(14, 10, 12, 440);
+    ui.buttons.push((r, Action::Scroll(0, 20, 46)));
+    ui.grab_scroll((20, 15), (0, 20, 46));
+    assert_eq!(ui.sub.list_cursor(), Some(0));
+    assert!(ui.drag_to(140));
+    assert_eq!(ui.sub.list_cursor(), Some(23));
+    assert!(ui.drag_to(480));
+    assert_eq!(ui.sub.list_cursor(), Some(45));
+    assert_eq!(ui.sub.selected(Field::Font), 0);
+    assert!(ui.drag_to(0));
+    assert_eq!(ui.sub.list_cursor(), Some(0));
+    assert_eq!(ui.page, 9);
 }

@@ -8,17 +8,17 @@ describe a different revision.
 
 ## Compliance branch verification
 
-The [integrated Rust code][verified] uses the project limit of 100 columns for
-Rust and 80 for other languages. The Bear Design checker scanned 1,070
+The compliance branch uses the project limit of 100 columns for
+Rust and 80 for other languages. The Bear Design checker scanned 1,075
 files with no required findings, recommendations, advisories or baseline
-matches. Repeated lines accounted for 1.722% of the source. See
+matches. Repeated lines accounted for 1.725% of the source. See
 [quality checks](QUALITY.md) for reproduction and [module
 dependencies](MODULES.md) for the separate Rust graph findings.
 
 | Check on Linux x86-64 | Result |
 |---|---|
 | Clippy 0.1.101 on all targets | Zero diagnostics |
-| Python | 152 passed after adding a regression for repair thread selection |
+| Python | 166 passed, including coverage and workload checks |
 | Rust debug and release | 1,034 passed and 31 ignored in each build, including two passing documentation examples. |
 | Desktop | 282 regular tests passed. All seven worker tests passed separately in debug and release builds. |
 | Formatting, code map, Rustdoc, notices and icons | Passed |
@@ -26,8 +26,11 @@ dependencies](MODULES.md) for the separate Rust graph findings.
 | Linux ARM64 | The library cross-check passed |
 | Repair | 100 of 100 passed with OpenH264 and Kvazaar available |
 | Decoder comparison | 128 matches across 32 encodes |
+| Menu stress with dummy drivers | Eight runs with 100 extra focus changes per run passed |
+| Display with dummy drivers | All 18 combinations of resolution and frame rate passed |
 
-The earlier [media checkpoint][media] also passed all 100 repair cases.
+The [first integrated Rust build][verified] and the earlier
+[media checkpoint][media] both passed all 100 repair cases.
 The comparison with the previous player checks the original encode,
 the header alone, a truncated file and a damaged file. Results include
 rejections, metadata, pixel bytes and audio samples. Cargo starts a
@@ -46,12 +49,32 @@ and removing the focus updates made both pixel tests and the SDL
 playback test fail. Ctrl+2 left the keyboard on the previous layout.
 A click at a drawn edge missed the control at fractional zoom.
 
-The [instrumented media run][media] timed out while reconstructing a
+The Preferences test draws the controls, sends SDL button events and
+checks the open section and focused setting. Restoring the old command
+handler closed Preferences on the first click on Interface size. The
+fixed handler keeps the dialog open. Tab and Shift+Tab discard an
+unconfirmed list highlight when leaving a field. The caption tests cover
+both Shift keys, two to four font choices, a five-choice dropdown,
+scrollbar movement, full font labels and accessible selection. All 27
+focused tests passed. Screen readers still need native verification.
+
+The first [instrumented media run][media] timed out while reconstructing a
 damaged MP4 without a reference. The release build passed this case.
-With three threads per instrumented process all six coverage repair
+With three threads per instrumented process all six original coverage repair
 cases passed, including that MP4 in 159.3 seconds. The coverage driver
 now defaults to three threads for this workload. It respects an explicit
 thread count. The regular repair tests and the deadline are unchanged.
+
+A staged run at the [media checkpoint][media] against `e65810e` covered
+118,212 of 138,519 mapped lines overall (85.34%) and 66,326 of 77,276
+changed lines (85.83%). This included all 353 survey comparisons,
+284 VC-1 encodes, four partial playback comparisons, four loopback
+streams and 15 repair cases. After a session interruption, the last
+156 survey cases resumed with the same executable. The combined case
+list matched the registry, including duplicates. The [coverage
+tool](COVERAGE.md) now exports each build separately. This removes an
+LLVM warning about eight mismatched functions without changing the
+measured counts for the original cases.
 
 The v0.6.7-rc.2 prerelease predates these changes. Its installer builds do
 not validate this branch. The [native matrix](#native-verification-matrix)
@@ -197,7 +220,7 @@ matrix](#native-verification-matrix) is still open.
 | 34 | Group inputs and extract stages for desktop and codec operations. | Function length and parameter counts passed on the compliance branch. |
 | 35 | Separate rendering, input, playback, codec indexing, reconstruction and tests. | Review the [completed splits](LARGE-FILES.md) and their call sites. |
 | 36 | Shorten changed expressions and preserve generated license text. | The source checkpoint meets the 100-column Rust and 80-column non-Rust limits. |
-| 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Remove remaining Clippy warnings and local allowances. |
+| 37 | Make arithmetic explicit, separate overlapping cases and use sized groups. | Pinned Clippy passed with zero diagnostics and no baseline. |
 | 38 | Document library exports and add executable examples. | Rustdoc passed with missing documentation denied. Two executable examples passed. |
 | 39 | Separate desktop event, storage, presentation and update responsibilities. | Review [cyclic module groups](MODULES.md) and controller coupling. |
 | 40 | Apply the registered white mark on rounded orange and preserve transparent corners. | Check the installed shortcuts and taskbar at multiple sizes. |

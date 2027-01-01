@@ -14,12 +14,16 @@ enum Panel {
     Details,
     Menu,
     Child,
+    CaptionList(usize),
 }
 
 type Page = (usize, usize, usize);
 
 impl Desktop {
-    fn panel(&self, point: (i32, i32)) -> Panel {
+    fn panel(&self, point: (i32, i32), shown: usize) -> Panel {
+        if self.menu == Some(Menu::Style) {
+            return Panel::CaptionList(shown);
+        }
         if self.menu.is_some() {
             let child = self.beside.areas.and_then(|v| v.1);
             if child.is_some_and(|r| r.contains_point(point)) {
@@ -55,7 +59,7 @@ impl Desktop {
             start: r.y() + offset,
             distance: (r.height() - thumb.height()) as i32,
             maximum: all - shown,
-            panel: self.panel(point),
+            panel: self.panel(point, shown),
         });
         self.beside.nav.pointer();
         self.drag_to(point.1);
@@ -71,6 +75,7 @@ impl Desktop {
             Panel::Details => self.scroll = value,
             Panel::Menu => self.page = value,
             Panel::Child => self.beside.nav.first = value,
+            Panel::CaptionList(shown) => self.sub.scroll_list(value, shown),
         }
         true
     }

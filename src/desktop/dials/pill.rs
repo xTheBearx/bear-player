@@ -49,19 +49,18 @@ impl Desktop {
     pub(in crate::desktop) fn animate_choice(&mut self, action: Action) {
         use captions::Edit;
         use preferences::{Change::Pick, Choice::Scheme};
-        let (slot, target) = match action {
-            Action::View(layout) => (0, layout as usize),
-            Action::Sound(Control::Bands(fine)) => (1, fine as usize),
-            Action::Sound(Control::Dynamics(n)) => (2, n),
-            Action::Group(i) => (3, i),
-            Action::Preference(Pick(Scheme, i)) => (4, i),
-            Action::Edit(Edit::Pick(field, i)) if !field.dropdown() => {
-                let slot = 2 + field as usize;
-                (slot, i)
+        let (pill, target) = match action {
+            Action::View(layout) => (&mut self.pills[0], layout as usize),
+            Action::Sound(Control::Bands(fine)) => (&mut self.pills[1], fine as usize),
+            Action::Sound(Control::Dynamics(n)) => (&mut self.pills[2], n),
+            Action::Group(i) => (&mut self.pills[3], i),
+            Action::Preference(Pick(Scheme, i)) => (&mut self.pills[4], i),
+            Action::Edit(Edit::Pick(field, i)) if !field.dropdown(self.sub.fonts.len()) => {
+                (&mut self.caption_pills[field as usize], i)
             }
             _ => return,
         };
-        self.pills[slot].click(target, Instant::now(), look::reduced_motion());
+        pill.click(target, Instant::now(), look::reduced_motion());
     }
 }
 

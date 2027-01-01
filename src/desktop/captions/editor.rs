@@ -43,8 +43,10 @@ impl Field {
         }
     }
 
-    pub fn dropdown(self) -> bool {
-        matches!(self, Self::Font | Self::Color | Self::Size)
+    pub fn dropdown(self, fonts: usize) -> bool {
+        // The automatic font is a choice too. Embedded faces may arrive
+        // after the first picture while this dialog is already open.
+        !(2..=4).contains(&self.count(fonts))
     }
 
     pub fn labels(self) -> Vec<String> {
@@ -95,8 +97,19 @@ pub(in crate::desktop) struct Editor {
     pub(super) draft: Appearance,
     pub focus: Option<usize>,
     pub cursor: Option<usize>,
+    // A screen reader may focus a radio option before activating it.
+    option: Option<usize>,
     prefix: String,
     typed: Option<Instant>,
+}
+
+impl Editor {
+    fn toggle(&mut self, field: Field, open: Option<Field>, fonts: usize) {
+        self.focus = Some(field as usize);
+        if open != Some(field) && field.dropdown(fonts) {
+            self.cursor = Some(self.draft.value(field));
+        }
+    }
 }
 
 impl Captions {
@@ -118,12 +131,59 @@ impl Captions {
         field.labels().get(i).cloned().unwrap_or_default()
     }
 
+    pub fn option_labels(&self, field: Field) -> Vec<String> {
+        if field != Field::Font {
+            return field.labels();
+        }
+        // Keep even long, similarly named faces distinct after ellipsizing.
+        let mut names = vec!["Auto".to_owned()];
+        for i in 1..=self.fonts.len() {
+            let name = self.font_label(i);
+            names.push(format!("{i} · {name}"));
+        }
+        names
+    }
+
     pub fn focused_field(&self) -> Option<Field> {
         Field::ALL.get(self.editor.focus?).copied()
     }
 
+    pub fn focus_control(&mut self, edit: Edit) {
+        let buttons = Field::ALL.len();
+        let i = match edit {
+            Edit::Toggle(field) | Edit::Pick(field, _) => field as usize,
+            Edit::Reset => buttons,
+            Edit::Apply => buttons + 1,
+            Edit::Cancel => buttons + 2,
+            _ => return,
+        };
+        self.edit(Edit::Focus(i));
+        if let Edit::Pick(field, index) = edit {
+            if field.dropdown(self.fonts.len()) {
+                self.edit(Edit::Cursor(index));
+            } else {
+                self.editor.option = Some(index);
+            }
+        }
+    }
+
+    pub fn focused_option(&self, field: Field) -> usize {
+        self.editor
+            .option
+            .filter(|_| self.focused_field() == Some(field))
+            .unwrap_or_else(|| self.selected(field))
+    }
+
+    pub fn list_cursor(&self) -> Option<usize> {
+        let field = self.focused_field()?;
+        self.editor
+            .cursor
+            .filter(|_| field.dropdown(self.fonts.len()))
+    }
+
     pub fn style_text(&mut self, text: &str) {
-        let Some(field) = self.focused_field().filter(|f| f.dropdown()) else {
+        let accepts = |f: &Field| *f == Field::Font || f.dropdown(self.fonts.len());
+        let Some(field) = self.focused_field().filter(accepts) else {
             return;
         };
         if text.trim().is_empty() {
@@ -143,9 +203,10 @@ impl Captions {
             name.starts_with(&self.editor.prefix)
         });
         if let Some(i) = found {
-            if self.editor.cursor.is_some() {
+            if self.list_cursor().is_some() {
                 self.editor.cursor = Some(i);
             } else {
+                self.editor.option = None;
                 self.editor.draft.0[field as usize] = i;
             }
         }
@@ -159,7 +220,10 @@ impl Captions {
             .get(index - 1)
             .and_then(|f| f.name())
             .filter(|name| !name.trim().is_empty())
-            .map_or_else(|| format!("Embedded font {index}"), String::from)
+            .map_or_else(
+                || format!("Embedded font {index}"),
+                |s| s.split_whitespace().collect::<Vec<_>>().join(" "),
+            )
     }
 
     /// Apply is the only path from a draft into the renderer.
@@ -168,6 +232,7 @@ impl Captions {
         let e = &mut self.editor;
         e.prefix.clear();
         let cursor = e.cursor.take();
+        e.option = None;
         match edit {
             Edit::Apply => self.applied = e.draft,
             Edit::Cancel => e.draft = self.applied,
@@ -177,12 +242,7 @@ impl Captions {
             Edit::Cursor(i) => {
                 e.cursor = Some(i.min(current.count(self.fonts.len()) - 1));
             }
-            Edit::Toggle(field) => {
-                e.focus = Some(field as usize);
-                let i = e.draft.value(field);
-                let open = cursor.map(|_| current) == Some(field);
-                e.cursor = (!open).then_some(i);
-            }
+            Edit::Toggle(field) => e.toggle(field, cursor.map(|_| current), self.fonts.len()),
             Edit::Pick(field, i) => {
                 if i < field.count(self.fonts.len()) {
                     e.draft.0[field as usize] = i;
@@ -193,8 +253,32 @@ impl Captions {
         matches!(edit, Edit::Apply | Edit::Cancel)
     }
 
+    pub fn list_start(cursor: usize, shown: usize, total: usize) -> usize {
+        cursor
+            .saturating_sub(shown / 2)
+            .min(total.saturating_sub(shown))
+    }
+
+    pub fn scroll_list(&mut self, first: usize, shown: usize) {
+        let (Some(cursor), Some(field)) = (self.list_cursor(), self.focused_field()) else {
+            return;
+        };
+        let count = field.count(self.fonts.len());
+        if first == Self::list_start(cursor, shown, count) {
+            return;
+        }
+        let index = if first == 0 {
+            0
+        } else if first >= count.saturating_sub(shown) {
+            count - 1
+        } else {
+            first + shown / 2
+        };
+        self.edit(Edit::Cursor(index));
+    }
+
     pub fn style_wheel(&mut self, y: i32) {
-        if let Some(i) = self.editor.cursor {
+        if let Some(i) = self.list_cursor() {
             self.edit(Edit::Cursor(i.saturating_add_signed(-(y as isize))));
         }
     }
@@ -217,28 +301,31 @@ impl Captions {
             return Some(self.traverse(shift));
         }
         let fonts = self.fonts.len();
-        if let Some(i) = self.editor.cursor {
+        if let Some(i) = self.list_cursor() {
             let field = self.focused_field()?;
             return list_key(key, i, field.count(fonts) - 1, field);
         }
         let i = self.editor.focus.unwrap_or(0);
-        let list = self.focused_field().is_some_and(Field::dropdown);
         match key {
             K::Escape => Some(Edit::Cancel),
-            K::Return | K::KpEnter if i >= Field::ALL.len() => activate(i),
+            K::Return | K::KpEnter if i >= Field::ALL.len() => activate(i, fonts),
             K::Return | K::KpEnter => Some(Edit::Apply),
-            K::Up | K::Down if list => self.step_choice(key),
+            K::Up | K::Down if self.focused_field().is_some() => self.step_choice(key),
             K::Up => Some(self.traverse(true)),
             K::Down => Some(self.traverse(false)),
-            K::Space => activate(i),
+            K::Space => self.activate_option().or_else(|| activate(i, fonts)),
             _ => self.step_choice(key),
         }
+    }
+
+    fn activate_option(&self) -> Option<Edit> {
+        Some(Edit::Pick(self.focused_field()?, self.editor.option?))
     }
 
     fn step_choice(&self, key: K) -> Option<Edit> {
         let field = self.focused_field()?;
         let last = field.count(self.fonts.len()) - 1;
-        let i = step(key, self.selected(field), last)?;
+        let i = step(key, self.focused_option(field), last)?;
         Some(Edit::Pick(field, i))
     }
 }
@@ -253,9 +340,9 @@ fn step(key: K, i: usize, last: usize) -> Option<usize> {
     })
 }
 
-fn activate(i: usize) -> Option<Edit> {
+fn activate(i: usize, fonts: usize) -> Option<Edit> {
     if let Some(&field) = Field::ALL.get(i) {
-        return field.dropdown().then_some(Edit::Toggle(field));
+        return field.dropdown(fonts).then_some(Edit::Toggle(field));
     }
     let index = i.checked_sub(Field::ALL.len())?;
     [Edit::Reset, Edit::Apply, Edit::Cancel].get(index).copied()

@@ -175,3 +175,22 @@ pub(super) fn close_field(ui: &mut Desktop) -> Input {
     }
     Input::Action(Action::Hide)
 }
+
+#[cfg(test)]
+impl Player {
+    pub(in crate::desktop) fn check_caption_tab_order(&mut self, c: &mut WindowCanvas) {
+        let ctx = c.window().subsystem().sdl();
+        let cancel = captions::Field::ALL.len() + 2;
+        let font = captions::Field::Font as usize;
+        for shift in [Mod::LSHIFTMOD, Mod::RSHIFTMOD] {
+            for (held, expected) in [(shift, cancel), (Mod::NOMOD, font)] {
+                let tab = key(self, c, (K::Tab, held), &ctx).unwrap();
+                let Input::Action(a) = tab else {
+                    panic!("Caption dialog ignored Tab");
+                };
+                self.action(a, c).unwrap();
+                assert_eq!(self.ui.sub.editor.focus, Some(expected));
+            }
+        }
+    }
+}

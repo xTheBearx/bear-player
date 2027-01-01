@@ -186,6 +186,10 @@ fn focus(p: &mut Player, i: usize, a: Action) {
             p.ui.manual.focus = manual::Focus::Article;
         }
         Action::Preference(Change::Search) => p.ui.preferences.searching = true,
+        Action::Edit(edit) => {
+            p.ui.set_cursor(None);
+            p.ui.sub.focus_control(edit);
+        }
         Action::Track(row) => {
             p.ui.rows.active = true;
             p.ui.rows.cursor = Some(row);
@@ -326,5 +330,18 @@ pub(super) fn gallery_selection(p: &Player, expected: &str) {
     assert_eq!(node.role(), Role::ListItem);
     assert_eq!(node.label(), Some(expected));
     assert_eq!(node.is_selected(), Some(true));
+    assert!(node.supports_action(Request::Click));
+}
+
+#[cfg(test)]
+pub(super) fn caption_option(p: &Player, index: usize) {
+    use accesskit::{Role, Toggled};
+    let mut targets = vec![];
+    let tree = tree::build(p, &mut targets);
+    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(node.role(), Role::RadioButton);
+    let name = format!("{index} · Embedded font {index}");
+    assert_eq!(node.label(), Some(name.as_str()));
+    assert_eq!(node.toggled(), Some(Toggled::True));
     assert!(node.supports_action(Request::Click));
 }

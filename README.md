@@ -123,7 +123,10 @@ the theme or accent color.
 ### Preferences
 
 Choose **View → Preferences…** or press **Ctrl+,**. Search for a
-setting or choose a section. Preview changes across several sections.
+setting or choose a section. Use **Tab** and **Shift+Tab** to move
+between settings. If a list is open, press **Enter** to choose the
+highlighted value. Tabbing away closes the list without choosing it.
+
 **Apply** saves the current changes and keeps Preferences open. **OK**
 saves and closes. **Cancel** discards changes since the last save.
 
@@ -257,10 +260,11 @@ font, size, color, outline, background opacity and position.
 **Reset appearance** previews the defaults. Choose **Apply** to keep the
 result or **Cancel** to restore the original appearance.
 
-Use **Tab** to move between controls and **←** or **→** to change a value.
-On **Font**, press **Space** to open the list, then **↑** or **↓** and
-**Enter** to choose. **Esc** closes the font list first. With the list
-closed, **Esc** discards your edits.
+Use **Tab** or **Shift+Tab** to move between controls. When two to four
+fonts are available, including Auto, click a name or press **←** or **→**.
+Point at a shortened name to see it in full. For longer lists, press
+**Space**, then **↑** or **↓** and **Enter** to choose. **Esc** closes
+the open list first. With the list closed, **Esc** discards your edits.
 
 To estimate the subtitle delay, select the matching audio and captions,
 then run **Playback → Analyze waveform and black frames**. Choose

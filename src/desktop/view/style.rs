@@ -1,7 +1,6 @@
 //! Preview text captions on the current frame before committing their style.
 use super::*;
 use captions::{Captions, Edit, Field};
-use dials::Pill;
 
 const LIST_ROWS: usize = 20;
 const STEP: i32 = 42;
@@ -59,7 +58,7 @@ pub(super) fn draw(b: &mut Bar, p: &Player, s: &Surface, size: (i32, i32)) {
     cc.preview(b.c, b.f, preview);
     let button = controls(b, &p.ui, fields);
     footer(b, area, cc.editor.focus);
-    if let Some(cursor) = cc.editor.cursor {
+    if let Some(cursor) = cc.list_cursor() {
         dropdown(b, cc, button, cursor);
     }
 }
@@ -101,14 +100,15 @@ fn controls(b: &mut Bar, ui: &Desktop, fields: Rect) -> Rect {
         label(b.c, field.name(), (pos, 94), (b.f, TEXT, b.theme.ink));
         let index = cc.selected(field);
         let first = b.buttons.len();
-        if field.dropdown() {
+        let list = field.dropdown(cc.fonts.len());
+        if list {
             choice_button(b, r, &cc.field_label(field, index), field);
             swatch(b, r, field, index);
         } else {
-            options(b, field, r, &ui.pills[2 + i]);
+            options(b, field, r, ui);
         }
         let active = cc.editor.focus == Some(i);
-        let offset = if field.dropdown() { 0 } else { index };
+        let offset = if list { 0 } else { cc.focused_option(field) };
         b.labels.focused(first + offset, active);
         focus(b, r, active);
     }
@@ -126,8 +126,9 @@ fn focus(b: &mut Bar, r: Rect, active: bool) {
     }
 }
 
-fn options(b: &mut Bar, field: Field, r: Rect, pill: &Pill) {
-    let names = field.labels();
+fn options(b: &mut Bar, field: Field, r: Rect, ui: &Desktop) {
+    let pill = &ui.caption_pills[field as usize];
+    let names = ui.sub.option_labels(field);
     let opts = names.iter().enumerate().map(|(i, s)| {
         let pick = Action::Edit(Edit::Pick(field, i));
         (None, s.as_str(), pick)
@@ -172,7 +173,7 @@ fn choice_button(b: &mut Bar, r: Rect, name: &str, field: Field) {
 fn visible(count: usize, height: i32, cursor: usize) -> (usize, usize) {
     let room = ((height - 12) / 22).max(1) as usize;
     let shown = count.min(LIST_ROWS).min(room);
-    let first = cursor.saturating_sub(shown / 2).min(count - shown);
+    let first = Captions::list_start(cursor, shown, count);
     (first, shown)
 }
 
@@ -243,7 +244,9 @@ fn footer(b: &mut Bar, area: Rect, focus_row: Option<usize>) {
         } else {
             b.button(button, name, Action::Edit(action), false);
         }
-        focus(b, button, focus_row == Some(Field::ALL.len() + i));
+        let active = focus_row == Some(Field::ALL.len() + i);
+        b.labels.focused(b.buttons.len() - 1, active);
+        focus(b, button, active);
     }
 }
 

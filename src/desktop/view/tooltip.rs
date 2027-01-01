@@ -119,6 +119,9 @@ fn describe(p: &Player, r: Rect, a: Action) -> Option<String> {
     if r.size() == (32, 32) && p.ui.menu.is_some_and(modal) {
         return Some("Close (Esc)".into());
     }
+    if let Action::Edit(edit) = a {
+        return caption_hint(&p.ui.sub, edit);
+    }
     if let Some(text) = extra(p, r, a) {
         return Some(text);
     }
@@ -127,6 +130,16 @@ fn describe(p: &Player, r: Rect, a: Action) -> Option<String> {
         _ => p.binding_for(a),
     };
     Some(shortcut(name(a, p)?, binding))
+}
+
+fn caption_hint(sub: &captions::Captions, edit: captions::Edit) -> Option<String> {
+    use captions::{Edit, Field::Font};
+    let i = match edit {
+        Edit::Pick(Font, i) => i,
+        Edit::Toggle(Font) => sub.selected(Font),
+        _ => return None,
+    };
+    Some(sub.font_label(i))
 }
 
 fn extra(p: &Player, r: Rect, a: Action) -> Option<String> {
