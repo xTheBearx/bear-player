@@ -87,3 +87,32 @@ fn opening_lookahead_preserves_repeat_and_seek_pixels() {
     m.prepare(1).unwrap();
     assert!(m.frames == reference.frames);
 }
+
+#[test]
+fn inspection_can_rebuild_a_cached_picture_without_changing_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["full.h264", "ultrafast-8.hevc"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, fixtures::fixture(name)).unwrap();
+        for workers in [1, 2] {
+            let mut m = Media::playback(&path).unwrap();
+            m.movie.as_mut().unwrap().video.as_mut().unwrap().crew = Crew::new(workers);
+            m.enable_recovery();
+            m.prepare(0).unwrap();
+            assert!(!m.info.as_ref().unwrap().blocks.is_empty());
+            m.inspect_frames(false);
+            assert!(!m.capture_info);
+            for frame in [0, 1, 2, 1] {
+                m.prepare(frame).unwrap();
+                assert!(m.info.is_none());
+            }
+            let picture = m.frames.clone();
+            m.inspect_frames(true);
+            m.prepare(1).unwrap();
+            assert!(m.frames == picture);
+            let info = m.info.as_ref().unwrap();
+            assert_eq!(info.kind, "B");
+            assert!(info.bytes > 0 && !info.blocks.is_empty());
+        }
+    }
+}

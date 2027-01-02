@@ -10,6 +10,7 @@ mod driver;
 mod keyboard;
 mod lifecycle;
 mod pacing;
+mod redraw;
 #[cfg(test)]
 use keyboard::{close_field, submit};
 use keyboard::{key, text_input};

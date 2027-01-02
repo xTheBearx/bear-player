@@ -247,7 +247,7 @@ impl Signal {
 }
 /// Saturating conversion maps NaN to black and clips overshoot.
 #[inline]
-fn display_byte(value: f32) -> u8 {
+pub(super) fn display_byte(value: f32) -> u8 {
     (value + 0.5) as u8
 }
 

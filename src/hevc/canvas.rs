@@ -21,7 +21,7 @@ impl Canvas {
         let motion = shop.motion.writer(cells, Motion::INTRA);
         let slice = shop.slice.writer(blocks, Self::NONE);
 
-        let image = Image::shared(&planes, poc, (cols, ctbs, s.ctb), (&motion, &slice));
+        let image = Image::shared(&planes, (s, poc), (cols, ctbs), (&motion, &slice));
         Self {
             planes,
             cols,
@@ -112,8 +112,8 @@ impl Canvas {
 impl Image {
     fn shared(
         planes: &[Plane<Writer<u16>>],
-        poc: i32,
-        (cols, ctbs, ctb): (usize, usize, usize),
+        (s, poc): (&Sequence, i32),
+        (cols, ctbs): (usize, usize),
         (motion, slice): (&Writer<Motion>, &Writer<u16>),
     ) -> Arc<Image> {
         Arc::new(Image {
@@ -126,10 +126,11 @@ impl Image {
                     h: p.h,
                 })
                 .collect(),
+            depth: s.depth,
             poc,
             cols,
             ctbs,
-            ctb,
+            ctb: s.ctb,
             motion: motion.rows().clone(),
             slice: slice.rows().clone(),
             slices: OnceLock::new(),

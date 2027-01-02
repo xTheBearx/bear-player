@@ -193,14 +193,43 @@ fn window<'a, P: Sample>(
     if x >= 0 && y >= 0 && x as usize + w <= s.w && y as usize + h <= s.h {
         return (&s.data[y as usize * s.stride + x as usize..], s.stride);
     }
-    for (i, line) in spare.as_chunks_mut::<24>().0.iter_mut().take(h).enumerate() {
+    extend_edges(s, (x, y), (w, h), spare.as_chunks_mut::<24>().0);
+    (&spare[..], 24)
+}
+
+fn extend_edges<P: Sample, const W: usize>(
+    s: &Source<P>,
+    (x, y): (i32, i32),
+    (w, h): (usize, usize),
+    out: &mut [[P; W]],
+) {
+    for (i, line) in out.iter_mut().take(h).enumerate() {
         let row = (y as i64 + i as i64).clamp(0, s.h as i64 - 1) as usize * s.stride;
         let row = &s.data[row..row + s.w];
         for (j, v) in line[..w].iter_mut().enumerate() {
             *v = row[(x as i64 + j as i64).clamp(0, s.w as i64 - 1) as usize]
         }
     }
-    (&spare[..], 24)
+}
+
+/// Whole samples need neither the filter border nor an interpolation buffer.
+#[inline(always)]
+fn integer<P: Sample>(
+    s: &Source<P>,
+    (x, y): (i32, i32),
+    (w, h): (usize, usize),
+    out: &mut Block<P>,
+) {
+    if x < 0 || y < 0 || x as usize + w > s.w || y as usize + h > s.h {
+        return extend_edges(s, (x, y), (w, h), out.as_chunks_mut::<16>().0);
+    }
+    let src = &s.data[y as usize * s.stride + x as usize..];
+    match w {
+        16 => whole::<P, 16>(src, s.stride, h, out),
+        8 => whole::<P, 8>(src, s.stride, h, out),
+        4 => whole::<P, 4>(src, s.stride, h, out),
+        _ => whole::<P, 2>(src, s.stride, h, out),
+    }
 }
 /// Luma prediction. `x` and `y` are in quarter samples.
 #[inline(always)]
@@ -210,6 +239,9 @@ fn luma_any<P: Sample>(
     (w, h): (usize, usize),
     (out, max): (&mut Block<P>, i32),
 ) {
+    if (x | y) & 3 == 0 {
+        return integer(s, (x >> 2, y >> 2), (w, h), out);
+    }
     let mut spare = [P::default(); 576];
     let (data, stride) = window(s, ((x >> 2) - 2, (y >> 2) - 2), (w + 5, h + 5), &mut spare);
     let part = ((x & 3) as usize, (y & 3) as usize);
@@ -227,9 +259,6 @@ fn bilinear<P: Sample, const W: usize>(
     out: &mut Block<P>,
 ) {
     let k = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy].map(P::Mid::of);
-    if fx | fy == 0 {
-        return whole::<P, W>(s, stride, h, out);
-    }
     let mut lines = s.chunks(stride);
     let mut a = &lines.next().unwrap()[..W + 1];
     let rows = out.as_chunks_mut::<16>().0.iter_mut().take(h);
@@ -254,6 +283,9 @@ fn chroma_any<P: Sample>(
     (w, h): (usize, usize),
     out: &mut Block<P>,
 ) {
+    if (x | y) & 7 == 0 {
+        return integer(s, (x >> 3, y >> 3), (w, h), out);
+    }
     let mut spare = [P::default(); 576];
     let (data, stride) = window(s, (x >> 3, y >> 3), (w + 1, h + 1), &mut spare);
     match w {
@@ -403,6 +435,38 @@ fn literal_interpolation() {
             let (fx, fy) = (f % 4, f / 4);
             for size in [(16, 16), (8, 4), (4, 8)] {
                 check_block(&s, (px, py), (fx, fy), size);
+            }
+        }
+    }
+}
+
+#[test]
+fn whole_field_samples_keep_stride_and_clip_at_both_edges() {
+    // The last row ends at the visible width and has no stride padding.
+    let data: Vec<u16> = (0..32 * 15 + 16).map(|i| (i * 97 % 4096) as u16).collect();
+    let s = Source {
+        data: &data,
+        stride: 32,
+        w: 16,
+        h: 16,
+    };
+    for (x, y) in [(0, 0), (8, 8), (-5, 13), (14, -3)] {
+        for (w, h) in [(2, 4), (4, 2), (8, 8), (16, 16)] {
+            let mut want = [u16::MAX; 256];
+            for i in 0..w * h {
+                let row = (y + (i / w) as i32).clamp(0, 15) as usize;
+                let col = (x + (i % w) as i32).clamp(0, 15) as usize;
+                want[i / w * 16 + i % w] = data[row * s.stride + col];
+            }
+            let mut out = [u16::MAX; 256];
+            if w < 16 {
+                chroma(&s, (x * 8, y * 8), (w, h), &mut out);
+                assert_eq!(out, want);
+            }
+            if w >= 4 && h >= 4 {
+                out.fill(u16::MAX);
+                luma(&s, (x * 4, y * 4), (w, h), (&mut out, 4095));
+                assert_eq!(out, want);
             }
         }
     }

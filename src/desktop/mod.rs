@@ -298,6 +298,8 @@ pub struct Desktop {
     pub(super) picture: picture::Picture,
     /// The colours that the graphics card can convert.
     pub(super) card: bear_player::Card,
+    /// The SDL software renderer can reduce pictures during colour conversion.
+    software: bool,
     #[cfg(windows)]
     pub(super) d3d11: bool,
     pip: Option<SavedWindow>,

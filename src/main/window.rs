@@ -3,6 +3,8 @@ use super::*;
 use sdl2::{VideoSubsystem, video::Window};
 
 pub(super) fn canvas(video: &VideoSubsystem) -> Result<WindowCanvas, String> {
+    #[cfg(target_os = "linux")]
+    configure_framebuffer(video);
     let window = create(video)?;
     #[cfg(not(windows))]
     let mut window = window;
@@ -62,4 +64,54 @@ fn create(video: &VideoSubsystem) -> Result<Window, String> {
 pub(super) fn sharing_enabled() -> bool {
     let flag = std::env::var_os("BEAR_D3D11_SHARE");
     flag.as_deref() != Some("0".as_ref())
+}
+
+#[cfg(target_os = "linux")]
+fn configure_framebuffer(video: &VideoSubsystem) {
+    if native_framebuffer(
+        video.current_video_driver(),
+        &std::env::var("DISPLAY").unwrap_or_default(),
+        sdl2::hint::get("SDL_RENDER_DRIVER").as_deref(),
+        sdl2::hint::get("SDL_FRAMEBUFFER_ACCELERATION").as_deref(),
+    ) {
+        sdl2::hint::set("SDL_FRAMEBUFFER_ACCELERATION", "0");
+    }
+}
+
+// Avoid an extra OpenGL upload when software rendering is requested. The
+// native X11 path can use MIT-SHM, which is unsafe to assume over TCP.
+#[cfg(target_os = "linux")]
+fn native_framebuffer(
+    driver: &str,
+    display: &str,
+    renderer: Option<&str>,
+    framebuffer: Option<&str>,
+) -> bool {
+    let Some(local) = display.strip_prefix(':') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    driver == "x11"
+        && renderer.is_some_and(|r| r.eq_ignore_ascii_case("software"))
+        && framebuffer.is_none()
+        && local.split_once('.').map_or_else(
+            || digits(local),
+            |(number, screen)| digits(number) && digits(screen),
+        )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_framebuffer_respects_x11_transport_and_explicit_settings() {
+    let software = Some("software");
+    for local in [":0", ":99.0"] {
+        assert!(native_framebuffer("x11", local, software, None));
+    }
+    for forwarded in ["", ":", "::0", "localhost:10.0", "127.0.0.1:99", "tcp/:1"] {
+        assert!(!native_framebuffer("x11", forwarded, software, None));
+    }
+    assert!(!native_framebuffer("wayland", ":0", software, None));
+    assert!(!native_framebuffer("x11", ":0", Some("opengl"), None));
+    assert!(!native_framebuffer("x11", ":0", None, None));
+    assert!(!native_framebuffer("x11", ":0", software, Some("1")));
 }

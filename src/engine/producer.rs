@@ -49,6 +49,7 @@ impl Segment {
         let slot = direct::reserve(wish, self.live, _start);
         let settings = wish.lock().unwrap();
         media.keep_planes(settings.card);
+        media.inspect_frames(settings.inspect);
         media.decode_on_card(settings.decode);
         drop(settings);
 

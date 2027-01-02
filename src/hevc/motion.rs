@@ -83,6 +83,28 @@ struct Sampling {
     sub: (usize, usize),
     depth: usize,
 }
+impl Plane<Arc<Rows<u16>>> {
+    fn source(&self, depth: usize) -> predict::Source<'_> {
+        predict::Source {
+            data: &self.data,
+            stride: self.stride,
+            w: self.w,
+            h: self.h,
+            depth,
+        }
+    }
+}
+impl Slice {
+    fn single_identity(&self, m: Motion, i: usize, c: usize) -> bool {
+        if m.refs[1 - i] >= 0 {
+            return false;
+        }
+        !self.weighted
+            || self.weights[i]
+                .get(m.refs[i] as usize)
+                .is_some_and(|w| w[c] == (1 << self.denom[c.min(1)], 0))
+    }
+}
 // Vectors are in units of a quarter luma sample.
 fn split(at: usize, v: i32, sub: usize) -> (i32, i32) {
     let shift = 2 + sub.ilog2();
@@ -271,12 +293,11 @@ impl Worker<'_> {
                 sub: (sx, sy),
                 depth,
             };
-            self.read_prediction(p, m, sampling)?;
-            self.write_prediction(p, m, sampling)?;
+            self.predict_plane(p, m, sampling)?;
         }
         Some(())
     }
-    fn read_prediction(&mut self, p: &Part, m: Motion, sampling: Sampling) -> Option<()> {
+    fn predict_plane(&mut self, p: &Part, m: Motion, sampling: Sampling) -> Option<()> {
         let Sampling { c, sub, depth } = sampling;
         let (sx, sy) = sub;
         let (w, h) = (p.w / sx, p.h / sy);
@@ -285,23 +306,26 @@ impl Worker<'_> {
                 continue;
             }
             let reference = self.refs[i].get(m.refs[i] as usize)?;
-            let plane = &reference.pic.planes[c];
-            let source = predict::Source {
-                data: &plane.data,
-                stride: plane.stride,
-                w: plane.w,
-                h: plane.h,
-                depth,
-            };
+            let source = reference.pic.planes[c].source(depth);
             let (vx, vy) = (m.v[i].x as i32, m.v[i].y as i32);
+            let (x, y) = (split(p.x, vx, sx), split(p.y, vy, sy));
             let room = &mut *self.predicted;
+            if x.1 | y.1 == 0
+                && reference.pic.depth[c.min(1)] == depth
+                && self.h.single_identity(m, i, c)
+            {
+                let dst = &mut self.pic.planes[c];
+                let out = dst.data.from(p.y / sy * dst.stride + p.x / sx);
+                source.direct((x.0, y.0), (w, h), room, (out, dst.stride));
+                return Some(());
+            }
             if c == 0 {
                 source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), (room, i))
             } else {
-                source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), (room, i))
+                source.chroma(x, y, (w, h), (room, i))
             }
         }
-        Some(())
+        self.write_prediction(p, m, sampling)
     }
     fn write_prediction(&mut self, p: &Part, m: Motion, sampling: Sampling) -> Option<()> {
         let used = m.refs.map(|r| r >= 0);
@@ -440,4 +464,24 @@ mod tests {
             }
         );
     }
+}
+
+#[test]
+fn single_prediction_needs_an_identity_weight_and_whole_plane_samples() {
+    let mut h = Slice::default();
+    let mut m = Motion::INTRA;
+    m.refs[1] = 0;
+    assert!(h.single_identity(m, 1, 0));
+    h.weighted = true;
+    h.denom = [2, 3];
+    assert!(!h.single_identity(m, 1, 0));
+    h.weights[1].push([(4, 0), (8, 1), (7, 0)]);
+    assert!(h.single_identity(m, 1, 0));
+    assert!(!h.single_identity(m, 1, 1));
+    assert!(!h.single_identity(m, 1, 2));
+    m.refs[0] = 0;
+    assert!(!h.single_identity(m, 1, 0));
+    // One luma sample left is half a sample on subsampled chroma.
+    assert_eq!(split(0, -4, 1), (-1, 0));
+    assert_eq!(split(0, -4, 2), (-1, 4));
 }

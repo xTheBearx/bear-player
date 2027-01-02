@@ -136,12 +136,15 @@ impl Relay {
     fn request(&mut self, seek: Option<(f64, i64)>) -> Result<Output, Failure> {
         self.rest.ask(&mut self.session, &self.stop);
         let limit = if self.rest.waits() { OPEN } else { STEP };
-        let card = self.wish.lock().unwrap().card;
+        let settings = self.wish.lock().unwrap();
+        let card = settings.card;
         let pull = Pull {
             seek,
             ask: false,
             card,
+            inspect: settings.inspect,
         };
+        drop(settings);
         self.session.request(limit, &self.stop, |w, r| {
             write_json(w, &pull, 1024)?;
             w.flush()?;

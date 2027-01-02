@@ -163,6 +163,8 @@ impl Movie {
     ) -> Result<Self, String> {
         let tolerant = layout.damaged || layout.holes.any();
         m.recovery |= tolerant;
+        // Library callers such as the inspector example expect picture data.
+        m.capture_info = true;
 
         let chosen = select(m, &mut input, &layout, selected)?;
         let mut movie = Self {

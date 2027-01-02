@@ -7,6 +7,9 @@
 | Launch the player or open a queue item | `src/main.rs` in `main` and `Player::start` |
 | Handle focus changes, Alt+Tab, drops or keys | `src/desktop/events.rs` in `run` and `handle` |
 | Schedule presentation and smooth the audio clock | `src/desktop/events/pacing.rs`, `src/desktop/events/driver.rs`, `src/main/transport.rs` and `src/output.rs` |
+| Check idle and paused redraws | `src/desktop/events/redraw.rs`, `src/desktop/events/driver/redraw_tests.rs` and `src/ui_type/cache.rs` |
+| Reduce pictures in the software renderer | `src/main/video.rs`, `src/desktop/view/stage.rs`, `src/color/scaled.rs` and `src/desktop/view/seek.rs` |
+| Request block data for a paused frame | `src/movie.rs`, `src/engine/isolated/wire.rs`, `src/engine/isolated/process_tests.rs` and `src/main/tests.rs` |
 | Trace the first two pictures and frame delivery | `src/movie/video.rs`, `src/movie/tests.rs`, `src/engine/producer.rs` and `src/engine/isolated/frames.rs` |
 | Compare decoding and presentation costs | `docs/PLAYBACK-PERFORMANCE.md`, `examples/benchmark.rs`, `examples/hardware.rs` and `tests/gpu_benchmark.py` |
 | Deliver events or recover the display | `src/desktop/events/driver.rs`, `src/desktop/events/keyboard.rs` and `src/desktop/events/lifecycle.rs` |
@@ -276,6 +279,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/color/conversion.rs`](../src/color/conversion.rs) | Convert planar signals and tone map HDR for an SDR display. |
 | [`src/color/parallel.rs`](../src/color/parallel.rs) | Process independent output rows without nesting decoder thread pools. |
 | [`src/color/rows.rs`](../src/color/rows.rs) | Planar 4:2:0, limited-range BT.601. |
+| [`src/color/scaled.rs`](../src/color/scaled.rs) | Convert only the YUV samples visible in a software texture. |
 | [`src/color.rs`](../src/color.rs) | Planar storage, colour metadata and conversion for decoded pictures. |
 | [`src/com.rs`](../src/com.rs) | What the interfaces of Direct3D have in common. |
 | [`src/containers.rs`](../src/containers.rs) | Select container readers and configure picture decoding for Media. |
@@ -362,10 +366,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/dials/tests.rs`](../src/desktop/dials/tests.rs) | Menu hit areas, dial focus and equalizer interactions. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/editor.rs`](../src/desktop/editor.rs) | Single-line UTF-8 editing shared by addresses, search and save dialogs. |
+| [`src/desktop/events/driver/redraw_tests.rs`](../src/desktop/events/driver/redraw_tests.rs) | Drive the real SDL loop with a quiet window, input, resets and decoded video. |
 | [`src/desktop/events/driver.rs`](../src/desktop/events/driver.rs) | Pace the SDL loop and recover the active surface after display resets. |
 | [`src/desktop/events/keyboard.rs`](../src/desktop/events/keyboard.rs) | Resolve keyboard commands against the current input owner. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
 | [`src/desktop/events/pacing.rs`](../src/desktop/events/pacing.rs) | Wake the event thread at the next display timestamp, including VFR video. |
+| [`src/desktop/events/redraw.rs`](../src/desktop/events/redraw.rs) | Select visible changes independently of playback and input polling. |
 | [`src/desktop/events/tests/command_search.rs`](../src/desktop/events/tests/command_search.rs) | Drive the actual command dialog through SDL's text, key and click paths. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
@@ -880,6 +886,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/theora.rs`](../src/theora.rs) | Theora 3.2 and VP3.1, after the Theora specification. |
 | [`src/timing.rs`](../src/timing.rs) | Display time is independent of decode order. |
 | [`src/transition.rs`](../src/transition.rs) | Preload one successor. |
+| [`src/ui_type/cache.rs`](../src/ui_type/cache.rs) | Keep repeated control labels on their own SDL renderer between frames. |
 | [`src/ui_type.rs`](../src/ui_type.rs) | Embedded desktop faces, glyph fallback, measurement and line fitting. |
 | [`src/vc1/field.rs`](../src/vc1/field.rs) | Vector prediction and reconstruction for field pictures. |
 | [`src/vc1/field_vectors.rs`](../src/vc1/field_vectors.rs) | VC-1 vector deltas, field scaling and neighbour selection. |

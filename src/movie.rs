@@ -395,6 +395,10 @@ impl Media {
             let n = n.min(v.places.len() - 1);
             let track = &a.layout.tracks[v.track];
             let result = v.show(self, &mut a.input, track, n);
+            if !self.capture_info {
+                // Old in-flight jobs may have started before the toggle.
+                self.info = None;
+            }
             if result.is_some() && n == 0 && self.recovery {
                 v.prime_next(self, &mut a.input, track);
             }

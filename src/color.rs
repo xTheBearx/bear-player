@@ -2,6 +2,7 @@
 
 pub(crate) mod parallel;
 mod rows;
+mod scaled;
 pub fn rgb420(data: &[u8], w: usize, h: usize) -> Vec<u8> {
     parallel::rgb(data, w, h, parallel::workers(w * h))
 }

@@ -50,6 +50,7 @@ struct Plane<D> {
 /// decoding begins and wait for the rows they use.
 struct Image {
     planes: Vec<Plane<Arc<Rows<u16>>>>,
+    depth: [usize; 2],
     poc: i32,
     cols: usize,
     ctbs: usize,

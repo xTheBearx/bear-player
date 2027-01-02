@@ -110,6 +110,7 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)
 }
 pub(super) struct Surface<'a> {
+    text: ui_type::LabelCache<'a>,
     creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
     cached: Option<(
         usize,
@@ -134,6 +135,7 @@ pub(super) struct Surface<'a> {
 impl Desktop {
     pub(super) fn detect_renderer(&mut self, c: &WindowCanvas) {
         self.card = capable(c);
+        self.software = c.info().name == "software";
         #[cfg(windows)]
         {
             self.d3d11 = c.info().name == "direct3d11";
@@ -187,6 +189,7 @@ impl<'a> Surface<'a> {
     ) -> Self {
         Self {
             creator,
+            text: ui_type::LabelCache::new(creator),
             cached: None,
             uploaded: None,
             scale: Default::default(),
@@ -305,6 +308,7 @@ fn unknown_duration_does_not_look_like_the_position_at_zero() {
 }
 
 struct Bar<'a> {
+    text: &'a mut dyn ui_type::Labels,
     labels: access::Labels,
     c: &'a mut WindowCanvas,
     f: &'a Font,

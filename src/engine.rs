@@ -130,6 +130,7 @@ impl Playback {
         self.output.planes = None;
         self.output.photo = None;
         self.output.shown = None;
+        self.output.info = None;
         self.end = false;
         self.failure = None;
         self.waiting = true;
@@ -157,6 +158,21 @@ impl Playback {
             .full(i)
             .filter(|_| wide)
             .or_else(|| self.output.samples.get(i).copied().map(front))
+    }
+    /// Return true when playback must request a fresh copy of this picture.
+    pub fn inspect_frames(&mut self, enabled: bool) -> bool {
+        if !self.source.video || self.source.still {
+            return false;
+        }
+        let mut wish = self.wish.lock().unwrap();
+        let old = std::mem::replace(&mut wish.inspect, enabled);
+        if old && !enabled {
+            self.output.info = None;
+            for queued in &mut self.queue {
+                queued.info = None;
+            }
+        }
+        enabled && !old && !self.source.live
     }
     /// Pictures may come with the colours they were stored in, for this card
     /// to convert. One that is there already is converted if it is not able.
@@ -271,7 +287,11 @@ impl Playback {
         self.output.samples.append(&mut chunk.pcm);
         self.stats.recovered = chunk.recovered;
         self.stats.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
-        if let Some(image) = chunk.image {
+        if let Some(mut image) = chunk.image {
+            // A late reply may have left the worker before the inspector closed.
+            if image.info.is_some() && !self.wish.lock().unwrap().inspect {
+                image.info = None;
+            }
             self.queue.push_back(image)
         }
         self.end = chunk.last;

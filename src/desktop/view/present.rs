@@ -197,21 +197,35 @@ pub(in crate::desktop) fn present(
         return Ok(());
     }
 
-    let b = bar(c, f, &p.ui, theme);
-    frame.present_controls(b, p, surface, (full, menu_changed))
+    frame.draw_bar(surface, (c, f, theme), p, (full, menu_changed))
 }
 
-fn bar<'a>(c: &'a mut WindowCanvas, f: &'a Font, ui: &Desktop, theme: Theme) -> Bar<'a> {
-    Bar {
-        c,
-        f,
-        labels: access::Labels::new(ui.labels.enabled),
-        buttons: vec![],
-        covers: vec![],
-        head: None,
-        offset: ui.offset,
-        mouse: ui.mouse,
-        theme,
+impl Frame {
+    fn draw_bar(
+        &self,
+        surface: &mut Surface,
+        (c, f, theme): (&mut WindowCanvas, &Font, Theme),
+        p: &mut Player,
+        flags: (bool, bool),
+    ) -> Result<(), String> {
+        // Popups also borrow the surface, so lend the cache to the bar for this pass.
+        let fresh = ui_type::LabelCache::new(surface.creator);
+        let mut text = std::mem::replace(&mut surface.text, fresh);
+        let b = Bar {
+            text: &mut text,
+            c,
+            f,
+            labels: access::Labels::new(p.ui.labels.enabled),
+            buttons: vec![],
+            covers: vec![],
+            head: None,
+            offset: p.ui.offset,
+            mouse: p.ui.mouse,
+            theme,
+        };
+        let result = self.present_controls(b, p, surface, flags);
+        surface.text = text;
+        result
     }
 }
 

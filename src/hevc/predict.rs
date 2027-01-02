@@ -101,6 +101,26 @@ pub struct Source<'a> {
     pub depth: usize,
 }
 impl Source<'_> {
+    /// One unmodified integer prediction is already at the destination depth.
+    /// Keep the same edge replication without shifting to 14 bits and back.
+    pub fn direct(
+        &self,
+        pos: (i32, i32),
+        (w, h): (usize, usize),
+        room: &mut Room,
+        (out, pitch): (&mut [u16], usize),
+    ) {
+        let src = self.window(pos, (w, h), &mut room.edge);
+        let dest = (out, pitch);
+        match w {
+            8 => direct_rows(src, dest, 8, h),
+            16 => direct_rows(src, dest, 16, h),
+            32 => direct_rows(src, dest, 32, h),
+            64 => direct_rows(src, dest, 64, h),
+            _ => direct_rows(src, dest, w, h),
+        }
+    }
+
     fn filter<const T: usize>(
         &self,
         (x, y): (i32, i32),
@@ -189,6 +209,17 @@ impl Source<'_> {
         self.filter((x.0, y.0), size, taps, target)
     }
 }
+#[inline(always)]
+fn direct_rows(
+    (src, stride): (&[u16], usize),
+    (out, pitch): (&mut [u16], usize),
+    w: usize,
+    h: usize,
+) {
+    for (o, s) in out.chunks_mut(pitch).zip(src.chunks(stride)).take(h) {
+        o[..w].copy_from_slice(&s[..w]);
+    }
+}
 wide! {
     pub fn single(
         plane: &mut [u16], stride: usize, a: &Samples, w: usize, h: usize, depth: usize,
@@ -265,6 +296,36 @@ wide! {
         {
             for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
                 *o = ((a as i32 * p + b as i32 * q + add) >> (shift + 1)).clamp(0, max) as u16
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_prediction_matches_shift_then_round_through_picture_edges() {
+    let mut room = Room::default();
+    for depth in 8..=12 {
+        let mut plane = crate::pool::Shelf::default().writer(72 * 15 + 64, 0u16);
+        for (i, v) in plane.from(0).iter_mut().enumerate() {
+            *v = (i * 131) as u16 & ((1 << depth) - 1);
+        }
+        plane.open(usize::MAX);
+        let src = Source {
+            data: plane.rows(),
+            stride: 72,
+            w: 64,
+            h: 16,
+            depth,
+        };
+        for (x, y) in [(0, 0), (2, 8), (-7, 12), (62, -3)] {
+            for w in [2, 4, 6, 8, 12, 16, 24, 32, 48, 64] {
+                let (pitch, h) = (w + 5, 8);
+                let mut want = vec![u16::MAX; pitch * (h - 1) + w];
+                let mut out = want.clone();
+                src.luma(x * 4, y * 4, (w, h), (&mut room, 0));
+                single(&mut want, pitch, &room.lists[0], w, h, depth);
+                src.direct((x, y), (w, h), &mut room, (&mut out, pitch));
+                assert_eq!(out, want, "depth={depth} width={w} at ({x},{y})");
             }
         }
     }

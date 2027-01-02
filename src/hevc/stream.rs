@@ -273,7 +273,6 @@ pub(super) fn output<D>(
     let depth = s.depth[0].max(s.depth[1]);
     let depth = if s.format == 0 { s.depth[0] } else { depth };
     let [_, _, w, h] = s.window;
-    let bytes = output_bytes(s, planes, samples, depth);
     let mut signal = s.signal.unwrap_or(m.signal);
     let chroma = match s.format {
         0 => Chroma::Mono,
@@ -285,6 +284,7 @@ pub(super) fn output<D>(
     if signal.matrix == usize::MAX {
         signal.matrix = 0
     }
+    let bytes = output_bytes(s, planes, samples, (depth, chroma));
     m.picture_sized(bytes.into(), (depth, chroma), signal, (w, h))
 }
 
@@ -292,38 +292,41 @@ fn output_bytes<D>(
     s: &Sequence,
     planes: &[Plane<D>],
     samples: impl Fn(&Plane<D>) -> &[u16],
-    depth: usize,
+    (depth, chroma): (usize, crate::color::Chroma),
 ) -> Vec<u8> {
     let [x, y, w, h] = s.window;
     let (dx, dy) = s.sub();
 
-    let mut bytes = Vec::with_capacity(w * h * 3 * if depth > 8 { 2 } else { 1 });
+    let mut bytes = crate::planar::packed(chroma, depth, (w, h));
+    let mut tail = bytes.as_mut_slice();
     for (c, plane) in planes.iter().enumerate() {
         let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
         // Planes of unequal depth are shown at the greater one.
         let shift = depth - s.depth[c.min(1)];
-        let area = [x / dx, (x + w) / dx, y / dy, h / dy];
-        append_rows(
-            &mut bytes,
-            (samples(plane), plane.stride),
-            area,
-            (depth, shift),
-        );
+        let start = y / dy * plane.stride + x / dx;
+        let src = &samples(plane)[start..];
+        let pitch = w / dx * if depth == 8 { 1 } else { 2 };
+        let (dest, next) = tail.split_at_mut(pitch * (h / dy));
+        pack_rows(dest, pitch, src, plane.stride, depth, shift);
+        tail = next;
     }
     bytes
 }
-fn append_rows(
-    bytes: &mut Vec<u8>,
-    (samples, stride): (&[u16], usize),
-    [start, end, top, rows]: [usize; 4],
-    (depth, shift): (usize, usize),
-) {
-    for row in samples.chunks_exact(stride).skip(top).take(rows) {
-        let row = &row[start..end];
-        if depth == 8 {
-            bytes.extend(row.iter().map(|&v| v as u8))
-        } else {
-            bytes.extend(row.iter().flat_map(|&v| (v << shift).to_le_bytes()))
+
+wide! {
+    fn pack_rows(
+        dest: &mut [u8], pitch: usize, src: &[u16], stride: usize, depth: usize, shift: usize,
+    ) {
+        for (out, row) in dest.chunks_exact_mut(pitch).zip(src.chunks(stride)) {
+            if depth == 8 {
+                for (o, &v) in out.iter_mut().zip(row) {
+                    *o = v as u8;
+                }
+            } else {
+                for (o, &v) in out.as_chunks_mut::<2>().0.iter_mut().zip(row) {
+                    *o = (v << shift).to_le_bytes();
+                }
+            }
         }
     }
 }
@@ -356,6 +359,25 @@ fn cropped_planes_share_the_higher_bit_depth() {
             h: 1,
         },
     ];
-    let bytes = output_bytes(&s, &planes, |p| &p.data, 10);
+    let bytes = output_bytes(&s, &planes, |p| &p.data, (10, crate::color::Chroma::C420));
     assert_eq!(bytes, [12, 0, 252, 3, 24, 0, 0, 2, 0, 3, 255, 3]);
+}
+
+#[test]
+fn packing_matches_visible_bytes_across_vector_boundaries() {
+    for w in [1, 7, 8, 15, 16, 17, 31, 32, 33, 67] {
+        let stride = w + 6;
+        let samples: Vec<u16> = (0..2 * stride + w).map(|i| (i * 131) as u16).collect();
+        for (depth, shift) in [(8, 0), (10, 0), (12, 4), (16, 0)] {
+            let pitch = w * if depth == 8 { 1 } else { 2 };
+            let mut bytes = vec![0; pitch * 3];
+            pack_rows(&mut bytes, pitch, &samples, stride, depth, shift);
+            let mut want = Vec::new();
+            for &v in samples.chunks(stride).flat_map(|line| &line[..w]) {
+                let word = (v << shift).to_le_bytes();
+                want.extend_from_slice(&word[..pitch / w]);
+            }
+            assert_eq!(bytes, want, "w={w} depth={depth} shift={shift}");
+        }
+    }
 }

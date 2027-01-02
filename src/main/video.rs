@@ -32,10 +32,34 @@ impl Player {
     fn video_card(&mut self) -> Option<Card> {
         let card = self.ui.history.card.then_some(self.ui.card);
         self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
-        let plain = !self.ui.picture.toned() && !self.ui.compare.active();
-        card.filter(|_| plain)
+        if self.ui.picture.toned() || self.ui.compare.active() {
+            return None;
+        }
+        // Fixed describes the layouts we can consume. Keep GPU controls and
+        // transforms tied to the actual renderer, even for software YUV.
+        if self
+            .media
+            .as_ref()
+            .is_some_and(|m| self.ui.reduces_video(m))
+        {
+            return Some(Card::Fixed);
+        }
+        card
+    }
+    fn sync_inspector(&mut self) {
+        let inspect = self.ui.inspector != 0;
+        if self
+            .media
+            .as_mut()
+            .is_some_and(|m| m.inspect_frames(inspect))
+        {
+            // Replace buffered pictures, even when paused. Switching between
+            // inspector overlays reuses the same grid.
+            self.seek_quietly();
+        }
     }
     pub(super) fn prepare_video(&mut self) -> Result<(), engine::Failure> {
+        self.sync_inspector();
         let card = self.video_card();
         if let Some(m) = self.media.as_mut()
             && m.frame_ready(self.pos)?

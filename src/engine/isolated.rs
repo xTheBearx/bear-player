@@ -59,8 +59,7 @@ pub(crate) fn serve(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "../../tests/fixtures/mod.rs"]
-mod fixtures;
+use crate::fixtures;
 #[cfg(all(test, target_os = "linux"))]
 mod part_tests;
 #[cfg(all(test, target_os = "linux"))]

@@ -264,7 +264,8 @@ fn smooth(s: &mut [L; 16], size: usize, l: Limits, depth: usize) -> usize {
     if !any(flat) {
         return 2;
     }
-    if !all(flat2) {
+    // A lane taking the longer filter never needs the shorter result.
+    if any(zip(flat, flat2, |a, b| a & !b)) {
         wide::<3>(s, &old, flat);
     }
     if any(flat2) {
@@ -279,30 +280,30 @@ fn wide<const N: usize>(s: &mut [L; 16], old: &[L; 16], mask: L) {
     let first = 7 - N;
     let last = 8 + N;
     let shift = (N + 1).ilog2() + 1;
-    let at = |i: isize| old[i.clamp(first as isize, last as isize) as usize];
-    let mut sum = [0u16; 8];
-    let add = |sum: &mut [u16; 8], v: L| {
-        for (s, v) in sum.iter_mut().zip(v) {
-            *s = s.wrapping_add(v as u16);
+    // Start with the central samples common to both windows, plus rounding.
+    // Even at 12 bits the largest numerator is 16 * 4095 + 8.
+    let mut left = [(N + 1) as u16; 8];
+    for row in &old[first + 1..last] {
+        for (v, &x) in left.iter_mut().zip(row) {
+            *v += x as u16;
         }
-    };
-    // The window around the first changed sample.
-    for i in 0..2 * N as isize + 1 {
-        add(&mut sum, at(first as isize + 1 - N as isize + i));
     }
-    for i in first + 1..last {
-        let mut v = [0; 8];
+    // Slide outwards in pairs. Each window gains its outermost sample
+    // and loses one sample from the opposite side.
+    let mut right = left;
+    for d in 0..N {
+        let (i, j) = (7 - d, 8 + d);
+        let (mut p, mut q) = ([0; 8], [0; 8]);
         for k in 0..8 {
-            let n = sum[k].wrapping_add(old[i][k] as u16);
-            v[k] = ((n as u32 + (1 << shift >> 1)) >> shift) as i16;
+            left[k] += old[first][k] as u16;
+            right[k] += old[last][k] as u16;
+            p[k] = ((left[k] + old[i][k] as u16) >> shift) as i16;
+            q[k] = ((right[k] + old[j][k] as u16) >> shift) as i16;
+            left[k] -= old[last - 1 - d][k] as u16;
+            right[k] -= old[first + 1 + d][k] as u16;
         }
-        s[i] = select(mask, v, s[i]);
-        let (new, gone) = (at((i + N + 1) as isize), at(i as isize - N as isize));
-        for k in 0..8 {
-            sum[k] = sum[k]
-                .wrapping_add(new[k] as u16)
-                .wrapping_sub(gone[k] as u16);
-        }
+        s[i] = select(mask, p, s[i]);
+        s[j] = select(mask, q, s[j]);
     }
 }
 #[inline(always)]
@@ -378,5 +379,44 @@ fn smooth_filters_select_reach_at_each_depth() {
             assert_eq!(smooth(&mut samples, size, l, depth), reach);
             assert_eq!(samples, old);
         }
+    }
+}
+
+#[cfg(test)]
+fn check_wide<const N: usize>(old: &[L; 16], mask: L) {
+    let (first, last) = (7 - N, 8 + N);
+    let mut actual = [[-1; 8]; 16];
+    let mut want = actual;
+    wide::<N>(&mut actual, old, mask);
+    for i in first + 1..last {
+        for (k, &on) in mask.iter().enumerate() {
+            if on == 0 {
+                continue;
+            }
+            let mut sum = old[i][k] as usize;
+            for j in 0..=2 * N {
+                let at = (i + j).saturating_sub(N).clamp(first, last);
+                sum += old[at][k] as usize;
+            }
+            want[i][k] = ((sum + N + 1) / (2 * N + 2)) as i16;
+        }
+    }
+    assert_eq!(actual, want);
+}
+
+#[test]
+fn wide_filter_matches_literal_averages_and_leaves_masked_lanes_alone() {
+    for depth in [8, 10, 12] {
+        let max = (1 << depth) - 1;
+        for seed in 0..16 {
+            let samples = std::array::from_fn(|i| {
+                std::array::from_fn(|k| ((i * 301 + k * 103 + seed * 97) as i16) & max)
+            });
+            for mask in [[-1; 8], [-1, 0, -1, -1, 0, 0, -1, 0]] {
+                check_wide::<3>(&samples, mask);
+                check_wide::<7>(&samples, mask);
+            }
+        }
+        check_wide::<7>(&[[max; 8]; 16], [-1; 8]);
     }
 }

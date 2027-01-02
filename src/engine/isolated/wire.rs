@@ -83,6 +83,9 @@ pub(super) struct Pull {
     pub(super) ask: bool,
     /// The colours that the parent's graphics card converts.
     pub(super) card: Card,
+    /// Request per-block data only for the visible inspector.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) inspect: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Answer {

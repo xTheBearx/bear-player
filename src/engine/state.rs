@@ -33,6 +33,7 @@ pub(super) struct Wish {
     /// The colours that it converts.
     pub(super) card: Card,
     pub(super) decode: bool,
+    pub(super) inspect: bool,
     #[cfg(any(windows, target_os = "linux"))]
     pub(super) direct: bool,
     #[cfg(any(windows, target_os = "linux"))]

@@ -44,7 +44,7 @@ pub(super) fn footer(b: &mut Bar, p: &Player, w: i32, bottom: i32) {
             }
             b.buttons.push((slot, Action::Menu(*menu)));
         }
-        label(b.c, part, (at, n + 4), (f, TEXT, ink));
+        b.text.label(b.c, part, (at, n + 4), (f, TEXT, ink));
         end -= n + 17;
         look::line(b.c, (end, bottom + 88), (end, bottom + 104), theme.edge)
     }

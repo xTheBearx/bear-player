@@ -1,15 +1,16 @@
 //! Planar 4:2:0, limited-range BT.601. Widen before multiplying so that
 //! over-range samples have the same rounding and clipping on every backend.
 pub(super) type Row = unsafe fn(&[u8], &[u8], &[u8], &mut [u8]);
+#[inline]
+pub(super) fn pixel(y: u8, u: u8, v: u8) -> [u8; 3] {
+    let a = (y as i32 - 16) * 298 + 128;
+    let b = u as i32 - 128;
+    let c = v as i32 - 128;
+    [a + 409 * c, a - 100 * b - 208 * c, a + 516 * b].map(|n| (n >> 8).clamp(0, 255) as u8)
+}
 fn scalar(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
     for (i, p) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-        let a = (y[i] as i32 - 16) * 298 + 128;
-        let b = u[i / 2] as i32 - 128;
-        let c = v[i / 2] as i32 - 128;
-        p.copy_from_slice(
-            &[a + 409 * c, a - 100 * b - 208 * c, a + 516 * b]
-                .map(|n| (n >> 8).clamp(0, 255) as u8),
-        );
+        *p = pixel(y[i], u[i / 2], v[i / 2]);
     }
 }
 #[cfg(target_arch = "x86_64")]

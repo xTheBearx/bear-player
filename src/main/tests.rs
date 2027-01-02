@@ -20,6 +20,7 @@ fn transport() {
     desktop::exercise::run(&mut p, &ctx);
     devices::exercise(&mut p, &ctx);
     engine::tests::exercise(&mut p);
+    paused_inspector(&mut p);
 }
 
 pub(crate) fn player(ctx: &sdl2::Sdl) -> Player {
@@ -131,4 +132,28 @@ fn restart_after_scrub(p: &mut Player) {
     p.tick(0.041).unwrap();
     assert!(p.playing && p.pos > 0.);
     p.key(K::S);
+}
+
+fn paused_inspector(p: &mut Player) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("full.h264");
+    fs::write(&path, fixtures::fixture("full.h264")).unwrap();
+    p.media = Some(Playback::new(Media::playback(&path).unwrap()).unwrap());
+    p.playing = false;
+    p.ui.inspector = 0;
+    p.seek(0.);
+    p.wait_ready();
+    let first = p.media.as_ref().unwrap().output.frames[0].clone();
+    let before = p.ui.generation;
+    for mode in [1, 2, 3, 0] {
+        p.ui.inspector = mode;
+        p.prepare_video().unwrap();
+        p.wait_ready();
+        let image = &p.media.as_ref().unwrap().output;
+        assert_eq!(image.shown, Some(0));
+        assert_eq!(image.info.is_some(), mode != 0);
+        assert!(image.frames[0] == first);
+        assert!(!p.playing);
+        assert_eq!(p.ui.generation, before.wrapping_add(1));
+    }
 }

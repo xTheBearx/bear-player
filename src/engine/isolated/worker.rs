@@ -33,7 +33,9 @@ fn wanted(
     loop {
         let pull: Pull = read_json(input, 1024)?;
         if !pull.ask {
-            wish.lock().unwrap().card = pull.card;
+            let mut settings = wish.lock().unwrap();
+            settings.card = pull.card;
+            settings.inspect = pull.inspect;
             return Ok(pull.seek);
         }
 

@@ -207,12 +207,31 @@ fn control_headers_keep_their_length_prefix_and_wire_names() {
         seek: Some((1.25, -37)),
         ask: false,
         card: Card::Fixed,
+        inspect: false,
     };
     write_json(&mut wire, &pull, 1024).unwrap();
     let expected = br#"{"seek":[1.25,-37],"ask":false,"card":"Fixed"}"#;
     assert_eq!(&wire[..4], &(expected.len() as u32).to_le_bytes());
     assert_eq!(&wire[4..], expected);
+    check_inspector_request(wire);
+}
 
+fn check_inspector_request(mut wire: Vec<u8>) {
+    let normal: Pull = read_json(&mut wire.as_slice(), 1024).unwrap();
+    assert!(!normal.inspect);
+    wire.clear();
+    let inspect = Pull {
+        inspect: true,
+        ..normal
+    };
+    write_json(&mut wire, &inspect, 1024).unwrap();
+    let again: Pull = read_json(&mut wire.as_slice(), 1024).unwrap();
+    assert!(again.inspect);
+    assert_eq!(again.seek, Some((1.25, -37)));
+}
+
+#[test]
+fn media_request_keeps_its_wire_names() {
     let body = br#"{"Media":{"name":"clip","slide":5.0,"choice":{"Page":7},"rest":true}}"#;
     let mut input = Vec::from((body.len() as u32).to_le_bytes());
     input.extend(body);
@@ -273,4 +292,22 @@ fn borrowed_video_uses_the_same_wire_format() {
         .unwrap()
         .unwrap();
     assert_eq!(frame.image.unwrap().pixels, rgb);
+}
+
+#[test]
+fn closing_inspection_drops_buffered_and_late_grids_without_seeking() {
+    use crate::engine::state::{Description, Playback};
+    let media = bear_player::Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb").unwrap();
+    let source = Description::new(&media, false);
+    let (mut p, _, _) = Playback::channel(source, Default::default(), vec![]);
+    assert!(p.inspect_frames(true));
+    p.accept(playback_chunk(frame_info()));
+    assert!(p.queue[0].info.is_some());
+    assert!(!p.inspect_frames(false));
+    assert!(p.queue[0].info.is_none());
+    p.accept(playback_chunk(frame_info()));
+    assert!(p.queue[1].info.is_none());
+    p.show_through(7);
+    assert!(p.output.info.is_none());
+    assert_eq!(p.output.frames[0], [8, 7, 6]);
 }

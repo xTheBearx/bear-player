@@ -101,7 +101,6 @@ impl View {
         let rank = self.ranks[i];
         let wanted = rank != NONE && rank as usize >= index;
         let data = t.data(input, &t.packets[i]);
-        m.capture_info = true;
         let shot = data.as_ref().and_then(|d| {
             let crew = &self.crew;
             self.decoder.start(m, d, crew, wanted)
@@ -145,7 +144,6 @@ impl View {
         let fps = m.fps;
         self.ready(m, t, i);
         m.frames.clear();
-        m.capture_info = true;
         m.info = None;
         let data = t.data(input, &t.packets[i]);
         let done = data.as_ref().and_then(|d| self.decoder.packet(m, d));

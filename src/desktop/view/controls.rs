@@ -115,7 +115,8 @@ impl Bar<'_> {
         }
         let pos = (x + 26, r.bottom() - 7);
         let ink = self.theme.muted;
-        label(self.c, name, (pos, width - 38), (self.f, 11., ink))
+        self.text
+            .label(self.c, name, (pos, width - 38), (self.f, 11., ink))
     }
 
     fn sheet_row(&mut self, r: Rect, row: (&str, Action, bool), p: &Player) {
@@ -166,7 +167,7 @@ impl Bar<'_> {
             ((width - n) / 2).max(5)
         };
         let y = r.center().y + 4;
-        label(
+        self.text.label(
             self.c,
             s,
             ((r.x() + inset, y), width - inset - 4),
@@ -195,7 +196,8 @@ impl Bar<'_> {
         let color = if active { theme.ink } else { theme.muted };
         theme.icon(self.c, icon, (x + 17, y + 13), color);
         let room = r.width() as i32 - 31;
-        label(self.c, s, ((x + 31, y + 18), room), (self.f, TEXT, color));
+        self.text
+            .label(self.c, s, ((x + 31, y + 18), room), (self.f, TEXT, color));
         self.labels.mark(self.buttons.len(), s, active);
         self.buttons.push((r, a));
         r.width() as i32
@@ -227,7 +229,8 @@ impl Bar<'_> {
         let n = measure(self.f, "CC", TEXT);
         let x = r.center().x - n / 2;
         let at = (x, r.center().y + 4);
-        label(self.c, "CC", (at, n + 2), (self.f, TEXT, color));
+        self.text
+            .label(self.c, "CC", (at, n + 2), (self.f, TEXT, color));
         self.buttons.push((r, Action::Key(K::C)))
     }
     pub(super) fn glass(&mut self, r: Rect) {
@@ -258,13 +261,13 @@ impl Bar<'_> {
             other => other,
         };
         let n = measure(self.f, more, TEXT).min(width / 2);
-        label(
+        self.text.label(
             self.c,
             name.trim(),
             ((r.x() + MENU_ROW, y), width - 40 - n),
             (self.f, TEXT, theme.ink),
         );
-        label(
+        self.text.label(
             self.c,
             more,
             ((r.right() - n - 12, y), n + 4),

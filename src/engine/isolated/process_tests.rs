@@ -282,3 +282,30 @@ fn worker_region_keeps_original_dimensions_and_deep_samples() {
     let reference = Media::playback_region(&path, rect).unwrap();
     check_frame(&mut worker, &reference, 0);
 }
+
+#[test]
+#[ignore = "requires BEAR_TEST_WORKER pointing at the desktop executable"]
+fn worker_inspects_a_paused_picture_only_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("full.h264");
+    fs::write(&path, fixtures::fixture("full.h264")).unwrap();
+    let local = Media::playback(&path).unwrap();
+    let mut m = load(&Request::preview(&path), &Mutex::default(), true).unwrap();
+    initial_poll(&mut m, &local, "before");
+    assert!(m.output.info.is_none());
+    let pixels = m.output.frames[0].clone();
+    for on in [true, false, true] {
+        assert_eq!(m.inspect_frames(on), on);
+        assert!(!m.inspect_frames(on));
+        m.seek(0.);
+        assert!(m.output.info.is_none());
+        initial_poll(&mut m, &local, "refresh");
+        assert_eq!(m.output.shown, Some(0));
+        assert!(m.output.frames[0] == pixels);
+        assert_eq!(m.output.info.is_some(), on);
+        if let Some(info) = &m.output.info {
+            assert_eq!(info.kind, "IDR");
+            assert!(!info.blocks.is_empty());
+        }
+    }
+}

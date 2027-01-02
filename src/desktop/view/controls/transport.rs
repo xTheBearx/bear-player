@@ -112,7 +112,8 @@ impl Bar<'_> {
         };
         let n = measure(self.f, &text, 14.);
         let x = r.right() - 16 - n;
-        label(self.c, &text, ((x, y + 5), n + 4), (self.f, 14., theme.ink))
+        self.text
+            .label(self.c, &text, ((x, y + 5), n + 4), (self.f, 14., theme.ink))
     }
     pub(in crate::desktop::view) fn volume(&mut self, x: i32, y: i32, width: i32, p: &Player) {
         let theme = self.theme;
@@ -147,9 +148,10 @@ impl Bar<'_> {
         self.glass(r);
         let menu = Action::Menu(Menu::Main);
         self.flat(rect(18, 18, 38, 36), Icon::Menu, menu, false);
-        label(self.c, &title, ((62, 41), n + 2), (face, 13., theme.name));
+        self.text
+            .label(self.c, &title, ((62, 41), n + 2), (face, 13., theme.name));
         let x = 62 + n + gap;
-        label(
+        self.text.label(
             self.c,
             count,
             ((x, 41), more + 4),
@@ -190,7 +192,8 @@ impl Bar<'_> {
             look::glass(self.c, r);
             let color = if notable(p) { theme.warn } else { theme.ink };
             let (x, y) = (r.x() + 14, r.y() + 19);
-            label(self.c, &status, ((x, y), n + 4), (self.f, TEXT, color))
+            self.text
+                .label(self.c, &status, ((x, y), n + 4), (self.f, TEXT, color))
         }
     }
     /// Title, panel and controls over a picture that fills the screen.

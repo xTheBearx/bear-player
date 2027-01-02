@@ -6,6 +6,29 @@ use crate::codec::Queued;
 mod jobs;
 mod setup;
 
+impl Media {
+    /// Control inspection data for subsequent movie pictures. Movie readers
+    /// enable it by default. After enabling, prepare the current picture again
+    /// to request its block grid. Non-movie sources are unaffected.
+    pub fn inspect_frames(&mut self, enabled: bool) {
+        let Some(view) = self.movie.as_mut().and_then(|a| a.video.as_mut()) else {
+            return;
+        };
+        if self.capture_info == enabled {
+            return;
+        }
+        self.capture_info = enabled;
+        self.info = None;
+        if enabled {
+            // A cached picture, including one decoded ahead in display order,
+            // may lack a grid. Restart at the appropriate key packet on demand.
+            view.started = false;
+            view.shown = None;
+            view.pending.clear();
+        }
+    }
+}
+
 /// The picture requested and the closest substitute seen before it.
 struct Search {
     index: usize,

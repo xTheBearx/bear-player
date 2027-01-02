@@ -153,7 +153,7 @@ impl Viewport<'_> {
         let image = Image {
             data,
             source,
-            target: texture_size(c, area, source),
+            target: texture_size(p.ui.software, area, source),
             area,
             place,
             key: self.video_key(),
@@ -194,9 +194,28 @@ impl Viewport<'_> {
 }
 // Software rendering otherwise converts the entire source texture first.
 type Size = (usize, usize);
-fn texture_size(c: &WindowCanvas, area: Rect, size: Size) -> Size {
+impl Desktop {
+    /// Ask for planes only while ordinary video is reduced in software.
+    /// A resize may happen before delivery, so the upload checks again.
+    pub(crate) fn reduces_video(&self, m: &Playback) -> bool {
+        if !self.software || !self.picture.aligned() || !m.source.video {
+            return false;
+        }
+        if m.source.still || m.output.photo.is_some() {
+            return false;
+        }
+        let Some(film) = self.film else { return false };
+        let (w, h) = zoom::area(film).size();
+        let source = (m.source.w, m.source.h);
+        let ratio = self.picture.image(&[], source.0, source.1).3;
+        let area = self.picture.area((w as i32, h as i32), ratio);
+        texture_size(self.software, area, source) != source
+    }
+}
+
+fn texture_size(software: bool, area: Rect, size: Size) -> Size {
     let (w, h) = (area.width() as usize, area.height() as usize);
-    if size.0 > 2 * w && size.1 > 2 * h && c.info().name == "software" {
+    if software && size.0 > 2 * w && size.1 > 2 * h {
         (w, h)
     } else {
         size
@@ -288,7 +307,10 @@ impl Image<'_> {
     }
     fn sdl(&self, surface: &mut Surface, c: &mut WindowCanvas, p: &Player) -> Result<(), String> {
         let key = self.key;
-        let basic = key.2.and_then(|p| p.basic());
+        let basic = key
+            .2
+            .and_then(|p| p.basic())
+            .filter(|_| self.source == self.target && !p.ui.software);
         self.texture(surface, p, basic)?;
         let tex = &mut surface.cached.as_mut().unwrap().3;
         if surface.uploaded != Some(key) {
@@ -313,9 +335,16 @@ impl Image<'_> {
             tex.update_yuv(None, y, width, u, half, v, half)
                 .map_err(|e| e.to_string())?
         } else if self.source != self.target {
+            let source = (self.data, self.source);
             tex.with_lock(None, |b, pitch| {
-                scale.write((self.data, self.source), self.target, b, pitch)
-            })?;
+                scale.write(self.key.2, source, self.target, (b, pitch))
+            })??;
+        } else if let Some(planes) = self.key.2 {
+            // A pending planar frame can arrive just after a window resize.
+            let rgb = planes
+                .rgb(self.data, width, height)
+                .ok_or("Invalid video planes")?;
+            upload(tex, &rgb, width * 3)?;
         } else {
             upload(tex, self.data, width * 3)?;
         }
@@ -328,7 +357,7 @@ impl Image<'_> {
 pub(super) struct Scale {
     source: Size,
     target: Size,
-    offsets: Vec<usize>,
+    columns: Vec<usize>,
     lines: Vec<usize>,
 }
 
@@ -340,30 +369,36 @@ impl Scale {
         self.source = source;
         self.target = target;
         let centers = |src, dst| (0..dst).map(move |i| (2 * i + 1) * src / (2 * dst));
-        self.offsets.clear();
+        self.columns.clear();
         self.lines.clear();
-        self.offsets
-            .extend(centers(source.0, target.0).map(|x| 3 * x));
-        self.lines
-            .extend(centers(source.1, target.1).map(|y| 3 * source.0 * y));
+        self.columns.extend(centers(source.0, target.0));
+        self.lines.extend(centers(source.1, target.1));
     }
 
     fn write(
         &mut self,
-        (data, (source_w, source_h)): (&[u8], Size),
-        (width, height): Size,
-        bytes: &mut [u8],
-        pitch: usize,
-    ) {
-        self.prepare((source_w, source_h), (width, height));
-        for (y, &base) in self.lines.iter().enumerate() {
-            let row = &data[base..base + 3 * source_w];
-            let target = &mut bytes[y * pitch..][..width * 3];
-            let (pixels, _) = target.as_chunks_mut::<3>();
-            for (pixel, &offset) in pixels.iter_mut().zip(&self.offsets) {
-                pixel.copy_from_slice(&row[offset..offset + 3]);
+        planes: Option<bear_player::Planes>,
+        (data, source): (&[u8], Size),
+        target: Size,
+        (bytes, pitch): (&mut [u8], usize),
+    ) -> Result<(), String> {
+        self.prepare(source, target);
+        if let Some(planes) = planes {
+            let coordinates = (self.columns.as_slice(), self.lines.as_slice());
+            return planes
+                .sampled_rgb(data, source, coordinates, (bytes, pitch))
+                .ok_or_else(|| "Invalid video planes".into());
+        }
+        let rgb = data.as_chunks::<3>().0;
+        for (y, &line) in self.lines.iter().enumerate() {
+            let row = &rgb[line * source.0..][..source.0];
+            let dst = &mut bytes[y * pitch..][..target.0 * 3];
+            let (pixels, _) = dst.as_chunks_mut::<3>();
+            for (pixel, &x) in pixels.iter_mut().zip(&self.columns) {
+                *pixel = row[x];
             }
         }
+        Ok(())
     }
 }
 
@@ -371,7 +406,9 @@ impl Scale {
 fn scaled_rows_skip_the_padding_after_each_scanline() {
     let mut output = [255; 8];
     let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    Scale::default().write((&input, (2, 2)), (1, 2), &mut output, 4);
+    Scale::default()
+        .write(None, (&input, (2, 2)), (1, 2), (&mut output, 4))
+        .unwrap();
     assert_eq!(output, [4, 5, 6, 255, 10, 11, 12, 255]);
 }
 
@@ -387,7 +424,9 @@ fn scale_cache_follows_both_sizes_and_never_reuses_old_pixels() {
         let data: Vec<_> = (0..3 * w * h).map(|x| (x + seed) as u8).collect();
         let stride = tw * 3 + 3;
         let mut out = vec![99; stride * th];
-        scale.write((&data, (w, h)), (tw, th), &mut out, stride);
+        scale
+            .write(None, (&data, (w, h)), (tw, th), (&mut out, stride))
+            .unwrap();
         for y in 0..th {
             let row = &out[y * stride..][..stride];
             for x in 0..tw {
@@ -397,5 +436,37 @@ fn scale_cache_follows_both_sizes_and_never_reuses_old_pixels() {
             }
             assert_eq!(&row[3 * tw..], &[99; 3]);
         }
+    }
+}
+
+#[test]
+fn software_planes_obey_the_existing_scale_threshold() {
+    let area = Rect::new(0, 0, 7, 3);
+    let size = (16, 8);
+    assert_eq!(texture_size(true, area, size), (7, 3));
+    assert_eq!(texture_size(false, area, size), size);
+    for size in [(14, 8), (16, 6), (14, 6), (2, 2)] {
+        assert_eq!(texture_size(true, area, size), size);
+    }
+}
+
+#[test]
+fn software_planes_match_rgb_across_scale_cache_changes() {
+    let mut scale = Scale::default();
+    for (seed, w, h, target) in [(0, 20, 12, (7, 5)), (1, 20, 12, (7, 5)), (2, 32, 8, (9, 3))] {
+        let mut data: Vec<_> = (0..w * h * 3 / 2).map(|x| (x * 7 + seed) as u8).collect();
+        data.extend([8, 1, 0, 1, 1, 6, 0, 0]);
+        let planes = bear_player::Planes::read(&data, w, h).unwrap();
+        let rgb = planes.rgb(&data, w, h).unwrap();
+        let pitch = target.0 * 3 + 4;
+        let mut expected = vec![99; target.1 * pitch];
+        let mut out = expected.clone();
+        scale
+            .write(None, (&rgb, (w, h)), target, (&mut expected, pitch))
+            .unwrap();
+        scale
+            .write(Some(planes), (&data, (w, h)), target, (&mut out, pitch))
+            .unwrap();
+        assert_eq!(out, expected);
     }
 }

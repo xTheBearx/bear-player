@@ -104,13 +104,15 @@ impl Bar<'_> {
         }
         let base = y + 22;
         let heading = ((x + 14, base), n + 2);
-        label(self.c, name, heading, (self.f, TEXT, theme.ink));
+        self.text
+            .label(self.c, name, heading, (self.f, TEXT, theme.ink));
         theme.icon(self.c, Icon::Down, (x + n + 26, y + 18), theme.ink);
         self.buttons.push((r, Action::Menu(Menu::Tabs)));
         let color = if filtered { theme.warn } else { theme.muted };
         let at = r.right() + 6;
         let counter = ((at, base), more + 4);
-        label(self.c, &count, counter, (self.f, TEXT, color));
+        self.text
+            .label(self.c, &count, counter, (self.f, TEXT, color));
     }
 
     fn queue_tools(&mut self, (tools, y): (i32, i32), ui: &Desktop) {
@@ -134,7 +136,7 @@ impl Bar<'_> {
         };
         for (i, line) in wrap(self.f, text, TEXT, width - 28).iter().enumerate() {
             let y = top + 23 + 18 * i as i32;
-            label(
+            self.text.label(
                 self.c,
                 line,
                 ((x + 14, y), width - 20),
@@ -169,10 +171,9 @@ impl Bar<'_> {
     }
     fn file_row(&mut self, r: Rect, i: usize, long: bool, p: &Player) {
         let path = &p.list[i];
-        let ui = &p.ui;
         let theme = self.theme;
         let x = r.x() - 1;
-        let selected = ui.rows.selected(i);
+        let selected = p.ui.rows.selected(i);
         if selected {
             fill(self.c, r, theme.selection)
         } else if r.contains_point(self.mouse) {
@@ -193,7 +194,8 @@ impl Bar<'_> {
         } else {
             theme.name
         };
-        label(self.c, &name, ((x + 42, base), room), (face, TEXT, ink));
+        self.text
+            .label(self.c, &name, ((x + 42, base), room), (face, TEXT, ink));
         self.buttons.push((r, Action::Track(i)));
         self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
     }
@@ -204,7 +206,7 @@ impl Bar<'_> {
         let hover = r.contains_point(self.mouse);
         let theme = self.theme;
         let number = (i + 1).to_string();
-        label(
+        self.text.label(
             self.c,
             &number,
             ((x + 12, base), 32),

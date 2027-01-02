@@ -6,6 +6,9 @@ mod antivirus;
 mod desktop;
 mod dsp;
 mod engine;
+#[cfg(test)]
+#[path = "../tests/fixtures/mod.rs"]
+mod fixtures;
 mod isolation;
 mod output;
 mod playback_failure;
@@ -324,8 +327,17 @@ impl Player {
     }
 }
 fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
+    use sdl2::render::BlendMode;
+    // SDL's software renderer can fill opaque panels without reading each pixel.
+    let opaque = col.a == 255 && c.blend_mode() == BlendMode::BLEND;
+    if opaque {
+        c.set_blend_mode(BlendMode::NONE);
+    }
     c.set_draw_color(col);
     let _ = c.fill_rect(desktop::zoom::area(r));
+    if opaque {
+        c.set_blend_mode(BlendMode::BLEND);
+    }
 }
 fn clock(t: f64) -> String {
     let n = t as usize;

@@ -39,6 +39,10 @@ filename order. Review the assembled text for repeated or outdated entries.
 2. Run the [full local checks](../DEVELOPMENT.md#verification) against the
    exact clean commit. Retain the test output. Check the tag spelling and
    review the notes.
+3. Complete the [performance and redraw review](PLAYBACK-PERFORMANCE.md#pre-release-redraw-checks)
+   on the release build of that commit. Retain the measurements with the
+   test output. Hold the tag until the review passes. Repeat affected
+   checks if the candidate changes.
 
 ```sh
 tag=v$(python3 -c '

@@ -5,9 +5,15 @@ use bear_player::font::Font;
 use sdl2::{
     pixels::{Color, PixelFormatEnum},
     rect::Rect,
-    render::WindowCanvas,
+    render::{Texture, TextureCreator, WindowCanvas},
 };
 use std::{borrow::Cow, fs, sync::OnceLock};
+
+mod cache;
+pub(crate) use cache::{LabelCache, Labels};
+
+type Place = ((i32, i32), i32);
+type Style<'f> = (&'f Font, f32, Color);
 
 const BODY: &[u8] = include_bytes!("../data/fonts/Inter-400.ttf");
 const EMPHASIS: &[u8] = include_bytes!("../data/fonts/Inter-600.ttf");
@@ -90,7 +96,43 @@ struct Line<'a> {
     width: i32,
 }
 
-impl Line<'_> {
+impl<'f> Line<'f> {
+    fn pixels(((x, y), width): Place, (font, size, _): Style<'f>) -> (Self, Rect) {
+        let line = Self {
+            font,
+            size: size * zoom::get(),
+            width: zoom::at(width),
+        };
+        let top = zoom::at(y) - line.baseline();
+        let dest = Rect::new(zoom::at(x), top, line.width as u32, line.height() as u32);
+        (line, dest)
+    }
+
+    fn baseline(&self) -> i32 {
+        (self.size * 1.15) as i32
+    }
+
+    fn height(&self) -> usize {
+        (self.size * 1.6) as usize
+    }
+
+    fn texture<'t, C>(
+        &self,
+        creator: &'t TextureCreator<C>,
+        text: &str,
+        color: Color,
+    ) -> Option<Texture<'t>> {
+        let mut mask = TextMask::new(self);
+        mask.paint(self, text, color);
+        let format = PixelFormatEnum::RGBA32;
+        let mut tex = creator
+            .create_texture_streaming(format, self.width as u32, self.height() as u32)
+            .ok()?;
+        tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
+        upload(&mut tex, &mask.rgba, self.width as usize * 4).ok()?;
+        Some(tex)
+    }
+
     fn advance(&self, ch: char) -> i32 {
         let f = for_letter(self.font, ch);
         advance(&f.metrics(ch, self.size))
@@ -153,11 +195,11 @@ struct TextMask {
 impl TextMask {
     fn new(line: &Line) -> Self {
         let width = line.width;
-        let height = (line.size * 1.6) as usize;
+        let height = line.height();
         Self {
             width,
             height,
-            baseline: (line.size * 1.15) as i32,
+            baseline: line.baseline(),
             rgba: vec![0; width as usize * height * 4],
         }
     }
@@ -187,47 +229,19 @@ impl TextMask {
             pen += advance(m);
         }
     }
-    fn copy(&self, c: &mut WindowCanvas, x: i32, y: i32) {
-        let (width, height, baseline) = (self.width, self.height, self.baseline);
-        let creator = c.texture_creator();
-        if let Ok(mut tex) =
-            creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
-        {
-            tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
-            if upload(&mut tex, &self.rgba, width as usize * 4).is_ok() {
-                let _ = c.copy(
-                    &tex,
-                    None,
-                    Rect::new(x, y - baseline, width as u32, height as u32),
-                );
-            }
-        }
-    }
 }
-pub(crate) fn label(
-    c: &mut WindowCanvas,
-    s: &str,
-    ((x, y), width): ((i32, i32), i32),
-    (font, size, col): (&Font, f32, Color),
-) {
-    // Draw a whole line in one SDL copy. Per-pixel SDL calls made even
-    // a paused playlist expensive on software renderers.
-    if width <= 0 || s.is_empty() {
+
+/// Draw transient text such as edit fields without retaining the contents.
+pub(crate) fn label(c: &mut WindowCanvas, s: &str, place: Place, style: Style) {
+    if place.1 <= 0 || s.is_empty() {
         return;
     }
-    // Everything from here on is counted in pixels.
-
-    let (x, y, width, size) = (
-        zoom::at(x),
-        zoom::at(y),
-        zoom::at(width),
-        size * zoom::get(),
-    );
-    let line = Line { font, size, width };
-    let mut mask = TextMask::new(&line);
-    mask.paint(&line, s, col);
-    mask.copy(c, x, y)
+    let (line, dest) = Line::pixels(place, style);
+    if let Some(texture) = line.texture(&c.texture_creator(), s, style.2) {
+        let _ = c.copy(&texture, None, dest);
+    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

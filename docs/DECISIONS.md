@@ -110,3 +110,15 @@ on the second picture inside the decoder, preserving the isolation policy
 and message format. Borrow picture bytes only for a synchronous write.
 The in-process queue continues to own its pictures. See
 [playback performance](PLAYBACK-PERFORMANCE.md) for the checks.
+
+## 2027-01-01 · Redraws and optional picture data
+
+Keep event polling, transport, background jobs and accessibility independent
+of the repaint decision. Cache labels per renderer with explicit limits.
+Use the existing validated planar format for eligible software downscaling.
+The worker stays isolated. The optional inspection request travels with
+the color request. Reopening inspection replaces the queue and redecodes
+the current picture when needed, including while paused. Library movie
+readers continue to supply inspection data by default. Require the
+[redraw checks](PLAYBACK-PERFORMANCE.md#pre-release-redraw-checks) before
+creating a release tag.

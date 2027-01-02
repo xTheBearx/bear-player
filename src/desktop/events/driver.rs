@@ -6,6 +6,9 @@ use sdl2::keyboard::TextInputUtil;
 use sdl2::{EventPump, Sdl, VideoSubsystem};
 use sdl2::{render::TextureCreator, video::WindowContext};
 
+#[cfg(test)]
+mod redraw_tests;
+
 type Creator = TextureCreator<WindowContext>;
 type Next = Result<bool, String>;
 type Draw = Result<(), String>;
@@ -23,6 +26,9 @@ pub(super) struct Driver<'a> {
     controls: integration::Controls,
     awake: awake::Awake,
     drawn: bool,
+    #[cfg(test)]
+    presentations: usize,
+    redraw: redraw::Redraw,
 }
 
 impl<'a> Driver<'a> {
@@ -34,18 +40,16 @@ impl<'a> Driver<'a> {
     ) -> Result<Self, String> {
         let last = Instant::now();
         let video = ctx.video()?;
-        let input = video.text_input();
-        let events = ctx.event_pump()?;
         let timing = Timing {
             last,
             activity: last,
             checkpoint: last,
         };
         Ok(Self {
+            events: ctx.event_pump()?,
             ctx,
-            events,
+            input: video.text_input(),
             video,
-            input,
             timing,
             creator,
             surface: view::Surface::new(creator),
@@ -53,6 +57,9 @@ impl<'a> Driver<'a> {
             controls: integration::Controls::start(private),
             awake: awake::Awake::default(),
             drawn: false,
+            #[cfg(test)]
+            presentations: 0,
+            redraw: redraw::Redraw::default(),
         })
     }
 
@@ -75,7 +82,7 @@ impl<'a> Driver<'a> {
         p.remember_layout(c);
         p.update_menu(cycle);
         let budget = self.advance(p);
-        self.draw(p, c, f)?;
+        self.paint_if_due(p, c, f)?;
         let events = self.poll_sdl(p, c, f);
         if !self.pump(p, c, events, typing)? {
             return Ok(false);
@@ -85,6 +92,19 @@ impl<'a> Driver<'a> {
             std::thread::sleep(remaining);
         }
         Ok(true)
+    }
+
+    fn paint_if_due(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {
+        self.reader.begin(p);
+        let interactive = self.timing.activity.elapsed()
+            < look::tokens::DELAY + look::tokens::SLIDE
+            || p.ui.labels.enabled
+            || p.ui.scrub
+            || p.ui.drag.is_some();
+        if self.redraw.needed(p, self.timing.last, interactive) {
+            self.draw(p, c, f)?;
+        }
+        Ok(())
     }
 
     fn advance(&mut self, p: &mut Player) -> Duration {
@@ -97,7 +117,6 @@ impl<'a> Driver<'a> {
     }
 
     fn draw(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {
-        self.reader.begin(p);
         p.ui.health.pulse("drawing");
         if let Err(e) = view::present(&mut self.surface, c, f, p) {
             // A desktop lock may invalidate the renderer. Retry after the
@@ -106,9 +125,14 @@ impl<'a> Driver<'a> {
                 return Err(e);
             }
             self.surface = view::Surface::new(self.creator);
+            self.redraw.invalidate();
         } else {
             self.reader.publish(c, p);
             self.drawn = true;
+            #[cfg(test)]
+            {
+                self.presentations += 1;
+            }
         }
         Ok(())
     }
@@ -129,13 +153,11 @@ impl<'a> Driver<'a> {
         list
     }
 
-    fn pump(
-        &mut self,
-        p: &mut Player,
-        c: &mut Canvas,
-        events: Vec<Event>,
-        typing: bool,
-    ) -> Result<bool, String> {
+    fn pump(&mut self, p: &mut Player, c: &mut Canvas, events: Batch, typing: bool) -> Next {
+        if !events.is_empty() {
+            // Expose, resize, focus and reset events also invalidate the last draw.
+            self.redraw.invalidate();
+        }
         let mut outputs_changed = false;
         for e in events.into_iter().map(zoom::event) {
             match self.timing.handle(p, c, e, (&self.ctx, typing))? {

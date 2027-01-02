@@ -45,6 +45,9 @@ Use `cargo run --example details -- FILE` to print the same information as the *
 See [playback performance](docs/PLAYBACK-PERFORMANCE.md) for video timing,
 decoder checks and CPU measurements.
 
+Before a release tag, run the [redraw and performance checks](docs/PLAYBACK-PERFORMANCE.md#pre-release-redraw-checks)
+on the candidate. Record both presentations and CPU use with the local results.
+
 Start with the quick check or run the full suite locally. Use Python 3.11+
 and complete the [checker setup](docs/QUALITY.md#setup) for the full run.
 The quick check includes code-map freshness and the seeded PCM comparison.
