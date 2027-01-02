@@ -33,12 +33,27 @@ pub(super) fn write_bytes(out: &mut dyn Write, b: &[u8], max: usize) -> ResultIo
     out.write_all(b)
 }
 pub(super) fn bytes(src: &mut dyn Read, max: usize) -> ResultIo<Vec<u8>> {
+    bytes_reusing(src, max, Vec::new())
+}
+
+pub(super) fn bytes_reusing(
+    src: &mut dyn Read,
+    max: usize,
+    mut spare: Vec<u8>,
+) -> ResultIo<Vec<u8>> {
     let mut n = [0; 4];
     src.read_exact(&mut n)?;
     let n = u32::from_le_bytes(n) as usize;
     if n > max {
         return Err(bad());
     }
+    // Never expose a stale tail, including on truncated messages. Do not
+    // carry a large allocation into a smaller picture after format changes.
+    if n == spare.len() {
+        src.read_exact(&mut spare)?;
+        return Ok(spare);
+    }
+    drop(spare);
     let mut b = Vec::new();
     b.try_reserve_exact(n).map_err(|_| bad())?;
     // Pictures are large, so the memory is not cleared before.

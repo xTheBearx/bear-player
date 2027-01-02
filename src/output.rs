@@ -132,25 +132,36 @@ fn open(system: &AudioSubsystem, name: Option<&str>, wanted: u8) -> Result<Line,
     }
 }
 impl Output {
-    /// The default device. Without one, the player stays silent.
+    /// No audio thread for the empty window, photos or silent video.
     pub fn start(ctx: &Sdl) -> Self {
-        let system = ctx.audio().ok();
-        let line = system
-            .as_ref()
-            .and_then(|s| open(s, None, 0).ok())
-            .unwrap_or_else(|| Line::Silent(Silent::new(2, system)));
         Self {
             ctx: ctx.clone(),
-            line,
+            line: Line::Silent(Silent::new(2, None)),
             wanted: 0,
             watch: Watch::default(),
             given: 0,
             again: None,
             stops: 0,
             paused: Some(Instant::now()),
-            asleep: false,
+            asleep: true,
         }
     }
+
+    /// Read the saved speaker setting without opening the device.
+    pub fn prefer(&mut self, channels: u8) {
+        self.wanted = channels;
+    }
+
+    /// Opening the device menu needs hotplug events, but no playback queue.
+    pub fn devices(&mut self) -> Option<AudioSubsystem> {
+        if let Line::Silent(line) = &mut self.line
+            && line.system.is_none()
+        {
+            line.system = self.ctx.audio().ok();
+        }
+        self.system()
+    }
+
     /// Change to a device. The current output stays if that fails.
     pub fn switch(&mut self, name: Option<&str>, wanted: u8) -> Result<(), String> {
         let system = self.system().map_or_else(|| self.ctx.audio(), Ok)?;
@@ -158,6 +169,8 @@ impl Output {
         self.wanted = wanted;
         self.pause();
         self.line = line;
+        self.paused = Some(Instant::now());
+        self.again = None;
         self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
@@ -181,6 +194,7 @@ impl Output {
     pub fn hush(&mut self) {
         let (channels, system) = (self.spec().channels, self.system());
         self.line = Line::Silent(Silent::new(channels, system));
+        self.paused = Some(Instant::now());
         self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
@@ -198,6 +212,14 @@ impl Output {
         self.line = Line::Silent(Silent::new(channels, system));
         self.given = 0;
         self.asleep = true
+    }
+    /// An audio track has given way to a silent picture or movie.
+    pub fn retire(&mut self) {
+        if !self.asleep {
+            self.pause();
+            self.sleep();
+            self.again = None;
+        }
     }
     pub fn asleep(&self) -> bool {
         self.asleep
@@ -266,7 +288,10 @@ impl Output {
         }
     }
     pub fn pause(&mut self) {
-        self.paused.get_or_insert_with(Instant::now);
+        if self.paused.is_some() {
+            return;
+        }
+        self.paused = Some(Instant::now());
         self.watch = Watch::default();
         match &mut self.line {
             Line::Device(q) => q.pause(),
@@ -274,7 +299,9 @@ impl Output {
         }
     }
     pub fn resume(&mut self) {
-        self.paused = None;
+        if self.paused.take().is_none() {
+            return;
+        }
         match &mut self.line {
             Line::Device(q) => q.resume(),
             Line::Silent(s) => s.set(s.left(), true),

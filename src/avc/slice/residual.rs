@@ -184,10 +184,7 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
                     .copy_from_slice(&self.counts[p][cell(0, y)..cell(4, y)])
             }
         }
-        let mut coded = 0;
-        for (i, &n) in counts[..16].iter().enumerate() {
-            coded |= ((n != 0) as u16) << i
-        }
+        let mut coded = crate::simd::nonzero_bytes(counts.first_chunk().unwrap());
         if large && !self.i.pps.cabac {
             // Interleaved parts of an 8x8 block count as one for the filter.
             for mask in [0x33, 0xcc, 0x3300, 0xcc00] {
@@ -338,4 +335,18 @@ fn dequantization_respects_the_skipped_dc_and_block_rounding() {
     assert_eq!(large[SCAN8[1][2] as usize], 1);
     writer(&mut large, &SCAN8[1], &[5; 64], (0, true, 2))(2, -7);
     assert_eq!(large[SCAN8[1][2] as usize], -7);
+}
+
+#[test]
+fn luma_mask_tracks_each_position_without_cancelling_high_counts() {
+    let mut counts = [0; 16];
+    for i in 0..16 {
+        for count in [1, 16, 127, 128, 255] {
+            counts[i] = count;
+            assert_eq!(crate::simd::nonzero_bytes(&counts), 1 << i);
+        }
+        counts[i] = 0;
+    }
+    assert_eq!(crate::simd::nonzero_bytes(&counts), 0);
+    assert_eq!(crate::simd::nonzero_bytes(&[1; 16]), u16::MAX);
 }

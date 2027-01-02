@@ -101,6 +101,7 @@ impl Player {
         let channels = self.audio.wanted();
         self.audio.switch(self.device.as_deref(), channels).is_ok()
             || self.device.take().is_some() && self.audio.switch(None, channels).is_ok()
+            || channels != 0 && self.audio.switch(None, 0).is_ok()
     }
     /// Take up the sound again from the same place.
     fn seek_quietly(&mut self) {

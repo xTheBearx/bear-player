@@ -24,6 +24,19 @@ fn extra(photo: &Photo) -> usize {
 }
 
 impl Playback {
+    pub(super) fn clear_pictures(&mut self) {
+        self.output.frames.clear();
+        self.wish.lock().unwrap().spare = Vec::new();
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.output.direct = None;
+        }
+        self.output.planes = None;
+        self.output.photo = None;
+        self.output.shown = None;
+        self.output.info = None;
+    }
+
     pub fn bytes(&self) -> usize {
         let queued = self.queue.iter().map(|im| {
             let bytes = im.photo.as_ref().map_or(0, extra);
@@ -34,6 +47,7 @@ impl Playback {
         #[cfg(not(any(windows, target_os = "linux")))]
         let surfaces = 0;
         surfaces
+            + self.wish.lock().unwrap().spare.capacity()
             + self.output.frames.iter().map(Vec::len).sum::<usize>()
             + self.output.photo.as_ref().map_or(0, extra)
             + queued.sum::<usize>()
@@ -59,7 +73,26 @@ impl Playback {
             {
                 self.output.direct = image.direct;
             }
-            self.output.frames = vec![image.pixels];
+            let retired = self.output.frames.pop();
+            self.output.frames.clear();
+            self.output.frames.push(image.pixels);
+            if let Some(pixels) = retired {
+                self.recycle(pixels);
+            }
+        }
+    }
+
+    fn recycle(&self, pixels: Vec<u8>) {
+        // A single 4K RGB picture fits. Never hold up playback for the relay.
+        if self.isolated()
+            && !self.source.still
+            && self.source.photo_depth.is_none()
+            && !pixels.is_empty()
+            && pixels.capacity() <= 24 << 20
+            && let Ok(mut wish) = self.wish.try_lock()
+            && wish.spare.is_empty()
+        {
+            wish.spare = pixels;
         }
     }
 }
@@ -86,6 +119,33 @@ mod tests {
         assert!(!slide_time(&mut m, path, 5.));
         assert_eq!(m.duration(), 0.4);
         assert_eq!(m.timeline.frame(0.15, m.fps), 1);
+    }
+
+    #[test]
+    fn only_retired_worker_storage_can_be_reused_and_seeks_release_it() {
+        let d = Description::new(&Media::default(), false);
+        let (mut m, _, _) = Playback::channel(d, Default::default(), vec![]);
+        m.recycle(vec![255; 3]);
+        assert_eq!(m.bytes(), 0);
+        m.metadata.isolated = true;
+        for index in 0..3 {
+            m.queue.push_back(Image {
+                index,
+                pixels: vec![index as u8; 3],
+                ..Image::default()
+            });
+        }
+        m.show_through(0);
+        assert_eq!(m.bytes(), 9);
+        let first = m.output.frames[0].as_ptr();
+        m.show_through(1);
+        assert_eq!(m.bytes(), 9);
+        assert_eq!(m.wish.lock().unwrap().spare.as_ptr(), first);
+        assert_eq!(m.output.frames[0], [1; 3]);
+        m.show_through(2);
+        assert_eq!(m.bytes(), 6);
+        m.seek(0.);
+        assert_eq!(m.bytes(), 0);
     }
 
     #[test]

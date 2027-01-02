@@ -10,12 +10,14 @@ pub(super) fn exercise(p: &mut Player, ctx: &Sdl) {
     p.audio.detach_device();
     driver("none-such");
     p.audio = Output::start(ctx);
-    assert!(p.audio.silent() && p.audio.lost() && p.audio.system().is_none());
+    assert!(p.audio.asleep() && !p.audio.lost() && p.audio.system().is_none());
     p.revive();
+    assert!(p.audio.asleep());
     p.output(None, 2);
-    assert!(p.audio.silent() && p.msg.starts_with("Could not switch output"));
+    assert!(p.audio.asleep() && p.msg.starts_with("Could not switch output"));
 
     play_silently(p);
+    assert!(p.audio.silent() && p.audio.lost() && p.audio.system().is_none());
     driver("dummy");
     p.revive();
     assert!(!p.audio.silent() && !p.audio.lost());
@@ -106,6 +108,23 @@ fn reopen_after_pause(p: &mut Player) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(p.audio.playing_on_device());
+    switch_to_silent_video(p);
     p.playing = false;
     p.media = None;
+}
+
+fn switch_to_silent_video(p: &mut Player) {
+    let audio = p.media.take();
+    let data = b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb";
+    p.media = bear_player::Media::decode(data).map(|m| crate::Playback::new(m).unwrap());
+    p.seek(0.);
+    p.wait_ready();
+    p.tick(0.1).unwrap();
+    assert!(p.audio.asleep() && !p.audio.lost());
+    assert_eq!(p.pos, 0.1);
+    p.media = audio;
+    p.seek(0.);
+    p.wait_ready();
+    p.tick(0.).unwrap();
+    assert!(p.audio.playing_on_device());
 }

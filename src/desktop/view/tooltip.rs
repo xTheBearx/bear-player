@@ -9,6 +9,7 @@ pub(in crate::desktop) struct Hover {
     since: Option<Instant>,
     place: Option<(Point, Option<Menu>)>,
     hidden: bool,
+    pub(in crate::desktop) visible: bool,
 }
 
 impl Hover {
@@ -192,6 +193,7 @@ fn placement((x, y): Point, (w, h): Point, (width, height): Point) -> Rect {
 pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player, t: Theme) {
     let theme = t;
     let mouse = p.ui.mouse;
+    p.ui.tooltip.visible = false;
     let ready = p.ui.tooltip.ready(mouse, p.ui.menu, Instant::now());
     if !ready || p.ui.capture.tile.is_some() {
         return;
@@ -202,6 +204,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player, t: Theme) {
     let Ok(size) = zoom::size(c) else {
         return;
     };
+    p.ui.tooltip.visible = true;
     let limit = size.0.min(TOOLTIP_MAX);
     let lines = wrap(f, &text, TEXT, limit - 8);
     let width = lines.iter().map(|s| measure(f, s, TEXT)).max().unwrap_or(0);

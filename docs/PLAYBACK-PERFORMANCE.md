@@ -5,7 +5,7 @@
 The event loop advances the playhead before it draws. It schedules the
 next wake-up from the next display timestamp and the current playback rate.
 It uses the frame rate only when the container has no display times.
-Active controls keep a short polling interval. With pictures and sound
+Input wakes the loop before its timeout. With pictures and sound
 buffered, the loop can wait a full 30 fps interval between draws. The
 decoder still runs off the display thread.
 
@@ -46,13 +46,13 @@ exclude desktop rendering and audio output.
 
 ## Reducing desktop CPU use
 
-1. Check for new pictures, seek generations, input, window events and
-   visible state changes before painting. Keep polling the decoder, audio
-   and controls. During playback, update progress at least every 100 ms
-   when no picture arrives. Spectrum updates use a 33 ms deadline. An
-   otherwise quiet window refreshes after one second for background
-   changes. Interaction, transitions and active accessibility can request
-   more frequent updates.
+1. Wait for the first SDL event or the next deadline, then deliver that
+   event and drain queued input in order. The next video timestamp takes
+   precedence over a control refresh. Update controls at the next frame
+   after 100 ms, or after 200 ms for ordinary audio progress. The spectrum
+   uses a 33 ms target. Input, transitions, jobs and accessibility can
+   request more frequent updates. Quiet windows keep a one-second
+   refresh for changes without notifications.
 2. Keep control text textures on the renderer that created them. Retain
    at most 192 entries and 8 MiB of pixel data. Recreate the cache on
    renderer reset. Opaque fills avoid alpha blending. An explicit software
@@ -72,6 +72,39 @@ exclude desktop rendering and audio output.
    the decoder. Switching overlays reuses the data. Live video picks up
    the request on subsequent pictures. The initial library probe can still
    construct the first grid. The worker omits it on ordinary delivery.
+
+## What can be reused safely
+
+The SDL2 software renderer draws into the window surface. Between control
+updates, a new picture can update just the film rectangle. Clear that
+region first to remove old captions and letterboxing. Keep the surrounding
+pixels, playlist targets and button geometry. An event, changed controls,
+active overlay, Cinema playlist, different layout or renderer reset
+requires a full draw. Accelerated renderers continue to repaint the full
+back buffer. A compositor can still copy more than the submitted area.
+
+For background sources without SDL notifications, the event wait is
+bounded at 100 ms while idle. During loading or a video underrun the
+bound is 4 ms. For audio-only playback, schedule a refill halfway through
+the remaining queue, within 4–40 ms. Opening a device menu enumerates
+devices without starting playback. Resolve saved channel preferences
+when the first audio track needs a device. Only pause or resume on a
+state change. Switching to silent media releases the previous queue.
+
+An isolated movie can retain one retired buffer of at most 24 MiB in
+the parent. The relay takes ownership before reading the next picture.
+An equal-length message must overwrite the whole buffer. Changed lengths
+use fresh storage. The per-picture cap, plane tags, renderer compatibility
+and depth checks still apply. A seek clears the spare. Photos, GPU leases
+and local decoding do not use this pool. Buffer reuse saves allocations
+while the process boundary still requires the same bytes on the wire.
+
+H.264 uses SSSE3 for eligible eight-wide 8-bit chroma and SSE2 to pack
+nonzero block flags on x86-64. HEVC compares bands in parallel with
+wraparound at band 31 and saturating clipping. VP9 skips smoothing and
+writeback when all eight lanes are constant over the filter's support.
+The HEVC and VP9 paths use runtime AVX2 dispatch where supported. Check
+the baseline path and changed lanes against the literal calculations.
 
 ## How to compare builds
 
@@ -105,6 +138,10 @@ to use isolated software decoding by default.
 
 ```sh
 export SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy
+cargo test --locked --lib -- chroma_matches_literal luma_mask_tracks
+cargo test --locked --lib -- band_lanes vp9::deblock
+cargo test --locked --bin bear-player -- reused_frames only_retired
+cargo test --locked --bin bear-player -- quiet_windows tests::transport
 cargo test --locked --lib opening_lookahead
 cargo test --locked --lib color::rows
 cargo test --locked --lib integer_predictions
@@ -144,6 +181,11 @@ python3 tests/local.py "isolated playback" matrix synchronization restless
   sequence and compare gaps and duplicate draws with the baseline. Check
   subtitles, progress, hover feedback and fading volume indicators. A
   lower CPU figure with missing pictures is a failed optimization.
+- With the software renderer, hold the video size fixed and check that
+  consecutive frames leave the header and its hit targets unchanged.
+  Open the Cinema playlist and verify it stays above every video frame.
+  Compare the idle window with audio playback, a silent video after
+  audio, and a pause on each side of the 30-second device timeout.
 - Seek while paused. Verify the old picture stays until the requested one
   is ready. Toggle F10, resume, resize, expose, minimize, restore and switch
   focus away and back. Each event must invalidate the next draw and
@@ -320,3 +362,123 @@ observations. The largest gap is the median of the three trial maxima.
 Both sessions showed lower CPU use in the updated build. The size of the
 gain varied. Short virtual-display trials cannot establish smooth delivery
 on a physical monitor or rule out occasional stalls.
+
+## Measuring the five playback changes on 2027-01-01
+
+The prior build was `a27b385`. The updated build used the `src` tree
+`6a90f74e256aa0ab0a03f6a1184a078763161533`. Both ran with isolated
+decoding and bundled SDL. Build each version with the same Rust 1.93.0
+toolchain.
+
+```sh
+cargo build --locked --release --features own-sdl --bin bear-player
+```
+
+The comparison ran on Debian 13 x86-64 with nine logical AMD EPYC CPUs.
+The 1280 × 720 Xvfb display used TCP, so the local X11 framebuffer
+shortcut was inactive. Each player showed about 800 × 450 software video
+with PulseAudio. Bear's 1104 × 680 window included its playlist. VLC used
+Qt and XCB X11. mpv used X11 with on-screen controls disabled.
+
+Each value is median CPU over three trials, with 100% equal to one
+logical CPU. The counter includes user and system time for the player and
+children. It excludes the monitor, display and audio servers. Each
+three-second sample started 0.9 seconds after the first window, sound or
+numbered picture. The pause key was sent after 0.48 seconds of video.
+Zero indicates no measurable tick in the sample.
+
+| Workload | Prior | Updated | VLC 3.0.24 | mpv 0.40.0 |
+|---|---:|---:|---:|---:|
+| Empty window | 5.3 | 1.3 | 0.0 | 0.0 |
+| Paused H.264 1080p | 9.3 | 10.0 | 7.0 | 0.0 |
+| FLAC | 12.7 | 9.7 | 1.3 | 2.0 |
+| MP3 | 13.4 | 9.4 | 2.3 | 3.3 |
+| H.264 720p30 | 60.3 | 51.7 | 17.2 | 25.0 |
+| H.264 1080p30 | 75.9 | 74.3 | 33.3 | 34.0 |
+| H.264 1080p60 | 134.7 | 144.8 | 50.6 | 66.7 |
+| HEVC 1080p30 | 86.9 | 83.7 | 39.7 | 48.7 |
+| HEVC 2160p30 | 210.9 | 214.4 | 121.2 | 131.9 |
+| VP9 1080p30 | 85.0 | 85.7 | 36.7 | 46.0 |
+
+We rotated launch order and excluded one warm-up per player and workload.
+Four samples in the first round failed the duration or continuous output
+checks on VP9 and 4K HEVC. We kept that round separately and repeated
+all 40 launches. The table uses 120 validated launches.
+
+The biggest savings appeared in the empty window and during audio.
+For FLAC, the desktop process wrote 14.7 MB/s across all file descriptors,
+down from 28.1 MB/s. Video traffic changed little. H.264 1080p60 still
+produced about 182 MB/s of writes. A smaller SDL update can still result
+in a full transfer through a software display backend. The paused CPU
+ranges overlapped at 8.3–11.7% before and 9.0–11.2% after the changes.
+
+The screen sampler observed 1,863 frame changes before and 1,853 after.
+Neither Bear build skipped or reversed a number within a measured
+interval. Both had one 60 fps trial below 95% of nominal, at 55.4 and
+57.0 fps respectively. Median H.264 1080p60 rates were 58.4 fps for both
+builds. Median 4K HEVC fell from 29.7 to 29.0 fps. Consecutive numbers
+alone do not establish smooth delivery.
+
+### Longer alternating trials
+
+We alternated the Bear builds for three more five-second measurements
+per clip, with a 1.5 ms sampler sleep instead of 4 ms. The gap column
+is the median of the three maximum intervals between picture changes.
+
+| Video | Build | CPU % | Visible fps | Gap |
+|---|---|---:|---:|---:|
+| H.264 1080p60 | Prior | 144.8 | 58.4 | 109.1 ms |
+| H.264 1080p60 | Updated | 140.5 | 58.4 | 94.4 ms |
+| HEVC 2160p30 | Prior | 203.8 | 29.6 | 94.6 ms |
+| HEVC 2160p30 | Updated | 215.2 | 29.2 | 90.8 ms |
+
+The direction of the H.264 CPU change reversed. Both builds showed 876
+changes in the longer H.264 trials. In one updated trial the sampler
+saw 80 then 82 about 12.6 ms apart. A missed observation and a dropped
+picture are both possible. All other measured intervals in this check
+had consecutive numbers. Median 4K CPU increased in both comparisons,
+though the five-second ranges overlapped. VLC and mpv still used less
+CPU on every measured video workload in the four-player comparison.
+
+### Window updates and recovery
+
+We counted XDamage notifications in 30 separate launches, three per
+build and workload. A notification can combine several writes. After
+1.65 seconds to settle, both builds produced a median ten changes per
+ten seconds while idle and while paused. Every pause held one picture.
+The new build used 5.3% CPU during the settled pause versus 4.3% before.
+This differs from the main sample, which started soon after the pause.
+
+During FLAC playback the median rate fell from 8.9 to 4.9 updates per
+second. With H.264 it went from 30.1 to 29.8 at 30 fps and stayed at
+59.7 at 60 fps. CPU during these separate H.264 checks varied widely.
+At 30 fps the median rose from 61.2% to 75.1%, and at 60 fps it rose
+from 127.3% to 138.1%. These results do not establish a general video
+CPU improvement.
+
+The new build restored the paused picture in all three trials. Median
+time was 26 ms after exposure, 232 ms across unmap and remap including
+220 ms deliberately hidden, and 16 ms after restoring the window size.
+After a focus change, a paused seek took 116 ms and resume took 41 ms.
+
+### Local checks for these changes
+
+The debug and release suites each passed 1,100 tests with 33 ignored by
+default. Eight isolated playback tests passed separately. The two builds
+matched across 128 decoder comparisons and all 810 pictures in the
+ordered comparison of six clips. The local media tests passed 353 codec
+cases, 111 lossless comparisons, 100 repairs and 30 quick starts.
+There were no faults in 3,000 damaged-file trials.
+
+We repeated tests affected by host limits, including regenerating
+incomplete media in a larger temporary directory. All 16 playback
+stress cases, including 4K60 HEVC, passed together with the standard
+fixture settings on the final run. The benchmark clips were unchanged.
+Playback synchronization, network, partial files, desktop interaction,
+188 Python tests, the code map, API docs, formatting, Clippy and source
+checks passed.
+
+Windows x64 and Linux ARM64 received compile checks only. The measurements
+do not cover physical displays or hardware decoding. Native Windows,
+Docker packaging, private D-Bus, the extended WMA trace suite, long
+soak tests and LLVM coverage were outside this run.

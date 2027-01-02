@@ -45,6 +45,7 @@ fn dummy_window() {
     let mut test = Window { driver, c, p, font };
     test.step(true);
     test.step(false);
+    test.wake_order();
     test.window_events();
     test.input_and_timers();
     test.playback();
@@ -76,6 +77,33 @@ impl Window<'_> {
         // Input is polled after the draw decision. Only the next pass paints.
         self.step(false);
         self.step(true);
+    }
+
+    fn wake_order(&mut self) {
+        let events = self.driver.ctx.event().unwrap();
+        for x in [12, 23] {
+            events
+                .push_event(Event::Window {
+                    timestamp: 0,
+                    window_id: self.c.window().id(),
+                    win_event: WindowEvent::Moved(x, 0),
+                })
+                .unwrap();
+        }
+        let wait = pacing::budget(&self.p, true);
+        assert!(wait >= Duration::from_millis(80));
+        let batch = modal::collect(&mut self.driver.events, wait, &mut || {});
+        let moves: Vec<_> = batch
+            .iter()
+            .filter_map(|event| match event {
+                Event::Window {
+                    win_event: WindowEvent::Moved(x, _),
+                    ..
+                } => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [12, 23]);
     }
 
     fn window_events(&mut self) {
@@ -144,7 +172,7 @@ impl Window<'_> {
             self.p.wait_ready();
             std::thread::yield_now();
         }
-        self.p.go_on(1.);
+        self.check_retained_controls();
         assert_eq!(self.shown(), Some(1));
         self.step(true);
         self.p.key(K::Space);
@@ -156,6 +184,49 @@ impl Window<'_> {
         self.step(true);
         assert_eq!(self.shown(), Some(2));
         self.step(false);
+    }
+
+    fn check_retained_controls(&mut self) {
+        use sdl2::pixels::PixelFormatEnum::RGB24;
+        let header = sdl2::rect::Rect::new(0, 0, 900, 54);
+        let film = self.p.ui.film.unwrap();
+        let controls = self.c.read_pixels(header, RGB24).unwrap();
+        let previous = self.c.read_pixels(film, RGB24).unwrap();
+        let targets = self.p.ui.buttons.len();
+        assert!(targets > 0);
+        self.p.go_on(1.);
+        assert!(self.partial());
+        assert_eq!(targets, self.p.ui.buttons.len());
+        assert!(controls == self.c.read_pixels(header, RGB24).unwrap());
+        assert!(previous != self.c.read_pixels(film, RGB24).unwrap());
+        self.check_cinema_overlay();
+        self.p.ui.film = None;
+        assert!(!self.partial());
+    }
+
+    fn check_cinema_overlay(&mut self) {
+        let old = (self.p.ui.layout, self.p.ui.collapsed);
+        self.p.ui.layout = Layout::Cinema;
+        self.p.ui.collapsed = false;
+        view::present(
+            &mut self.driver.surface,
+            &mut self.c,
+            &self.font,
+            &mut self.p,
+        )
+        .unwrap();
+        assert!(!self.partial());
+        (self.p.ui.layout, self.p.ui.collapsed) = old;
+    }
+
+    fn partial(&mut self) -> bool {
+        view::picture_only(
+            &mut self.driver.surface,
+            (&mut self.c, &self.font),
+            &mut self.p,
+            &self.driver.events,
+        )
+        .unwrap()
     }
 
     fn shown(&self) -> Option<usize> {

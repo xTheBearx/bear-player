@@ -7,6 +7,9 @@
 | Launch the player or open a queue item | `src/main.rs` in `main` and `Player::start` |
 | Handle focus changes, Alt+Tab, drops or keys | `src/desktop/events.rs` in `run` and `handle` |
 | Schedule presentation and smooth the audio clock | `src/desktop/events/pacing.rs`, `src/desktop/events/driver.rs`, `src/main/transport.rs` and `src/output.rs` |
+| Update only the film surface | `src/desktop/view/present.rs` in `picture_only` and `src/desktop/events/redraw.rs` |
+| Open and retire audio queues | `src/output.rs`, `src/main/transport.rs` and `src/main/devices.rs` |
+| Reuse a retired worker picture | `src/engine/pictures.rs`, `src/engine/isolated/wire.rs` and `src/engine/isolated/tests.rs` |
 | Check idle and paused redraws | `src/desktop/events/redraw.rs`, `src/desktop/events/driver/redraw_tests.rs` and `src/ui_type/cache.rs` |
 | Reduce pictures in the software renderer | `src/main/video.rs`, `src/desktop/view/stage.rs`, `src/color/scaled.rs` and `src/desktop/view/seek.rs` |
 | Request block data for a paused frame | `src/movie.rs`, `src/engine/isolated/wire.rs`, `src/engine/isolated/process_tests.rs` and `src/main/tests.rs` |
@@ -223,6 +226,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/avc/hardware.rs`](../src/avc/hardware.rs) | Description of pictures for decoding by a graphics card. |
 | [`src/avc/header/tests.rs`](../src/avc/header/tests.rs) | Exercise exact header order and reader boundaries independently of pixels. |
 | [`src/avc/header.rs`](../src/avc/header.rs) | Slice headers, ITU-T H.264 section 7.3.3. |
+| [`src/avc/inter/tests.rs`](../src/avc/inter/tests.rs) | Compare inter prediction with literal interpolation and field samples. |
 | [`src/avc/inter.rs`](../src/avc/inter.rs) | Fractional sample interpolation and weighting, ITU-T H.264 section 8.4.2. |
 | [`src/avc/intra.rs`](../src/avc/intra.rs) | Intra prediction, ITU-T H.264 section 8.3. |
 | [`src/avc/mod.rs`](../src/avc/mod.rs) | ITU-T H.264 video. |
@@ -934,6 +938,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/vp9/block/motion.rs`](../src/vp9/block/motion.rs) | Decode inter modes, interpolation filters and motion vector differences. |
 | [`src/vp9/block/references.rs`](../src/vp9/block/references.rs) | Choose references and the probability context for single or compound prediction. |
 | [`src/vp9/block.rs`](../src/vp9/block.rs) | Tiles, partitions and block modes (sections 6.4 and 9.3). |
+| [`src/vp9/deblock/tests.rs`](../src/vp9/deblock/tests.rs) | Compare scalar and lane filters on flat and changing boundaries. |
 | [`src/vp9/deblock.rs`](../src/vp9/deblock.rs) | Loop filter (section 8.8). |
 | [`src/vp9/decode.rs`](../src/vp9/decode.rs) | Schedule VP9 tile parsing, probability adaptation, row publication and reconstruction. |
 | [`src/vp9/hardware.rs`](../src/vp9/hardware.rs) | Description of frames for decoding by a graphics card. |

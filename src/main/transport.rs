@@ -106,6 +106,11 @@ impl Player {
             }
             return false;
         }
+        let Some(m) = &self.media else { return true };
+        if !m.source.audio {
+            self.audio.retire();
+            return true;
+        }
         if self.audio.asleep() && !self.connect() {
             self.audio.hush()
         }

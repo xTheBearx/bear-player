@@ -52,7 +52,11 @@ impl Visible {
     fn interval(&self, spectrum: bool) -> Duration {
         if self.playing && spectrum {
             METER
-        } else if self.playing || self.progress || self.waiting || self.menu.is_some() {
+        } else if self.progress || self.waiting || self.menu.is_some() {
+            PROGRESS
+        } else if self.playing && self.frame.is_none() {
+            Duration::from_millis(200)
+        } else if self.playing {
             PROGRESS
         } else {
             BACKGROUND
@@ -66,6 +70,8 @@ pub(super) struct Redraw {
     invalid: bool,
     message: String,
     slide: Option<Instant>,
+    controls: Option<Instant>,
+    pub picture_only: bool,
 }
 
 impl Redraw {
@@ -90,10 +96,34 @@ impl Redraw {
         if !self.due(state, now, interval, animate) && self.message == p.msg {
             return false;
         }
+        self.picture_only =
+            !animate && self.message == p.msg && self.frame_alone(state, now) && retain_controls(p);
+        if !self.picture_only {
+            self.controls = Some(now);
+        }
         self.message.clone_from(&p.msg);
         self.last = Some((state, now));
         self.invalid = false;
         true
+    }
+
+    fn frame_alone(&self, state: Visible, now: Instant) -> bool {
+        let Some((mut previous, _)) = self.last else {
+            return false;
+        };
+        if self.invalid || previous.frame.is_none() || previous.frame == state.frame {
+            return false;
+        }
+        previous.frame = state.frame;
+        state == previous
+            && state.playing
+            && state.frame.is_some()
+            && !state.progress
+            && !state.waiting
+            && !state.loud
+            && self
+                .controls
+                .is_some_and(|t| now.saturating_duration_since(t) < PROGRESS)
     }
 
     fn due(&self, state: Visible, now: Instant, interval: Duration, active: bool) -> bool {
@@ -103,6 +133,20 @@ impl Redraw {
                 old != state || now.saturating_duration_since(when) >= interval
             })
     }
+}
+
+fn retain_controls(p: &Player) -> bool {
+    let ui = &p.ui;
+    ui.software
+        && !ui.full
+        && !ui.hidden
+        && !ui.facts
+        && !p.is_still()
+        && ui.menu.is_none()
+        && ui.capture.tile.is_none()
+        && !ui.tooltip.visible
+        && !ui.compare.active()
+        && ui.focused_control().is_none()
 }
 
 #[cfg(test)]
@@ -134,6 +178,35 @@ mod tests {
         changed(|s| s.menu = Some(Menu::Main));
         draws.invalidate();
         assert!(draws.due(old, tick, BACKGROUND, false));
+    }
+
+    #[test]
+    fn picture_cache_expires_even_when_frames_arrive_continuously() {
+        let t = Instant::now();
+        let first = Visible {
+            playing: true,
+            frame: Some(0),
+            ..Default::default()
+        };
+        let mut cache = Redraw {
+            controls: Some(t),
+            last: Some((first, t)),
+            ..Default::default()
+        };
+        let next = Visible {
+            frame: Some(1),
+            ..first
+        };
+        assert!(cache.frame_alone(next, t + METER));
+        assert!(!cache.frame_alone(next, t + PROGRESS));
+        let mut changed = next;
+        changed.volume = 0.4;
+        assert!(!cache.frame_alone(changed, t));
+        changed = next;
+        changed.generation = 2;
+        assert!(!cache.frame_alone(changed, t));
+        cache.invalidate();
+        assert!(!cache.frame_alone(next, t));
     }
 
     #[test]

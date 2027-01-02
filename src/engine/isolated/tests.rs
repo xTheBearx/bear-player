@@ -25,7 +25,7 @@ const ONE: Option<Layout> = Some(Layout {
 fn rejects_incomplete_or_oversized_worker_messages() {
     for n in [0, 2, 5, u32::MAX] {
         let data = n.to_le_bytes();
-        assert!(part(&mut &data[..], ONE, Card::Nothing).is_err());
+        assert!(part(&mut &data[..], ONE, Card::Nothing, &Default::default()).is_err());
     }
     let mut data = Vec::new();
     let chunk = Chunk {
@@ -40,16 +40,49 @@ fn rejects_incomplete_or_oversized_worker_messages() {
         last: true,
     };
     send_part(&mut data, chunk, None).unwrap();
-    assert!(part(&mut data.as_slice(), ONE, Card::Nothing).is_err());
+    assert!(
+        part(
+            &mut data.as_slice(),
+            ONE,
+            Card::Nothing,
+            &Default::default()
+        )
+        .is_err()
+    );
 }
 /// A picture of 2×2 pixels, 8 bits and 4:2:0 as BT.709.
 const PLANES: [u8; 14] = [16, 90, 160, 235, 100, 140, 8, 1, 0, 1, 1, 1, 0, 0];
+#[test]
+fn reused_frames_are_overwritten_and_validated_like_fresh_allocations() {
+    for data in [&[8; 12][..], &PLANES] {
+        let mut message = vec![];
+        write_bytes(&mut message, data, MAX_PICTURE).unwrap();
+        let spare = vec![253; data.len()];
+        let address = spare.as_ptr();
+        let read =
+            |buffer: &[u8], card, pixels| read_picture(&mut &buffer[..], (2, 2), card, pixels);
+        let (pixels, _) = read(&message, Card::Any, spare).unwrap();
+        assert_eq!(pixels.as_ptr(), address);
+        assert_eq!(pixels, data);
+        let short = &message[..message.len() - 1];
+        assert!(read(short, Card::Any, pixels).is_err());
+        if data == PLANES {
+            assert!(read(&message, Card::Nothing, data.to_vec()).is_err());
+            message[4 + 6] = 0;
+            assert!(read(&message, Card::Any, data.to_vec()).is_err());
+        }
+    }
+    let mut large = vec![];
+    write_bytes(&mut large, &[0; 90], MAX_PICTURE).unwrap();
+    assert!(read_picture(&mut large.as_slice(), (2, 2), Card::Any, vec![1; 90]).is_err());
+}
+
 #[test]
 fn colours_come_only_as_the_card_takes_them() {
     let read = |picture: &[u8], card| {
         let mut data = Vec::new();
         write_bytes(&mut data, picture, MAX_PICTURE).unwrap();
-        read_picture(&mut data.as_slice(), (2, 2), card)
+        read_picture(&mut data.as_slice(), (2, 2), card, Vec::new())
     };
     let deep = |depth: u8| {
         let mut data = vec![3; 12];
@@ -146,7 +179,7 @@ fn playback_data_roundtrip() {
     let info = frame_info();
     let c = playback_chunk(info);
     send_part(&mut b, c, None).unwrap();
-    let c = part(&mut b.as_slice(), ONE, Card::Nothing)
+    let c = part(&mut b.as_slice(), ONE, Card::Nothing, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(c.pcm, [[0.25, -0.9], [0.5, 0.5]]);
@@ -288,7 +321,7 @@ fn borrowed_video_uses_the_same_wire_format() {
     send_part(&mut owned, message(rgb.to_vec()), None).unwrap();
     send_part(&mut borrowed, message(vec![]), Some(&rgb)).unwrap();
     assert_eq!(borrowed, owned);
-    let frame = part(&mut &borrowed[..], ONE, Card::Nothing)
+    let frame = part(&mut &borrowed[..], ONE, Card::Nothing, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(frame.image.unwrap().pixels, rgb);

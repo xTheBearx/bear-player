@@ -32,11 +32,7 @@ pub(super) fn startup(p: &mut Player) -> bool {
 fn configure(p: &mut Player, portable: bool) {
     let old;
     (p.ui.history, old) = History::read(portable);
-    // The default device stays if it does not take that many.
-    let channels = p.ui.history.channels;
-    if channels != p.audio.wanted() {
-        let _ = p.audio.switch(None, channels);
-    }
+    p.audio.prefer(p.ui.history.channels);
     if let Some(error) = p.ui.history.problem.take() {
         p.msg = error;
     } else if old {

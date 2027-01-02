@@ -122,15 +122,7 @@ impl Playback {
         self.queue.clear();
         self.output.samples.clear();
         self.output.wide = false;
-        self.output.frames.clear();
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            self.output.direct = None;
-        }
-        self.output.planes = None;
-        self.output.photo = None;
-        self.output.shown = None;
-        self.output.info = None;
+        self.clear_pictures();
         self.end = false;
         self.failure = None;
         self.waiting = true;

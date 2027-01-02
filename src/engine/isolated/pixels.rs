@@ -111,8 +111,9 @@ pub(super) fn read_picture(
     src: &mut dyn Read,
     size: (usize, usize),
     card: Card,
+    spare: Vec<u8>,
 ) -> ResultIo<(Vec<u8>, Option<Planes>)> {
-    let pixels = bytes(src, largest(size.0 * size.1))?;
+    let pixels = super::wire::bytes_reusing(src, largest(size.0 * size.1), spare)?;
     let planes = planes(&pixels, size).map_err(|_| bad())?;
     if planes.is_some_and(|p| !p.fits(card)) {
         return Err(bad());

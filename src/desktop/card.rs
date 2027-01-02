@@ -210,7 +210,7 @@ impl Card {
     }
 }
 /// Let SDL finish what it has collected.
-fn flush(c: &WindowCanvas) -> Result<(), String> {
+pub(super) fn flush(c: &WindowCanvas) -> Result<(), String> {
     // SAFETY: the canvas owns a valid renderer.
     match unsafe { sys::SDL_RenderFlush(c.raw()) } {
         0 => Ok(()),

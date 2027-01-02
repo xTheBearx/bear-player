@@ -27,6 +27,29 @@ macro_rules! vectorized {
 }
 pub(crate) use vectorized;
 
+/// Bit i marks a nonzero byte at position i, including values above 127.
+#[inline]
+pub(crate) fn nonzero_bytes(bytes: &[u8; 16]) -> u16 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is part of x86-64 and the array contains all 16 bytes.
+        unsafe {
+            let v = _mm_loadu_si128(bytes.as_ptr().cast());
+            let zero = _mm_cmpeq_epi8(v, _mm_setzero_si128());
+            !(_mm_movemask_epi8(zero) as u16)
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut mask = 0;
+        for (i, &v) in bytes.iter().enumerate() {
+            mask |= ((v != 0) as u16) << i;
+        }
+        mask
+    }
+}
+
 /// Exchange rows and columns of samples by interleaving the two halves three
 /// times.
 #[inline(always)]

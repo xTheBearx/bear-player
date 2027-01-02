@@ -43,7 +43,6 @@ impl Frame {
         p.ui.film = Some(film);
         let grip = || rect(film.right(), top, SPLITTER, vh);
         p.ui.placement.grip = (side > 0).then(grip);
-        p.ui.covers.clear();
 
         Ok(())
     }

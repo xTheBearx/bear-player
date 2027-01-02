@@ -223,6 +223,10 @@ Press **A** and choose an audio track, or press **B** for the next track.
 Under **Audio → Crossfade**, choose 1, 3 or 5 seconds to blend tracks
 or **0 s** to turn crossfading off.
 
+Bear Player opens the sound device when a track needs it. You can view
+photos and play silent videos without keeping an audio queue running.
+Pausing keeps the device ready for a quick resume for up to 30 seconds.
+
 Choose **Audio → Output and channels** to switch speakers or headphones.
 Films with surround sound play each channel from its own speaker if the
 device has 5.1 or 7.1 speakers, and as a stereo mix otherwise. Stereo sound

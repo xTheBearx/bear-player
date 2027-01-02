@@ -122,3 +122,16 @@ the current picture when needed, including while paused. Library movie
 readers continue to supply inspection data by default. Require the
 [redraw checks](PLAYBACK-PERFORMANCE.md#pre-release-redraw-checks) before
 creating a release tag.
+
+## 2027-01-01 · Retained controls and reusable pictures
+
+Keep the SDL event thread responsible for the window, including partial
+software updates and input that interrupts a timed wait. Retain controls
+only while they stay outside the film and no invalidation is pending.
+Keep paused audio ready briefly and open output only on demand.
+
+Use one bounded, owned spare per isolated movie. The receiver can refill it
+only after the old frame leaves the display. Keep all worker input checks
+and the same wire format. No writable memory crosses the process boundary.
+Keep scalar codec fallbacks and compare optimized output with the prior
+build. See [playback performance](PLAYBACK-PERFORMANCE.md).

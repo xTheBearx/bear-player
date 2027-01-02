@@ -306,6 +306,34 @@ fn wide<const N: usize>(s: &mut [L; 16], old: &[L; 16], mask: L) {
         s[j] = select(mask, q, s[j]);
     }
 }
+// Narrow filtering can change only p1..q1 and uses those four samples
+// for its adjustment. The wider filters can pull in p3..q3 or p7..q7.
+// A constant line has zero adjustment and every weighted mean preserves it.
+// Accumulate the eight lanes independently inside the SIMD superblock.
+#[inline(always)]
+fn constant_lines<const N: usize>(s: &[L; 16]) -> bool {
+    let mut changes = [0; 8];
+    for row in &s[8 - N..8 + N] {
+        for k in 0..8 {
+            changes[k] |= row[k] ^ s[7][k];
+        }
+    }
+    !any(changes)
+}
+
+#[inline(always)]
+fn filter_edge(s: &mut [L; 16], size: usize, l: Limits, depth: usize) -> usize {
+    let unchanged = match size {
+        0 => constant_lines::<2>(s),
+        1 => constant_lines::<4>(s),
+        _ => constant_lines::<8>(s),
+    };
+    if unchanged {
+        return 0;
+    }
+    smooth(s, size, l, depth)
+}
+
 #[inline(always)]
 fn horizontal(
     data: &mut [u16],
@@ -321,7 +349,7 @@ fn horizontal(
             *o = *v as i16;
         }
     }
-    let n = smooth(&mut s, size, l, depth);
+    let n = filter_edge(&mut s, size, l, depth);
     for i in 8 - n..8 + n {
         let line = &mut data[at + i * stride - 8 * stride..][..8];
         for (o, v) in line.iter_mut().zip(s[i]) {
@@ -340,7 +368,7 @@ fn vertical(
     if size < 2 {
         let data = &mut data[at - 4..];
         s[4..12].copy_from_slice(&transpose(load(data, stride)));
-        if smooth(&mut s, size, l, depth) > 0 {
+        if filter_edge(&mut s, size, l, depth) > 0 {
             store(data, stride, transpose(s[4..12].try_into().unwrap()));
         }
         return;
@@ -348,7 +376,7 @@ fn vertical(
     let data = &mut data[at - 8..];
     s[..8].copy_from_slice(&transpose(load(data, stride)));
     s[8..].copy_from_slice(&transpose(load(&data[8..], stride)));
-    let n = smooth(&mut s, size, l, depth);
+    let n = filter_edge(&mut s, size, l, depth);
     store_vertical(data, stride, &s, n)
 }
 #[inline(always)]
@@ -369,54 +397,5 @@ fn store_vertical(data: &mut [u16], stride: usize, s: &[L; 16], n: usize) {
     }
 }
 
-#[test]
-fn smooth_filters_select_reach_at_each_depth() {
-    for depth in [8, 10, 12] {
-        let l = limits(0, depth)[20];
-        for (size, reach) in [(0, 2), (1, 3), (2, 7)] {
-            let mut samples = [[1i16 << (depth - 1); 8]; 16];
-            let old = samples;
-            assert_eq!(smooth(&mut samples, size, l, depth), reach);
-            assert_eq!(samples, old);
-        }
-    }
-}
-
 #[cfg(test)]
-fn check_wide<const N: usize>(old: &[L; 16], mask: L) {
-    let (first, last) = (7 - N, 8 + N);
-    let mut actual = [[-1; 8]; 16];
-    let mut want = actual;
-    wide::<N>(&mut actual, old, mask);
-    for i in first + 1..last {
-        for (k, &on) in mask.iter().enumerate() {
-            if on == 0 {
-                continue;
-            }
-            let mut sum = old[i][k] as usize;
-            for j in 0..=2 * N {
-                let at = (i + j).saturating_sub(N).clamp(first, last);
-                sum += old[at][k] as usize;
-            }
-            want[i][k] = ((sum + N + 1) / (2 * N + 2)) as i16;
-        }
-    }
-    assert_eq!(actual, want);
-}
-
-#[test]
-fn wide_filter_matches_literal_averages_and_leaves_masked_lanes_alone() {
-    for depth in [8, 10, 12] {
-        let max = (1 << depth) - 1;
-        for seed in 0..16 {
-            let samples = std::array::from_fn(|i| {
-                std::array::from_fn(|k| ((i * 301 + k * 103 + seed * 97) as i16) & max)
-            });
-            for mask in [[-1; 8], [-1, 0, -1, -1, 0, 0, -1, 0]] {
-                check_wide::<3>(&samples, mask);
-                check_wide::<7>(&samples, mask);
-            }
-        }
-        check_wide::<7>(&[[max; 8]; 16], [-1; 8]);
-    }
-}
+mod tests;

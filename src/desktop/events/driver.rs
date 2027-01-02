@@ -83,15 +83,9 @@ impl<'a> Driver<'a> {
         p.update_menu(cycle);
         let budget = self.advance(p);
         self.paint_if_due(p, c, f)?;
-        let events = self.poll_sdl(p, c, f);
-        if !self.pump(p, c, events, typing)? {
-            return Ok(false);
-        }
         let remaining = budget.saturating_sub(self.timing.last.elapsed());
-        if !remaining.is_zero() {
-            std::thread::sleep(remaining);
-        }
-        Ok(true)
+        let events = self.poll_sdl(p, c, f, remaining);
+        self.pump(p, c, events, typing)
     }
 
     fn paint_if_due(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {
@@ -112,12 +106,21 @@ impl<'a> Driver<'a> {
         // selection and the draw would add one entire event-loop interval.
         p.ui.health.pulse("playback");
         self.timing.advance(p, &self.ctx);
-        let quiet = self.timing.activity.elapsed() > Duration::from_millis(300);
+        let quiet = self.timing.activity.elapsed() >= look::tokens::DELAY + look::tokens::SLIDE;
         pacing::budget(p, quiet)
     }
 
     fn draw(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {
         p.ui.health.pulse("drawing");
+        if self.redraw.picture_only
+            && view::picture_only(&mut self.surface, (c, f), p, &self.events).unwrap_or(false)
+        {
+            #[cfg(test)]
+            {
+                self.presentations += 1;
+            }
+            return Ok(());
+        }
         if let Err(e) = view::present(&mut self.surface, c, f, p) {
             // A desktop lock may invalidate the renderer. Retry after the
             // next event batch only if this window previously drew a frame.
@@ -137,9 +140,9 @@ impl<'a> Driver<'a> {
         Ok(())
     }
 
-    fn poll_sdl(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Batch {
+    fn poll_sdl(&mut self, p: &mut Player, c: &mut Canvas, f: &Font, wait: Duration) -> Batch {
         p.ui.health.pulse("events");
-        let list = modal::collect(&mut self.events, &mut || {
+        let list = modal::collect(&mut self.events, wait, &mut || {
             p.ui.health.pulse("window move");
             let now = Instant::now();
             p.go_on((now - self.timing.last).as_secs_f64().min(0.1));

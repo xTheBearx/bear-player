@@ -171,6 +171,37 @@ fn hide_controls(ui: &Desktop) -> bool {
     ui.hidden && !ui.menu.is_some_and(modal)
 }
 
+// SDL2's software renderer draws into the window surface. Keep its controls
+// and hit targets intact between progress ticks. Accelerated swap chains
+// cannot promise that the last back buffer is still available.
+pub(in crate::desktop) fn picture_only(
+    surface: &mut Surface,
+    (c, f): (&mut WindowCanvas, &Font),
+    p: &mut Player,
+    events: &sdl2::EventPump,
+) -> Result<bool, String> {
+    let size = zoom::size(c)?;
+    let frame = Frame::layout(&p.ui, size);
+    let film = rect(0, frame.top, size.0 - frame.side, frame.vh);
+    // The expanded Cinema queue sits on top of the video, unlike the
+    // separate side and bottom panels in Split and Compact layouts.
+    let overlay = frame.show && !frame.compact && frame.side == 0;
+    if overlay || p.ui.film != Some(film) || c.info().name != "software" {
+        return Ok(false);
+    }
+    // Clear letterboxing and the last caption, never the entire canvas.
+    let area = zoom::area(film);
+    c.set_draw_color(BG);
+    c.fill_rect(area)?;
+    frame.draw_film(surface, (c, f, palette(&p.ui)), p)?;
+    card::flush(c)?;
+    let updated = c
+        .window()
+        .surface(events)
+        .and_then(|s| s.update_window_rects(&[area]));
+    Ok(updated.is_ok())
+}
+
 pub(in crate::desktop) fn present(
     surface: &mut Surface,
     c: &mut WindowCanvas,
@@ -190,6 +221,7 @@ pub(in crate::desktop) fn present(
     let theme = palette(ui);
 
     let frame = Frame::layout(ui, (w, h));
+    p.ui.covers.clear();
     frame.draw_film(surface, (c, f, theme), p)?;
     if p.ui.gallery.active() {
         p.gallery_draw(c, f);

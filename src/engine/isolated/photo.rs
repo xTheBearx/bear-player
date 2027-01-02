@@ -94,12 +94,13 @@ impl Layout {
         src: &mut dyn Read,
         card: Card,
         (index, field, inspector): ImageHeader,
+        spare: Vec<u8>,
     ) -> ResultIo<Image> {
         if index > i64::MAX as usize || field.is_some_and(|x| x > 1) {
             return Err(bad());
         }
         let info = inspector.map(|item| item.read(src)).transpose()?;
-        let (pixels, planes) = read_picture(src, self.size, card)?;
+        let (pixels, planes) = read_picture(src, self.size, card, spare)?;
         if planes.is_some() && self.depth.is_some() {
             return Err(bad());
         }

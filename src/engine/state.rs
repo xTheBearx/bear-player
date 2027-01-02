@@ -30,6 +30,8 @@ pub(super) struct Request {
 /// What a player wants of the graphics card, and what it got.
 #[derive(Default)]
 pub(super) struct Wish {
+    /// One retired picture, never the one being displayed. Parent process only.
+    pub(super) spare: Vec<u8>,
     /// The colours that it converts.
     pub(super) card: Card,
     pub(super) decode: bool,

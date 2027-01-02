@@ -12,7 +12,10 @@ fn transport() {
     let ctx = sdl2::init().unwrap();
 
     let mut p = player(&ctx);
+    assert!(p.audio.asleep() && p.audio.system().is_none());
     basic_transport(&mut p);
+    assert!(p.audio.asleep() && p.audio.system().is_none());
+    assert!(p.audio.devices().is_some() && p.audio.asleep());
     drain_video_backlog(&mut p);
     step_and_loop(&mut p);
     restart_after_scrub(&mut p);

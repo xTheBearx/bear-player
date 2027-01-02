@@ -147,16 +147,25 @@ fn send_pcm(out: &mut dyn Write, pcm: &Pcm) -> ResultIo<()> {
     out.flush()
 }
 /// Every part uses the layout declared when opening the file.
-pub(super) fn part(r: &mut dyn Read, pic: Option<Layout>, card: Card) -> ResultIo<Output> {
+pub(super) fn part(
+    r: &mut dyn Read,
+    pic: Option<Layout>,
+    card: Card,
+    wish: &std::sync::Mutex<crate::engine::Wish>,
+) -> ResultIo<Output> {
     let header: Result<Part, String> = read_json(r, MAX_INFO)?;
     let h = match header {
         Ok(h) => h,
         Err(e) => return Ok(Err(e.into())),
     };
     let known = h.news.map(|news| read_news(news, r)).transpose()?;
-    let image = match h.image {
-        Some(header) => Some(pic.ok_or_else(bad)?.image(r, card, header)?),
-        None => None,
+    let image = if let Some(header) = h.image {
+        let layout = pic.ok_or_else(bad)?;
+        // Release the lock before reading from a possibly blocked worker.
+        let spare = std::mem::take(&mut wish.lock().unwrap().spare);
+        Some(layout.image(r, card, header, spare)?)
+    } else {
+        None
     };
     let pcm = read_pcm(r, image.is_none() && !h.last)?;
     Ok(Ok(Chunk {

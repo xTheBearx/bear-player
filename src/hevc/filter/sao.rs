@@ -39,20 +39,7 @@ impl<'a> Samples<'a> {
     }
 
     fn band(&mut self, block: &Block, sao: Sao) {
-        let (x0, y0) = block.start;
-        let width = block.size.0;
-        let mut table = [0i32; 32];
-        for i in 0..4 {
-            table[(sao.start as usize + i) % 32] = sao.offset[i] as i32
-        }
-        let shift = block.depth - 5;
-        for y in block.lines.clone() {
-            let at = (y0 + y - self.first) * self.stride + x0;
-            let from = &self.source[(y0 + y - self.top) * self.stride + x0..][..width];
-            for (o, &v) in self.out[at..at + width].iter_mut().zip(from) {
-                *o = (v as i32 + table[(v >> shift) as usize & 31]).clamp(0, block.max()) as u16
-            }
-        }
+        band_rows(self, block, sao);
     }
 
     fn edge(&mut self, block: &Block, sao: Sao, open: [[bool; 3]; 3]) {
@@ -86,6 +73,31 @@ impl<'a> Samples<'a> {
                     self.out[(y - self.first) * self.stride + x..][..w]
                         .copy_from_slice(&self.source[(y - self.top) * self.stride + x..][..w])
                 }
+            }
+        }
+    }
+}
+
+// Dispatch once for the block. Four comparisons give independent lanes
+// instead of indexing a table by each pixel. The low five bits also handle
+// a run of bands that crosses from 31 back to zero.
+wide! {
+    fn band_rows(samples: &mut Samples, block: &Block, sao: Sao) {
+        let (x0, y0) = block.start;
+        let width = block.size.0;
+        let shift = block.depth - 5;
+        let max = block.max() as u16;
+        let [a, b, c, d] = sao.offset;
+        for y in block.lines.clone() {
+            let at = (y0 + y - samples.first) * samples.stride + x0;
+            let start = (y0 + y - samples.top) * samples.stride + x0;
+            let from = &samples.source[start..][..width];
+            let to = &mut samples.out[at..][..width];
+            for (o, &v) in to.iter_mut().zip(from) {
+                let index = (v >> shift).wrapping_sub(u16::from(sao.start)) & 31;
+                let pick = |n, offset| if index == n { offset } else { 0 };
+                let add = pick(0, a) | pick(1, b) | pick(2, c) | pick(3, d);
+                *o = v.saturating_add_signed(add).min(max);
             }
         }
     }
@@ -158,4 +170,60 @@ fn bands_wrap_at_31_and_clip_at_ten_bit_limits_with_independent_origins() {
     };
     Samples::new((&source, 1), (&mut out, 2), 4).band(&block, sao);
     assert_eq!(out, [0, 27, 997, 1023]);
+}
+
+#[test]
+fn band_lanes_match_scalar_for_wrapping_depths_and_unaligned_tails() {
+    for depth in [8, 10, 12, 14, 16] {
+        for width in [1, 7, 8, 15, 16, 17, 32, 63, 64] {
+            check_bands(depth, width);
+        }
+    }
+}
+
+#[cfg(test)]
+fn check_bands(depth: usize, width: usize) {
+    let max = (1usize << depth) - 1;
+    let stride = width + 5;
+    let block = Block {
+        start: (3, 5),
+        size: (width, 3),
+        depth,
+        lines: 1..3,
+    };
+    let mut source: Vec<_> = (0..stride * 4)
+        .map(|i| (((i * 29) << (depth - 5)) & max) as u16)
+        .collect();
+    source[stride * 2 + 3] = 0;
+    source[stride * 3 + 3] = max as u16;
+    for start in 0..32 {
+        let sao = Sao {
+            kind: 1,
+            start,
+            offset: [-7, 5, -4, 12],
+        };
+        let mut out = vec![75; stride * 3];
+        let mut want = out.clone();
+        reference_band(&source, &mut want, &block, sao);
+        Samples::new((&source, 4), (&mut out, 5), stride).band(&block, sao);
+        assert_eq!(out, want, "depth {depth}, width {width}, start {start}");
+    }
+}
+
+#[cfg(test)]
+fn reference_band(source: &[u16], want: &mut [u16], block: &Block, sao: Sao) {
+    let (width, depth, start) = (block.size.0, block.depth, sao.start);
+    let stride = width + 5;
+    let max = block.max();
+    let mut table = [0i32; 32];
+    for (i, value) in sao.offset.iter().enumerate() {
+        table[(start as usize + i) % 32] = i32::from(*value);
+    }
+    for y in 1..3 {
+        for x in 3..3 + width {
+            let v = source[(y + 1) * stride + x] as usize;
+            let add = table[v >> (depth - 5)];
+            want[y * stride + x] = (v as i32 + add).clamp(0, max) as u16;
+        }
+    }
 }

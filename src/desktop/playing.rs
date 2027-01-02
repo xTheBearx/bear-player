@@ -25,7 +25,7 @@ impl Player {
     // displayed even when a hotplug notification precedes it in the batch.
     pub(super) fn refresh_devices(&mut self) {
         self.ui.output_devices.clear();
-        if let Some(system) = self.audio.system() {
+        if let Some(system) = self.audio.devices() {
             for i in 0..system.num_audio_playback_devices().unwrap_or(0) {
                 if let Ok(name) = system.audio_playback_device_name(i) {
                     self.ui.output_devices.push(name)

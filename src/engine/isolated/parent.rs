@@ -148,7 +148,7 @@ impl Relay {
         self.session.request(limit, &self.stop, |w, r| {
             write_json(w, &pull, 1024)?;
             w.flush()?;
-            part(r, self.layout, card)
+            part(r, self.layout, card, &self.wish)
         })
     }
     /// Keep asking for metadata while the paused player is not reading chunks.

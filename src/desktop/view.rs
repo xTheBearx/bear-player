@@ -34,7 +34,7 @@ mod style;
 mod tabs;
 pub(super) mod tooltip;
 mod transitions;
-pub(super) use present::present;
+pub(super) use present::{picture_only, present};
 use stage::stage;
 /// Size of ordinary text.
 const TEXT: f32 = look::tokens::BODY;
