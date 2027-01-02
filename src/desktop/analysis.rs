@@ -3,14 +3,14 @@ use super::*;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
 };
-use std::thread::JoinHandle;
 mod meter;
 use meter::{Bin, HZ};
 
 #[derive(Default)]
 pub(crate) struct Analysis {
-    work: Option<JoinHandle<Result<Vec<Bin>, String>>>,
+    work: Option<Receiver<Result<Vec<Bin>, String>>>,
     cancel: Arc<AtomicBool>,
     track: usize,
     bins: Vec<Bin>,
@@ -148,10 +148,9 @@ impl Player {
             a.reset();
             a.track = self.ui.audio_index;
         }
-        if a.work.as_ref().is_none_or(|v| !v.is_finished()) {
+        let Some(value) = job::take(&mut a.work) else {
             return;
-        }
-        let value = a.work.take().unwrap().join();
+        };
         if a.cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -209,7 +208,7 @@ impl Player {
         let track = self.ui.audio_index;
         a.track = track;
         let task = move || meter::scan(path, track, stop);
-        a.work = std::thread::Builder::new().spawn(task).ok();
+        a.work = job::spawn("waveform", task).ok();
         self.msg = if a.work.is_some() {
             "Analyzing timeline…"
         } else {

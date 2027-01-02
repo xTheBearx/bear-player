@@ -50,7 +50,7 @@ fn phase(label: &str) -> &'static str {
         "starting" => "starting",
         "background tasks" => "background tasks",
         "drawing" => "drawing",
-        "events" => "events",
+        "events" | "waiting for events" | "event delivery" => "events",
         "window move" => "window move",
         "playback" => "playback",
         _ => "other",
@@ -231,6 +231,12 @@ mod tests {
         let read = |name| fs::read(dir.path().join(name)).unwrap();
         assert_eq!(read(CURRENT), vec![b'c'; LIMIT as usize]);
         assert_eq!(read(PREVIOUS), vec![b'b'; LIMIT as usize]);
+    }
+
+    #[test]
+    fn both_sides_of_an_event_wait_use_the_public_event_category() {
+        assert_eq!(phase("waiting for events"), "events");
+        assert_eq!(phase("event delivery"), "events");
     }
 
     #[test]

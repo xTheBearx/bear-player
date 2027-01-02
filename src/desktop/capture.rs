@@ -3,8 +3,10 @@
 use super::*;
 use std::{
     path::Path,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc::{Receiver, TryRecvError},
 };
+const PREVIEW_DELAY: Duration = Duration::from_millis(180);
+
 pub struct Tile {
     pub data: Vec<u8>,
     pub time: f64,
@@ -186,6 +188,14 @@ pub(super) struct Capture {
     requested: Option<(usize, Instant)>,
 }
 impl Capture {
+    pub(super) fn deadline(&self) -> Option<Duration> {
+        let (index, since) = self.requested?;
+        if self.preview.is_some() || self.tile.is_some() || self.failed == Some(index) {
+            return None;
+        }
+        Some(PREVIEW_DELAY.saturating_sub(since.elapsed()))
+    }
+
     pub fn clear_preview(&mut self) {
         self.tile = None;
         self.preview = None;
@@ -201,7 +211,8 @@ impl Capture {
         match pending.result.try_recv() {
             Ok(Ok(tile)) => {
                 if tile.time == t {
-                    self.tile = Some(tile)
+                    self.tile = Some(tile);
+                    crate::wake::invalidate();
                 }
                 self.preview = None
             }
@@ -262,29 +273,23 @@ impl Player {
             return;
         };
         let path = self.list[self.idx].clone();
-        let (tx, rx) = mpsc::channel();
-        self.ui.capture.export = Some(rx);
-        let job = export_job(self, m, contact);
-        self.msg = "Saving PNG…".into();
-        std::thread::spawn(move || {
-            let _ = tx.send(job(&path));
-        });
+        let save = export_job(self, m, contact);
+        match job::spawn("PNG export", move || save(&path)) {
+            Ok(rx) => {
+                self.ui.capture.export = Some(rx);
+                self.msg = "Saving PNG…".into();
+            }
+            Err(e) => self.msg = format!("PNG export failed · {e}"),
+        }
     }
 
     fn poll_export(&mut self) {
-        let cap = &mut self.ui.capture;
-        if let Some(rx) = &cap.export {
-            match rx.try_recv() {
-                Ok(res) => {
-                    self.msg = res.unwrap_or_else(|e| format!("PNG export failed · {e}"));
-                    cap.export = None
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.msg = "Export interrupted".into();
-                    cap.export = None
-                }
-                _ => (),
-            }
+        if let Some(result) = job::take(&mut self.ui.capture.export) {
+            self.msg = match result {
+                Ok(Ok(path)) => path,
+                Ok(Err(e)) => format!("PNG export failed · {e}"),
+                Err(_) => "Export interrupted".into(),
+            };
         }
     }
     fn preview_position(&self, w: i32, h: i32) -> Option<f64> {
@@ -336,24 +341,16 @@ impl Player {
         if !cap.poll_preview(index, t, &mut self.msg) {
             return;
         }
-        if cap.tile.is_some()
-            || cap.failed == Some(index)
-            || cap
-                .requested
-                .is_none_or(|(_, a)| a.elapsed() < Duration::from_millis(180))
-        {
-            return;
+        if cap.deadline() == Some(Duration::ZERO) {
+            self.request_strip(index, t, w);
         }
-        self.request_strip(index, t, w);
     }
 
     fn request_strip(&mut self, index: usize, t: f64, w: i32) {
         let cap = &mut self.ui.capture;
         let path = self.list[self.idx].clone();
-        let (tx, rx) = mpsc::channel();
-        cap.preview = Some(Pending { index, result: rx });
-        std::thread::spawn(move || {
-            let result = Preview::open(&path).and_then(|mut media| {
+        let task = job::spawn("seek preview", move || {
+            Preview::open(&path).and_then(|mut media| {
                 let data = tile(&mut media, t, 224, 126)?;
                 let sides = if w >= 520 {
                     neighbours(&mut media, t)
@@ -365,9 +362,15 @@ impl Player {
                     data,
                     sides,
                 })
-            });
-            let _ = tx.send(result);
+            })
         });
+        match task {
+            Ok(result) => cap.preview = Some(Pending { index, result }),
+            Err(e) => {
+                cap.failed = Some(index);
+                self.msg = format!("Preview unavailable · {e}");
+            }
+        }
     }
 }
 fn neighbours(m: &mut Preview, t: f64) -> Option<[Vec<u8>; 2]> {
@@ -434,11 +437,34 @@ pub(super) fn thumbnail(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 #[test]
+fn preview_deadline_ends_when_the_worker_takes_over() {
+    let mut cap = Capture::default();
+    assert_eq!(cap.deadline(), None);
+    cap.requested = Some((4, Instant::now() - PREVIEW_DELAY));
+    assert_eq!(cap.deadline(), Some(Duration::ZERO));
+    let (send, result) = std::sync::mpsc::channel();
+    cap.preview = Some(Pending { index: 4, result });
+    assert_eq!(cap.deadline(), None);
+    let tile = Tile {
+        time: 1.,
+        data: vec![2],
+        sides: None,
+    };
+    send.send(Ok(tile)).unwrap();
+    assert!(cap.poll_preview(4, 1., &mut String::new()));
+    assert!(cap.preview.is_none() && cap.tile.is_some());
+    assert!(crate::wake::take_invalid());
+    assert_eq!(cap.deadline(), None);
+    cap.clear_preview();
+    assert_eq!(cap.deadline(), None);
+}
+
+#[test]
 fn stale_preview_failure_does_not_block_current_frame() {
     let mut cap = Capture::default();
     let mut message = String::new();
     for index in [3, 4] {
-        let (send, result) = mpsc::channel();
+        let (send, result) = std::sync::mpsc::channel();
         cap.preview = Some(Pending { index, result });
         assert!(!cap.poll_preview(4, 1., &mut message));
         assert!(cap.preview.is_some());

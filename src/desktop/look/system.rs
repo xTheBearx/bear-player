@@ -16,18 +16,27 @@ pub(in crate::desktop) fn reduced_motion() -> bool {
     REDUCED.load(Ordering::Relaxed)
 }
 
+fn update(flag: &AtomicBool, next: Option<bool>) -> bool {
+    next.is_some_and(|value| flag.swap(value, Ordering::Relaxed) != value)
+}
+
 fn refresh() {
+    #[cfg(windows)]
+    let contrast = super::windows::high_contrast();
     let (light, reduced) = read();
-    if let Some(value) = light {
-        LIGHT.store(value, Ordering::Relaxed);
-    }
-    if let Some(value) = reduced {
-        REDUCED.store(value, Ordering::Relaxed);
+    let palette_changed = update(&LIGHT, light);
+    let motion_changed = update(&REDUCED, reduced);
+    #[cfg(windows)]
+    let palette_changed = palette_changed || contrast != super::windows::high_contrast();
+    if palette_changed || motion_changed {
+        crate::wake::changed();
     }
 }
 
 /// Dropping the sender at window close wakes and stops the observer.
 pub(in crate::desktop) fn observe() -> Option<SyncSender<()>> {
+    #[cfg(target_os = "linux")]
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
     // Seed Follow system before the first show without spawning reg.exe.
     #[cfg(windows)]
     refresh();
@@ -50,9 +59,6 @@ pub(in crate::desktop) fn observe() -> Option<SyncSender<()>> {
 
 #[cfg(target_os = "linux")]
 fn read() -> (Option<bool>, Option<bool>) {
-    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-        return (None, None);
-    }
     let setting = |key: &str| {
         let value = bear_player::system::program("/usr/bin/gsettings")
             .args(["get", "org.gnome.desktop.interface", key])
@@ -93,4 +99,14 @@ async fn portal() -> Option<bool> {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn read() -> (Option<bool>, Option<bool>) {
     (None, None)
+}
+
+#[test]
+fn missing_and_unchanged_settings_do_not_request_redraws() {
+    let setting = AtomicBool::new(false);
+    assert!(!update(&setting, Some(false)));
+    assert!(update(&setting, Some(true)));
+    assert!(!update(&setting, None));
+    assert!(!update(&setting, Some(true)));
+    assert!(update(&setting, Some(false)));
 }

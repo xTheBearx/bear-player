@@ -306,6 +306,10 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
 
 - **Find a file.** Press **Ctrl+F** to filter by name. Playback still follows the full queue.
 - **Save a playlist.** Press **Ctrl+S** to save as M3U, M3U8 or PLS. Open it later under **File → Queue and playlists**.
+- **Watch a folder.** Open a local file, press **Ctrl+L** and choose
+  **Watch this folder for new files**. New files appear in the queue
+  even while playback is paused. Clearing or switching queues stops
+  monitoring.
 - **Switch queues.** Press **Ctrl+T** for a new queue and **Ctrl+Tab** to switch. Each remembers its own position while the app is open.
 - **Bookmark a moment.** Press **Ctrl+B** to name a position. **Ctrl+L** opens the menu with bookmarks, saved playlists and sorting options.
 - **Shuffle or repeat.** Press **X** to shuffle. Click the repeat button

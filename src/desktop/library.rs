@@ -4,6 +4,7 @@ use super::*;
 use std::path::Path;
 mod confirm;
 mod edits;
+mod watch;
 pub(super) use confirm::Decision;
 pub(super) use edits::SaveTarget;
 #[derive(Default)]
@@ -252,8 +253,7 @@ fn episodes() {
 #[derive(Default)]
 pub(super) struct Watch {
     pub root: Option<PathBuf>,
-    last: Option<Instant>,
-    pending: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    monitor: Option<watch::Monitor>,
     seen: std::collections::HashSet<PathBuf>,
 }
 
@@ -293,61 +293,54 @@ fn watch_keeps_scan_order_and_never_readds_a_removed_entry() {
 }
 
 impl Player {
+    fn local_folder(&self) -> Option<PathBuf> {
+        let file = self.list.get(self.idx)?;
+        if bear_player::network::remote(file) {
+            return None;
+        }
+        std::path::absolute(file).ok()?.parent().map(PathBuf::from)
+    }
     pub(super) fn toggle_watch(&mut self) {
         if self.ui.watch.root.is_some() {
             self.ui.watch = Watch::default();
             self.msg = "Folder monitoring off".into();
             return;
         }
-        let Some(root) = self
-            .list
-            .get(self.idx)
-            .filter(|v| !bear_player::network::remote(v))
-            .and_then(|v| std::path::absolute(v).ok())
-            .and_then(|v| v.parent().map(PathBuf::from))
-        else {
+        let Some(root) = self.local_folder() else {
             self.msg = "Open a local file first".into();
+            return;
+        };
+        let Ok(monitor) = watch::Monitor::start(root.clone()) else {
+            self.msg = "Cannot start folder monitoring".into();
             return;
         };
         self.msg = format!("Watching {}", root.display());
         self.ui.watch = Watch {
             root: Some(root),
+            monitor: Some(monitor),
             seen: self
                 .list
                 .iter()
                 .filter(|p| !bear_player::network::remote(p))
                 .filter_map(|p| std::path::absolute(p).ok())
                 .collect(),
-            ..Default::default()
         };
     }
+
     pub(super) fn refresh_folder(&mut self) {
         let watch = &mut self.ui.watch;
-        let Some(root) = &watch.root else { return };
-        if let Some(rx) = &watch.pending {
-            let seen = &mut watch.seen;
-            match rx.try_recv() {
-                Ok(v) => append_new(v, seen, &mut self.list, &mut self.msg),
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(_) => self.msg = "Folder scan interrupted".into(),
-            }
-            watch.pending = None;
-        }
-        if watch
-            .last
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-        {
+        let Some(monitor) = &watch.monitor else {
             return;
-        }
-        let path = root.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        watch.last = Some(Instant::now());
-        watch.pending = Some(rx);
-        std::thread::spawn(move || {
-            if let Ok(paths) = files::folder(&path) {
-                let _ = tx.send(paths);
+        };
+        match monitor.changes.try_recv() {
+            Ok(Ok(entries)) => append_new(entries, &mut watch.seen, &mut self.list, &mut self.msg),
+            Ok(Err(error)) => self.msg = format!("Folder scan failed · {error}"),
+            Err(std::sync::mpsc::TryRecvError::Empty) => (),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                *watch = Watch::default();
+                self.msg = "Folder monitoring stopped".into();
             }
-        });
+        }
     }
 }
 pub fn episode(path: &Path) -> Option<(u32, u32)> {

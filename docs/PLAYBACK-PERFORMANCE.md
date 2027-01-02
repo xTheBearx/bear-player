@@ -51,8 +51,9 @@ exclude desktop rendering and audio output.
    precedence over a control refresh. Update controls at the next frame
    after 100 ms, or after 200 ms for ordinary audio progress. The spectrum
    uses a 33 ms target. Input, transitions, jobs and accessibility can
-   request more frequent updates. Quiet windows keep a one-second
-   refresh for changes without notifications.
+   request more frequent updates. A settled empty or paused window
+   has no periodic redraw. A notification only triggers a redraw when
+   it changes something visible.
 2. Keep control text textures on the renderer that created them. Retain
    at most 192 entries and 8 MiB of pixel data. Recreate the cache on
    renderer reset. Opaque fills avoid alpha blending. An explicit software
@@ -83,9 +84,22 @@ active overlay, Cinema playlist, different layout or renderer reset
 requires a full draw. Accelerated renderers continue to repaint the full
 back buffer. A compositor can still copy more than the submitted area.
 
-For background sources without SDL notifications, the event wait is
-bounded at 100 ms while idle. During loading or a video underrun the
-bound is 4 ms. For audio-only playback, schedule a refill halfway through
+The desktop sleeps in SDL until input, an external event or the earliest
+scheduled deadline. Workers deliver their results before posting an SDL
+event. Concurrent notifications can share that event. The driver clears
+the pending flag before draining results so a late reply can wake it
+again. The private event carries no payload. A completed settings write
+can wake the driver without repainting the window.
+
+Timed work includes progress animation, hover previews, image detail,
+volume and status expiry, recovery checkpoints and closing a paused
+audio device after 30 seconds. Windows runs its move and resize timer
+only during playback. The diagnostic observer and system appearance
+worker can still wake independently. A watched folder uses native
+change notifications where available.
+
+Pending video and comparison frames can require a 4 ms retry.
+For audio-only playback, schedule a refill halfway through
 the remaining queue, within 4–40 ms. Opening a device menu enumerates
 devices without starting playback. Resolve saved channel preferences
 when the first audio track needs a device. Only pause or resume on a
@@ -172,11 +186,16 @@ python3 tests/local.py "isolated playback" matrix synchronization restless
 ```
 
 - After controls settle, observe an empty window and a paused video for
-  ten seconds each. With no active overlays, jobs or accessibility client,
-  allow at most one background refresh per second plus one boundary
-  refresh. The paused frame must stay fixed. Also check audio-only playback
-  with the spectrum off and on. Count actual presentations or window
-  updates separately from CPU samples.
+  ten seconds each. With no input, exposure, animation or visible change,
+  require **zero** extra presentations in every run. The paused frame
+  must stay fixed. Repeat with a connected, inactive accessibility client.
+  Count window updates separately from CPU samples and worker wakeups.
+  Also check audio-only playback with the spectrum off and on.
+- Wake the player with a completed job, a file added to a watched folder,
+  an accessibility request and a desktop command. Confirm the result
+  appears without moving the pointer. Check that bursts preserve every
+  result, cancelled work stays cancelled and quiet writes cause no draw.
+  Close the player during a folder watch and while a worker is running.
 - Play 30 and 60 fps clips and a variable-rate source. Verify the displayed
   sequence and compare gaps and duplicate draws with the baseline. Check
   subtitles, progress, hover feedback and fading volume indicators. A
@@ -189,7 +208,7 @@ python3 tests/local.py "isolated playback" matrix synchronization restless
 - Seek while paused. Verify the old picture stays until the requested one
   is ready. Toggle F10, resume, resize, expose, minimize, restore and switch
   focus away and back. Each event must invalidate the next draw and
-  controls must respond without waiting for the background refresh.
+  controls must respond without a periodic refresh.
   Reset the renderer and check for stale labels and textures. Let the
   window settle again and repeat the quiet-window count.
 - Investigate repeatable regressions against the program's performance
@@ -482,3 +501,56 @@ Windows x64 and Linux ARM64 received compile checks only. The measurements
 do not cover physical displays or hardware decoding. Native Windows,
 Docker packaging, private D-Bus, the extended WMA trace suite, long
 soak tests and LLVM coverage were outside this run.
+
+## Idle and paused desktop checks on 2027-01-02
+
+Compared the main branch at `b9faac8` with the updated source tree
+`5cd4c7ed1af382ad806ca1954de069f76844025a`. Both Bear builds used
+Rust 1.93.0 and `cargo build --locked --release --features own-sdl`.
+The Linux host used software rendering, Xvfb at 1280 × 720 and a
+PulseAudio null sink. No hardware decode or physical display was used.
+
+Each number is the median of three fresh launches, rotating player order.
+Each ten-second sample started after a 2.7-second settling period.
+The paused test first verified moving 1080p30 H.264 video, pressed Space
+and checked that the numbered frame held without sound. Percentages sum
+per-thread Linux scheduler time across the player and its children.
+One logical CPU is 100%. Display and audio servers are separate.
+Very short-lived threads between samples can escape this measurement.
+
+| Player | Empty window | Paused video |
+|---|---:|---:|
+| Bear Player before | 0.949% | 5.026% |
+| Bear Player after | 0.016% | 2.629% |
+| VLC 3.0.24 | Under 0.001% | 5.106% |
+| mpv 0.40.0 | 0.005% | 0.017% |
+
+Empty-window CPU fell 98.3% and short-pause CPU fell 47.7%.
+The updated SDL main thread accumulated no measured CPU time in either
+state. Background diagnostics and the heartbeat still ran. During a short
+pause, SDL audio and PulseAudio threads accounted for about 97% of
+the process tree's CPU time. In one separate ten-second check starting
+32 seconds after pausing, the audio device had closed and CPU averaged
+0.118%. On resume, the monitor detected sound in 20 ms
+and a changing frame in 61 ms. These figures depend on the audio backend.
+
+In separate XDamage tests, both the empty window and paused video went
+from ten updates to zero in every ten-second trial after settling.
+Exposure, restore, resize, focus changes, paused seeking and resume
+worked in all three trials. A zero count means no observed window damage.
+Multiple updates can share one XDamage observation.
+
+The same checks included brief active playback samples. These medians
+use process CPU ticks over 3.25 seconds. The results varied and do not
+establish a general improvement during playback.
+
+| Active case | Before | After | Updates/s after |
+|---|---:|---:|---:|
+| FLAC | 9.49% | 10.74% | 4.901 |
+| H.264 1080p30 | 77.82% | 75.06% | 29.842 |
+| H.264 1080p60 | 140.31% | 144.87% | 59.069 |
+
+VLC reported X11 shared-memory errors on this virtual display and
+continued drawing the paused picture. Its paused result is specific
+to this software output configuration. The numbers do not predict
+performance on a native Windows desktop or a GPU.

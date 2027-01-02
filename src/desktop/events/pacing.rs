@@ -5,10 +5,6 @@ use super::*;
 const POLL: Duration = Duration::from_millis(4);
 const UI: Duration = Duration::from_millis(16);
 
-// Background sources such as external controls and folder watchers have no
-// SDL event. Bound their latency while letting the OS wake us for input.
-const BACKGROUND: Duration = Duration::from_millis(100);
-
 fn audio_budget(queued: u32, rate: u32, meter: bool) -> Duration {
     // Refill by half the remaining queue. Leave several callbacks of slack.
     let cap = if meter { 16 } else { 40 };
@@ -18,23 +14,21 @@ fn audio_budget(queued: u32, rate: u32, meter: bool) -> Duration {
 
 fn interaction(p: &Player) -> bool {
     let ui = &p.ui;
-    ui.labels.enabled
-        || ui.drag.is_some()
-        || ui.scrub
-        || ui.menu.is_some()
-        || ui.gallery.active()
-        || ui.asking.is_some()
-        || p.is_still() && p.playing
+    ui.drag.is_some() || ui.scrub || ui.keyboard.consent.is_some() || p.is_still() && p.playing
 }
 
-fn other_budget(p: &Player, quiet: bool) -> Duration {
+fn other_budget(p: &Player, quiet: bool) -> Option<Duration> {
     if !quiet || interaction(p) {
-        return UI;
+        return Some(UI);
     }
     if p.playing && p.media.as_ref().is_some_and(|m| m.source.audio) {
-        return audio_budget(p.queued(), p.audio.spec().freq as u32, p.sound.spectrum);
+        return Some(audio_budget(
+            p.queued(),
+            p.audio.spec().freq as u32,
+            p.sound.spectrum,
+        ));
     }
-    BACKGROUND
+    None
 }
 
 fn video_budget(
@@ -58,23 +52,32 @@ fn video_budget(
     }
 }
 
-pub(super) fn budget(p: &Player, quiet: bool) -> Duration {
-    if p.ui.behind {
-        return Duration::ZERO;
+fn buffered_playback(p: &Player, m: &Playback) -> bool {
+    m.buffered() > 0
+        && (!m.source.audio || p.queued() > p.audio.spec().freq as u32 / 20)
+        && p.ui.menu.is_none()
+        && p.ui.drag.is_none()
+}
+
+pub(super) fn budget(p: &Player, quiet: bool) -> Option<Duration> {
+    let running = p.playing && !p.ui.scrub;
+    if p.ui.behind && running {
+        return Some(Duration::ZERO);
     }
     let video = p.media.as_ref().filter(|m| m.source.video);
-    if p.loader.busy()
-        || video.is_some_and(|m| m.waiting && (p.playing || m.output.shown.is_none()))
-    {
-        return POLL;
+    if video.is_some_and(|m| m.waiting) || p.ui.compare.pending() && !p.ui.scrub {
+        return Some(POLL);
     }
-    let Some(m) = video.filter(|m| p.playing && !p.ui.scrub && !m.source.still) else {
+    let Some(m) = video.filter(|m| running && !m.source.still) else {
         return other_budget(p, quiet);
     };
-    let ready =
-        m.buffered() > 0 && (!m.source.audio || p.queued() > p.audio.spec().freq as u32 / 20);
-    let buffered = quiet && ready && p.ui.menu.is_none() && p.ui.drag.is_none();
-    video_budget(&m.timeline, m.source.fps, (p.pos, p.speed), buffered)
+    let buffered = quiet && buffered_playback(p, m);
+    Some(video_budget(
+        &m.timeline,
+        m.source.fps,
+        (p.pos, p.speed),
+        buffered,
+    ))
 }
 
 #[cfg(test)]
@@ -84,7 +87,6 @@ mod tests {
 
     #[test]
     fn refill_before_underflow_and_allow_input_during_long_waits() {
-        assert!(BACKGROUND > UI);
         assert_eq!(audio_budget(0, 48_000, false), POLL);
         assert_eq!(audio_budget(1920, 48_000, false), Duration::from_millis(20));
         assert_eq!(audio_budget(6144, 48_000, false), Duration::from_millis(40));

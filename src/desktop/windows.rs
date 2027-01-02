@@ -1,6 +1,6 @@
 // A hidden top-level window receives tray callbacks and the shell's
 // TaskbarCreated broadcast. Leave foreground media keys to SDL.
-use super::protocol::{Command, State};
+use super::protocol::Command;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -180,17 +180,27 @@ fn tray_callback(h: Handle, message: u32) -> Option<Command> {
         _ => None,
     }
 }
+fn queue(command: Command) {
+    QUEUE.with_borrow_mut(|q| q.push(command));
+    // A hidden tray window receives native messages during SDL_WaitEvent.
+    // Post the wake only after releasing the queue borrow.
+    crate::wake::changed();
+}
+
 extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
     if matches!(msg, WM_SETTINGCHANGE | WM_THEMECHANGED) {
+        // The appearance worker requests a draw only if a value changed.
         QUEUE.with_borrow_mut(|q| q.push(Command::Appearance));
+        crate::wake::notify();
     }
     if msg != 0 && msg == TASKBAR.get() {
         RECREATE.set(true);
+        crate::wake::notify();
         return 0;
     }
     if msg == WM_HOTKEY {
         if let Some(action) = media_command(w) {
-            QUEUE.with_borrow_mut(|q| q.push(action));
+            queue(action);
         }
         return 0;
     }
@@ -200,7 +210,7 @@ extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
     }
     let action = tray_callback(h, l as u32);
     if let Some(action) = action {
-        QUEUE.with_borrow_mut(|q| q.push(action));
+        queue(action);
     }
     0
 }
@@ -315,7 +325,11 @@ impl Native {
             }
         }
     }
-    pub(super) fn tick(&mut self, _: &State) -> Vec<Command> {
+    pub(super) fn deadline(&self) -> Option<Duration> {
+        self.retry_icon
+            .map(|when| when.saturating_duration_since(Instant::now()))
+    }
+    pub(super) fn commands(&mut self) -> Vec<Command> {
         unsafe {
             let mut msg: Message = std::mem::zeroed();
             for _ in 0..32 {

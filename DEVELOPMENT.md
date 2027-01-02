@@ -667,8 +667,10 @@ F3 shows the latest chunk decode time, ready frames, local decoded queue memory,
 
 The heartbeat stores twelve action categories and the current SDL phase.
 A separate observer checks every 500 ms and records a diagnostics event
-after a three-second interruption. Sleep and debug pauses can trigger
-it. The observer never reads filenames, error details or key contents.
+after a three-second interruption. An intentional SDL wait has no stall
+timer until its deadline passes or SDL returns. The observer retries a
+pending worker wake once if SDL has yet to deliver it. An empty queue
+stays quiet. The observer never reads filenames, errors or key contents.
 Opening and seeking timings end at the first decoded frame ready to draw.
 Inspect `diagnostics/events.log` and `diagnostics/previous.log` beside
 settings. Rotation limits each to 256 KiB. Private mode disables both.
@@ -1065,7 +1067,14 @@ The title row above the files has four controls. The name of the queue lists all
 
 Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. **Sort and filter** can also show audio, video or images only. Filters affect visibility and the entries exported by **Save the files shown here**. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
 
-Save a named snapshot or a smart playlist under **Saved playlists**. A smart playlist stores the filter and the folders represented by the queue, then scans them again when reopened. **Watch this folder for new files** checks every five seconds and appends newly discovered paths without removing existing entries. Monitoring ends when the queue is cleared or switched.
+Save a named snapshot or a smart playlist under **Saved playlists**. A smart playlist stores the filter and the folders represented by the queue, then scans them again when reopened.
+
+**Watch this folder for new files** appends newly discovered paths while
+keeping existing entries. The worker registers a nonrecursive inotify
+watch on Linux or a directory change handle on Windows before scanning.
+It collects bursts for 100 ms before arming a fresh watch and scanning
+again. An unavailable watch or missing folder falls back to a five-second
+retry on the worker. Clearing or switching queues cancels the watch.
 
 Ctrl+B records a named bookmark for a local file or a seekable network address. The bookmark stores the full address, including any query parameters. Live streams do not support bookmarks or A–B loops. **Recent → Continue watching** lists unfinished tracks. Named lists and bookmarks are local to the active profile and unavailable in private mode.
 

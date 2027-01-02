@@ -3,6 +3,7 @@ use super::*;
 
 type View<'a> = Option<(&'a Playback, Rect)>;
 type Region = [usize; 4];
+const SETTLE: Duration = Duration::from_millis(90);
 
 #[derive(Default)]
 pub(crate) struct Tiles {
@@ -25,6 +26,17 @@ fn visible(area: Rect, window: (i32, i32)) -> Option<Region> {
 }
 
 impl Tiles {
+    pub(super) fn deadline(&self) -> Option<Duration> {
+        let (_, since) = self.requested?;
+        if self.ready.is_some() {
+            return None;
+        }
+        if self.loader.busy() || self.waiting.is_some() {
+            return Some(Duration::from_millis(4));
+        }
+        Some(SETTLE.saturating_sub(since.elapsed()))
+    }
+
     pub(crate) fn reset(&mut self) {
         self.loader.cancel();
         self.requested = None;
@@ -38,7 +50,7 @@ impl Tiles {
             self.requested = Some((target, Instant::now()));
         }
         if let Some((r, t)) = self.requested
-            && t.elapsed() >= Duration::from_millis(90)
+            && t.elapsed() >= SETTLE
             && !self.loader.busy()
             && self.waiting.is_none()
             && self.ready.is_none()
@@ -58,6 +70,7 @@ impl Tiles {
                 return Err("Image changed while loading detail".into());
             }
             self.ready = Some((target, self.waiting.take().unwrap()));
+            crate::wake::invalidate();
         }
         Ok(())
     }
@@ -101,6 +114,16 @@ impl Player {
             self.msg = format!("Showing preview · {e}");
         }
     }
+}
+
+#[test]
+fn panning_arms_one_detail_deadline_and_reset_clears_it() {
+    let mut tiles = Tiles::default();
+    assert_eq!(tiles.deadline(), None);
+    tiles.requested = Some(([0, 0, 1, 1], Instant::now() - SETTLE));
+    assert_eq!(tiles.deadline(), Some(Duration::ZERO));
+    tiles.reset();
+    assert_eq!(tiles.deadline(), None);
 }
 
 #[test]

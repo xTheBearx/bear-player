@@ -26,14 +26,16 @@ struct Listening(Arc<AtomicBool>);
 impl ActivationHandler for Listening {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         self.0.store(true, Ordering::Release);
+        crate::wake::changed();
         None
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(test, target_os = "linux"))]
 impl accesskit::DeactivationHandler for Listening {
     fn deactivate_accessibility(&mut self) {
         self.0.store(false, Ordering::Release);
+        crate::wake::changed();
     }
 }
 
@@ -41,7 +43,9 @@ struct SendRequest(SyncSender<ActionRequest>);
 
 impl ActionHandler for SendRequest {
     fn do_action(&mut self, request: ActionRequest) {
-        let _ = self.0.try_send(request);
+        if self.0.try_send(request).is_ok() {
+            crate::wake::changed();
+        }
     }
 }
 
@@ -80,6 +84,16 @@ impl Bridge {
         }
     }
 
+    #[cfg(test)]
+    pub fn request_tree(&mut self) {
+        assert!(self.listening.request_initial_tree().is_none());
+    }
+
+    #[cfg(test)]
+    pub fn deactivate_tree(&mut self) {
+        accesskit::DeactivationHandler::deactivate_accessibility(&mut self.listening);
+    }
+
     pub fn begin(&mut self, p: &mut Player) {
         p.ui.labels.enabled = self.listening.0.load(Ordering::Acquire);
     }
@@ -101,6 +115,9 @@ impl Bridge {
                 events.raise();
             }
         }
+        self.dispatch_request(c, p);
+    }
+    fn dispatch_request(&mut self, c: &mut WindowCanvas, p: &mut Player) {
         while let Ok(request) = self.requests.try_recv() {
             let id = request.target_node;
             let hit = self.targets.iter().find(|v| v.0 == id);
@@ -110,7 +127,9 @@ impl Bridge {
             if let Err(e) = deliver(p, c, *index, request) {
                 p.msg = e;
             }
-            // A command can change the list or modal surface.
+            // Rebuild targets before accepting another queued command. A
+            // burst of requests can share a single wake, so rearm it here.
+            crate::wake::changed();
             break;
         }
     }

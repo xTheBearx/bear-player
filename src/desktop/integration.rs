@@ -88,12 +88,32 @@ impl Controls {
     pub fn tick(&mut self, p: &mut Player, c: &mut WindowCanvas) -> bool {
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(native) = self.native.as_mut() {
+            return dispatch(native.commands(), p, c);
+        }
+        true
+    }
+
+    // Commands, completed jobs and accessibility actions can all change
+    // playback. Publish their final state before the next blocking wait.
+    pub fn publish(&mut self, p: &Player, c: &WindowCanvas) {
+        #[cfg(not(windows))]
+        let _ = c;
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(native) = self.native.as_mut() {
             let state = snapshot(p, self.private);
             #[cfg(windows)]
             native.background_keys(state.can_play && !c.window().has_input_focus());
-            return dispatch(native.tick(&state), p, c);
+            #[cfg(target_os = "linux")]
+            native.publish(&state);
         }
-        true
+    }
+
+    pub fn deadline(&self) -> Option<Duration> {
+        #[cfg(windows)]
+        if let Some(native) = &self.native {
+            return native.deadline();
+        }
+        None
     }
 }
 

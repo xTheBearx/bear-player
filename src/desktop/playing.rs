@@ -120,6 +120,7 @@ impl Player {
         if !std::mem::take(&mut m.fresh) {
             return;
         }
+        crate::wake::invalidate();
         // Metadata arriving during a preview must preserve font indices.
         self.ui.sub.fonts.append(&mut m.fonts);
         // Captions of other files follow those of the film.

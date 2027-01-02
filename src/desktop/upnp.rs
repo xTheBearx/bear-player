@@ -1,7 +1,7 @@
 // UPnP AV control point, IPv4 SSDP + ContentDirectory Browse.
 use std::{
     net::{Ipv4Addr, UdpSocket},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 const TYPE: &str = "urn:schemas-upnp-org:service:ContentDirectory:";
@@ -326,14 +326,13 @@ impl Browser {
 
     fn start(&mut self, target: Option<Target>) {
         self.message = "Looking for media…".into();
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(match target {
-                None => locate("239.255.255.250:1900"),
-                Some(t) => browse(t),
-            });
-        });
+        match super::job::spawn("media servers", move || match target {
+            None => locate("239.255.255.250:1900"),
+            Some(t) => browse(t),
+        }) {
+            Ok(rx) => self.pending = Some(rx),
+            Err(e) => self.message = e.to_string(),
+        }
     }
     pub fn up(&mut self) {
         if self.pending.is_none()
@@ -344,13 +343,11 @@ impl Browser {
         }
     }
     pub fn poll(&mut self) {
-        let Some(rx) = &self.pending else { return };
-        let result = match rx.try_recv() {
-            Ok(r) => r,
-            Err(mpsc::TryRecvError::Empty) => return,
-            _ => Err("Server disconnected".into()),
+        let Some(reply) = super::job::take(&mut self.pending) else {
+            return;
         };
-        self.pending = None;
+        let result = reply.unwrap_or_else(|_| Err("Server disconnected".into()));
+        crate::wake::invalidate();
         match result {
             Ok(page) => {
                 self.message = if page.is_empty() {

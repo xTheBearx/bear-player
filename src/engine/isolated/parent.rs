@@ -74,7 +74,9 @@ impl Rest {
         {
             f.fonts.clear();
             f.details.set_location(&self.source);
-            let _ = tell.send(*f);
+            if tell.send(*f).is_ok() {
+                crate::wake::notify();
+            }
         }
     }
 }

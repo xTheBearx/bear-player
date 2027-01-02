@@ -44,7 +44,10 @@ impl Worker {
         let (tx, replies) = mpsc::channel();
         let handle = thread::Builder::new()
             .name("session recovery".into())
-            .spawn(move || Journal::new(path).run(requests, tx))?;
+            .spawn(move || {
+                let _wake = crate::wake::on_drop();
+                Journal::new(path).run(requests, tx);
+            })?;
         Ok(Self {
             send,
             replies,
@@ -76,7 +79,9 @@ impl Journal {
     }
 
     fn run(mut self, requests: Receiver<Request>, reply: Sender<Reply>) {
-        let _ = reply.send(Reply::Ready(self.read()));
+        if reply.send(Reply::Ready(self.read())).is_ok() {
+            crate::wake::notify();
+        }
         for request in requests {
             let result = match request {
                 Request::Save(queue) => Reply::Saved(self.save(queue)),
@@ -96,6 +101,7 @@ impl Journal {
             if reply.send(result).is_err() {
                 break;
             }
+            crate::wake::notify();
         }
     }
 

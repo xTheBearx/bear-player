@@ -202,9 +202,16 @@ impl Output {
         self.stops = (self.stops + 1).min(6);
         self.again = Some(Instant::now() + Duration::from_secs(3 << (self.stops - 1)));
     }
+    /// Release a paused device on time even without further user input.
+    pub fn sleep_deadline(&self) -> Option<Duration> {
+        if !matches!(self.line, Line::Device(_)) {
+            return None;
+        }
+        self.paused.map(|t| REST.saturating_sub(t.elapsed()))
+    }
     /// Whether the device has paused for so long that it can be closed.
     pub fn tired(&self) -> bool {
-        matches!(self.line, Line::Device(_)) && self.paused.is_some_and(|t| t.elapsed() > REST)
+        self.sleep_deadline() == Some(Duration::ZERO)
     }
     /// Close the device. What waits in it is lost.
     pub fn sleep(&mut self) {

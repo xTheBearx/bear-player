@@ -409,11 +409,15 @@ pub(crate) fn reach(v: &mut Video, m: &mut Media, time: f64) -> Result<(), Strin
     v.reach(m, time)
 }
 /// Read the rest of the file on another thread.
-pub(crate) fn read_rest(v: &mut Video, stop: Arc<AtomicBool>) -> Option<Receiver<Facts>> {
+pub(crate) fn read_rest(
+    v: &mut Video,
+    stop: Arc<AtomicBool>,
+    notify: impl FnOnce() + Send + 'static,
+) -> Option<Receiver<Facts>> {
     let q = v.quick.as_mut()?;
     q.stop = stop.clone();
     let path = q.path.clone();
-    let (whole, facts) = rest(q.path.clone(), stop, move || {
+    let (whole, facts) = rest(q.path.clone(), stop, notify, move || {
         Media::wmv_whole(&path).ok_or("Invalid stream".into())
     })?;
     q.whole = Some(whole);

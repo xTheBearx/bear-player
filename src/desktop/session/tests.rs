@@ -46,6 +46,32 @@ fn interrupt(path: &Path, queue: &[PathBuf]) {
 }
 
 #[test]
+fn one_wake_consumes_the_checkpoint_and_disable_replies() {
+    let (send, _requests) = std::sync::mpsc::channel();
+    let (writer, replies) = std::sync::mpsc::channel();
+    let worker = Worker {
+        send,
+        replies,
+        handle: std::thread::spawn(|| ()),
+    };
+    let mut session = Session {
+        worker: Some(worker),
+        state: State::On,
+        ..Default::default()
+    };
+    assert_eq!(session.deadline(), Some(Duration::ZERO));
+    session.submit(Request::Save(None)).unwrap();
+    assert_eq!(session.deadline(), None);
+    session.submit(Request::Disable).unwrap();
+    writer.send(Reply::Saved(Ok(()))).unwrap();
+    writer.send(Reply::Ready(Ok(State::Off))).unwrap();
+    assert_eq!(session.poll(), None);
+    assert!(!session.writing && !session.waiting && !session.enabled());
+    assert_eq!(session.deadline(), None);
+    end(session, false);
+}
+
+#[test]
 fn opt_in_crash_and_clean_exit_are_distinct() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("recovery.json");

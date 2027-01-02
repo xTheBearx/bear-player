@@ -46,7 +46,7 @@ fn tray_and_transport_commands_preserve_order() {
 }
 #[test]
 fn scroll_position_and_volume() {
-    let (mut native, player) = transport();
+    let (native, player) = transport();
     let shared = native.shared.clone();
     let tray = Tray(shared.clone());
     let mut volume = 0.5;
@@ -65,14 +65,18 @@ fn scroll_position_and_volume() {
         panic!()
     };
     assert_eq!((id.as_str(), t), (path, 12.345));
-    // A value that was set is there at once, and stays until the window
-    // has taken it over.
+}
+
+#[test]
+fn pending_setters_survive_until_the_window_takes_them() {
+    let (mut native, player) = transport();
     assert!(player.set_volume(f64::NAN).is_err());
     player.set_volume(7.).unwrap();
     player.set_rate(0.1).unwrap();
-    assert_eq!(native.tick(&State::default()).len(), 2);
+    native.publish(&State::default());
+    assert_eq!(native.commands().len(), 2);
     assert_eq!((player.volume(), player.rate()), (1.5, 0.5));
-    assert!(native.tick(&State::default()).is_empty());
+    native.publish(&State::default());
     assert_eq!(player.volume(), 0.);
 }
 
@@ -100,7 +104,7 @@ fn held_pictures_report_metadata_without_a_seek_bar() {
         speed: 1.,
         ..Default::default()
     };
-    assert!(native.tick(&state).is_empty());
+    native.publish(&state);
     assert_eq!(player.playback_status(), "Paused");
     assert!(player.can_play() && player.can_go_next());
     assert!(!player.can_seek());
@@ -112,7 +116,7 @@ fn held_pictures_report_metadata_without_a_seek_bar() {
 
     state.length = 5_000_000;
     state.playing = true;
-    assert!(native.tick(&state).is_empty());
+    native.publish(&state);
     assert_eq!(player.playback_status(), "Playing");
     assert_eq!(player.rate(), 1.);
     let timed = player.metadata();
@@ -129,12 +133,12 @@ fn seek_commands_and_notifications_use_microseconds() {
         length: 30_000_000,
         ..Default::default()
     };
-    assert!(native.tick(&state).is_empty());
+    native.publish(&state);
     assert!(player.can_seek());
     player.play();
     player.seek(-1_500_000);
     player.pause();
-    let commands = native.tick(&state);
+    let commands = native.commands();
     let events = commands.as_slice();
     let [Command::Play, Command::Jump(delta), Command::Pause] = events else {
         panic!("Lost or reordered media commands");
@@ -142,12 +146,44 @@ fn seek_commands_and_notifications_use_microseconds() {
     assert_eq!(*delta, -1.5);
 
     state.position = 12_345_000;
-    assert!(native.tick(&state).is_empty());
+    native.publish(&state);
     assert_eq!(player.position(), state.position);
     assert_eq!(native.shared.desk().seeked.take(), Some(state.position));
     // Normal progress after the jump must not emit another seek signal.
     state.position += 20_000;
-    assert!(native.tick(&state).is_empty());
+    native.publish(&state);
     assert_eq!(player.position(), state.position);
     assert!(native.shared.desk().seeked.is_none());
+}
+
+#[test]
+fn pending_setter_survives_publication_and_final_pause_needs_no_more_ticks() {
+    let (mut native, player) = transport();
+    let mut state = State {
+        loaded: true,
+        playing: true,
+        volume: 0.5,
+        ..Default::default()
+    };
+    native.publish(&state);
+    assert_eq!(player.playback_status(), "Playing");
+    player.pause();
+    assert!(matches!(native.commands().as_slice(), [Command::Pause]));
+    state.playing = false;
+    // A property update races with publication after the command drain.
+    player.set_volume(0.75).unwrap();
+    native.publish(&state);
+    assert_eq!(player.volume(), 0.75);
+    let commands = native.commands();
+    let [Command::Volume(volume)] = commands.as_slice() else {
+        panic!("lost or duplicated a queued property change")
+    };
+    state.volume = f64::from(*volume);
+    native.publish(&state);
+    assert_eq!(player.playback_status(), "Paused");
+    assert_eq!(player.volume(), state.volume);
+    assert!(native.commands().is_empty());
+    let published = native.shared.desk().changed.take().unwrap();
+    assert!(!published.playing);
+    assert_eq!(published.volume, state.volume);
 }

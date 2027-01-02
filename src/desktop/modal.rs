@@ -7,7 +7,11 @@ use std::time::Duration;
 
 // The wait consumes the first event. Deliver it once, before any that
 // arrived with it, inside the same Windows modal-loop guard as polling.
-fn batch(events: &mut EventPump, wait: Duration) -> Vec<Event> {
+fn batch(events: &mut EventPump, wait: Option<Duration>) -> Vec<Event> {
+    let Some(wait) = wait else {
+        let first = events.wait_event();
+        return std::iter::once(first).chain(events.poll_iter()).collect();
+    };
     let ms = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as u32;
     if ms == 0 {
         return events.poll_iter().collect();
@@ -19,7 +23,11 @@ fn batch(events: &mut EventPump, wait: Duration) -> Vec<Event> {
 }
 
 #[cfg(not(windows))]
-pub fn collect(events: &mut EventPump, wait: Duration, _step: &mut dyn FnMut()) -> Vec<Event> {
+pub fn collect(
+    events: &mut EventPump,
+    wait: Option<Duration>,
+    _step: &mut dyn FnMut(),
+) -> Vec<Event> {
     batch(events, wait)
 }
 
@@ -104,7 +112,11 @@ mod timer {
 pub use timer::Timer;
 
 #[cfg(windows)]
-pub fn collect(events: &mut EventPump, wait: Duration, step: &mut dyn FnMut()) -> Vec<Event> {
+pub fn collect(
+    events: &mut EventPump,
+    wait: Option<Duration>,
+    step: &mut dyn FnMut(),
+) -> Vec<Event> {
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::time::{Duration, Instant};
     let started = Instant::now();
@@ -113,7 +125,9 @@ pub fn collect(events: &mut EventPump, wait: Duration, step: &mut dyn FnMut()) -
         &mut || {
             // Ordinary polls already have a redraw. Keep any panic on the Rust
             // side of the Windows callback and propagate it once polling ends.
-            if started.elapsed() >= wait + Duration::from_millis(16) && panic.is_none() {
+            if wait.is_some_and(|d| started.elapsed() >= d + Duration::from_millis(16))
+                && panic.is_none()
+            {
                 panic = catch_unwind(AssertUnwindSafe(&mut *step)).err();
             }
         },
@@ -199,7 +213,7 @@ pub fn exercise(ctx: &sdl2::Sdl, window: u32) {
         send_drops(window);
     });
     assert_eq!(draws, 0, "redraw from inside SDL event delivery");
-    let batch = collect(&mut pump, Duration::ZERO, &mut || {});
+    let batch = collect(&mut pump, Some(Duration::ZERO), &mut || {});
     verify_batch(batch);
 }
 

@@ -56,7 +56,9 @@ impl Task {
         std::thread::Builder::new()
             .name("update".into())
             .spawn(move || {
-                let _ = worker.send.send(f(&worker));
+                let _wake = crate::wake::on_drop();
+                let output = worker;
+                let _ = output.send.send(f(&output));
             })
             .map_err(|_| "Cannot start the update check")?;
         Ok(Self {
@@ -89,7 +91,9 @@ impl Worker {
 
     pub fn report(&self, event: Event) -> Result<()> {
         self.active()?;
-        self.send.send(Ok(event)).map_err(|_| CANCEL)
+        self.send.send(Ok(event)).map_err(|_| CANCEL)?;
+        crate::wake::notify();
+        Ok(())
     }
 
     /// Only an explicit decision on the window thread can release this gate.

@@ -93,6 +93,7 @@ fn lookups() -> Option<&'static SyncSender<Lookup>> {
                         if let Some(stop) = job.stop.upgrade()
                             && !stop.load(Ordering::Relaxed)
                         {
+                            let _wake = crate::wake::on_drop();
                             let _ = job.result.send(load_extras(&job.path));
                         }
                     }

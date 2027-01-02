@@ -30,6 +30,7 @@ mod gallery;
 mod health;
 mod help;
 mod integration;
+mod job;
 mod keys;
 mod library;
 mod look;

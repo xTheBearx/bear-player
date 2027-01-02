@@ -15,6 +15,7 @@ mod playback_failure;
 mod texture;
 mod transition;
 mod ui_type;
+mod wake;
 use texture::upload;
 use ui_type::label;
 #[path = "main/shortcuts.rs"]

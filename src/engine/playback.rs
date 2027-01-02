@@ -61,7 +61,7 @@ impl Playback {
         let size = (media.w, media.h);
         let (mut state, commands, stop) = Self::local_channel(&mut media);
         let soon = media.partly();
-        state.metadata.facts = media.read_rest(stop.clone());
+        state.metadata.facts = media.read_rest_notifying(stop.clone(), crate::wake::notify);
         let decoder = Decoder {
             video: state.source.video,
             audio: state.source.audio,

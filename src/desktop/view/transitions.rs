@@ -30,7 +30,7 @@ fn choose(effect: Effect, seed: u32) -> Effect {
 
 pub(super) fn prepare(surface: &mut Surface, p: &Player) {
     let effect = p.ui.gallery.effect;
-    let active = effect != Effect::None && p.loader.interval != 0;
+    let active = p.playing && effect != Effect::None && p.loader.interval != 0;
     let blend = &mut surface.transition;
     if !active || p.ui.compare.active() {
         *blend = Blend::default();

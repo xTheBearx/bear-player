@@ -29,10 +29,12 @@ fn late_previews_from_other_pages_and_windows_are_ignored() {
     };
     browser.answer(Answer::Tile(3, 0, vec![1]), 3);
     assert!(browser.tiles[0].is_some());
+    assert!(crate::wake::take_invalid());
     browser.navigate(K::PageDown);
     browser.answer(Answer::Tile(3, 0, vec![1]), 3);
     browser.answer(Answer::Tile(1, PAGE, vec![1]), 3);
     assert!(browser.tiles[0].is_none());
+    assert!(!crate::wake::take_invalid());
     browser.navigate(K::Down);
     assert_eq!(browser.selected, PAGE + 1);
     browser.navigate(K::Home);

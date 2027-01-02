@@ -26,13 +26,15 @@ impl Shared {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub(super) fn send(&self, command: Command) {
-        self.desk().commands.push(command)
+        self.set(command, |_| {})
     }
     /// Shows a new value at once, although the window has yet to take it over.
     pub(super) fn set(&self, command: Command, change: impl FnOnce(&mut State)) {
         let mut desk = self.desk();
         change(&mut desk.state);
-        desk.commands.push(command)
+        desk.commands.push(command);
+        drop(desk);
+        crate::wake::changed();
     }
     pub(super) fn get<T>(&self, value: impl FnOnce(&State) -> T) -> T {
         value(&self.desk().state)

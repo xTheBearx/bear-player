@@ -323,13 +323,18 @@ impl Native {
             ended,
         })
     }
-    pub(super) fn tick(&mut self, s: &State) -> Vec<Command> {
+    pub(super) fn commands(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.shared.desk().commands)
+    }
+
+    pub(super) fn publish(&mut self, s: &State) {
         let mut desk = self.shared.desk();
-        let commands = std::mem::take(&mut desk.commands);
-        if commands.is_empty() {
-            // Otherwise it would hide for a moment what was set just now.
-            desk.state.clone_from(s)
+        // A setter can arrive after dispatch. Preserve its immediately visible
+        // value until the next wake delivers that command on the SDL thread.
+        if !desk.commands.is_empty() {
+            return;
         }
+        desk.state.clone_from(s);
         if s.position.abs_diff(self.old.position) > 500000 {
             desk.seeked = Some(s.position)
         }
@@ -344,7 +349,6 @@ impl Native {
             drop(desk);
             waker.wake()
         }
-        commands
     }
 }
 impl Drop for Native {

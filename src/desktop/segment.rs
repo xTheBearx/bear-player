@@ -7,8 +7,8 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc::Receiver,
     },
-    thread::JoinHandle,
 };
 
 mod avi;
@@ -24,7 +24,7 @@ type Format = ResultOf<&'static str>;
 
 #[derive(Default)]
 pub(super) struct Segment {
-    pending: Option<JoinHandle<ResultOf<PathBuf>>>,
+    pending: Option<Receiver<ResultOf<PathBuf>>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -129,9 +129,8 @@ impl Player {
             self.msg = "Set A and B on a local audio or video file".into();
             return;
         };
-        let task = std::thread::Builder::new().name("clip export".into());
         self.ui.segment.cancel = clip.cancel.clone();
-        match task.spawn(move || clip.export()) {
+        match job::spawn("clip export", move || clip.export()) {
             Ok(job) => {
                 self.ui.segment.pending = Some(job);
                 self.msg = "Exporting clip…".into();
@@ -141,9 +140,8 @@ impl Player {
     }
 
     pub(super) fn segment_tick(&mut self) {
-        let job = &mut self.ui.segment.pending;
-        if let Some(task) = job.take_if(|t| t.is_finished()) {
-            self.msg = match task.join() {
+        if let Some(result) = job::take(&mut self.ui.segment.pending) {
+            self.msg = match result {
                 Ok(Ok(path)) => format!("Saved {}", path.display()),
                 Ok(Err(e)) => format!("Clip · {e}"),
                 Err(_) => "Clip export interrupted".into(),

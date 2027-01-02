@@ -10,6 +10,8 @@
 | Update only the film surface | `src/desktop/view/present.rs` in `picture_only` and `src/desktop/events/redraw.rs` |
 | Open and retire audio queues | `src/output.rs`, `src/main/transport.rs` and `src/main/devices.rs` |
 | Reuse a retired worker picture | `src/engine/pictures.rs`, `src/engine/isolated/wire.rs` and `src/engine/isolated/tests.rs` |
+| Wake an idle window or deliver job results | `src/wake.rs`, `src/desktop/job.rs`, `src/desktop/events/driver.rs` and `src/desktop/modal.rs` |
+| Watch a folder and cancel monitoring | `src/desktop/library.rs` and `src/desktop/library/watch.rs` |
 | Check idle and paused redraws | `src/desktop/events/redraw.rs`, `src/desktop/events/driver/redraw_tests.rs` and `src/ui_type/cache.rs` |
 | Reduce pictures in the software renderer | `src/main/video.rs`, `src/desktop/view/stage.rs`, `src/color/scaled.rs` and `src/desktop/view/seek.rs` |
 | Request block data for a paused frame | `src/movie.rs`, `src/engine/isolated/wire.rs`, `src/engine/isolated/process_tests.rs` and `src/main/tests.rs` |
@@ -394,17 +396,21 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/gallery/draw.rs`](../src/desktop/gallery/draw.rs) | Draw one bounded page and publish only the controls visible over it. |
 | [`src/desktop/gallery/tests.rs`](../src/desktop/gallery/tests.rs) | Check page ownership, navigation, filtering and real desktop selection. |
 | [`src/desktop/gallery.rs`](../src/desktop/gallery.rs) | Browse a local photo folder without blocking playback or replacing a queue. |
-| [`src/desktop/health.rs`](../src/desktop/health.rs) | Bounded, path-free UI heartbeat. |
+| [`src/desktop/health.rs`](../src/desktop/health.rs) | Bounded, path-free UI heartbeat and retry of unacknowledged worker events. |
 | [`src/desktop/help.rs`](../src/desktop/help.rs) | Route Help menu commands and manual tab events on the desktop thread. |
 | [`src/desktop/icon.rs`](../src/desktop/icon.rs) | Decode the embedded orange Bear Player mark with transparent rounded corners. |
 | [`src/desktop/integration/protocol.rs`](../src/desktop/integration/protocol.rs) | Media commands and playback state exchanged with the desktop. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
+| [`src/desktop/job.rs`](../src/desktop/job.rs) | Publish a single desktop result before waking the SDL thread. |
 | [`src/desktop/keys/catalog.rs`](../src/desktop/keys/catalog.rs) | A single source for shortcut dispatch, menu labels and offline Help. |
 | [`src/desktop/keys.rs`](../src/desktop/keys.rs) | What the keys and the picture under the mouse do. |
 | [`src/desktop/library/confirm.rs`](../src/desktop/library/confirm.rs) | One decision for all affected queues, including asynchronous saves. |
 | [`src/desktop/library/edits.rs`](../src/desktop/library/edits.rs) | Bounded per-queue undo, redo and reopening a recently closed tab. |
 | [`src/desktop/library/lists.rs`](../src/desktop/library/lists.rs) | Read and write named queues and bookmarks on the storage worker. |
 | [`src/desktop/library/queue_tests.rs`](../src/desktop/library/queue_tests.rs) | Exercise queue tabs, side menus, bookmark history and unsaved exits. |
+| [`src/desktop/library/watch/linux.rs`](../src/desktop/library/watch/linux.rs) | Wait on a one-shot inotify watch and the read end of a cancellation pipe. |
+| [`src/desktop/library/watch/windows.rs`](../src/desktop/library/watch/windows.rs) | Wake on a direct child's filename change or a manual cancellation event. |
+| [`src/desktop/library/watch.rs`](../src/desktop/library/watch.rs) | Watch the current directory off the event thread and deliver ordered snapshots. |
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
 | [`src/desktop/linux/bus.rs`](../src/desktop/linux/bus.rs) | Drive MPRIS notifications and track changes of desktop tray ownership. |
 | [`src/desktop/linux/desk.rs`](../src/desktop/linux/desk.rs) | Share playback state and queued commands between the SDL and D-Bus threads. |
@@ -696,6 +702,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/movie/audio.rs`](../src/movie/audio.rs) | Place audio packets on the movie clock and decode sample ranges. |
 | [`src/movie/gaps.rs`](../src/movie/gaps.rs) | Find missing intervals on the selected picture or sound clock. |
 | [`src/movie/quick/adopt.rs`](../src/movie/quick/adopt.rs) | Validate packet mappings and move active playback onto an expanded index. |
+| [`src/movie/quick/background.rs`](../src/movie/quick/background.rs) | Deliver the complete index before notifying the desktop. |
 | [`src/movie/quick/comparison.rs`](../src/movie/quick/comparison.rs) | Compare timestamps and content of early and complete playback. |
 | [`src/movie/quick/parity.rs`](../src/movie/quick/parity.rs) | Compare whole and partial playback with deterministic seeks and delayed indexing. |
 | [`src/movie/quick.rs`](../src/movie/quick.rs) | Start of a film without reading all of the file first. |
@@ -1012,6 +1019,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/vvc/tree.rs`](../src/vvc/tree.rs) | Slice data, coding tree units and the coding tree, H.266 7.3.11. |
 | [`src/vvc/unit/modes.rs`](../src/vvc/unit/modes.rs) | Intra prediction direction and inter sub-block selection. |
 | [`src/vvc/unit.rs`](../src/vvc/unit.rs) | Coding units, H.266 7.3.11.5, and intra prediction modes, 8.4.2 to 8.4.4. |
+| [`src/wake.rs`](../src/wake.rs) | Wake the single SDL event pump without passing job results through SDL. |
 | [`src/wide.rs`](../src/wide.rs) | Compile a function once for the baseline target and once with AVX2, and choose between them at run time. |
 | [`src/wma/block.rs`](../src/wma/block.rs) | WMA Standard block gains, scale envelopes and spectral reconstruction. |
 | [`src/wma/envelope.rs`](../src/wma/envelope.rs) | Reconstruct spectral envelopes from the transmitted LSP coordinates. |

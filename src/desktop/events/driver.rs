@@ -15,6 +15,9 @@ type Draw = Result<(), String>;
 type Batch = Vec<Event>;
 
 pub(super) struct Driver<'a> {
+    wake: crate::wake::Registration,
+    #[cfg(windows)]
+    timer: Option<modal::Timer>,
     ctx: Sdl,
     events: EventPump,
     video: VideoSubsystem,
@@ -38,19 +41,16 @@ impl<'a> Driver<'a> {
         private: bool,
         c: &mut Canvas,
     ) -> Result<Self, String> {
-        let last = Instant::now();
         let video = ctx.video()?;
-        let timing = Timing {
-            last,
-            activity: last,
-            checkpoint: last,
-        };
         Ok(Self {
             events: ctx.event_pump()?,
+            wake: crate::wake::Registration::start(&ctx)?,
             ctx,
+            #[cfg(windows)]
+            timer: None,
             input: video.text_input(),
             video,
-            timing,
+            timing: Timing::new(Instant::now()),
             creator,
             surface: view::Surface::new(creator),
             reader: access::Bridge::new(c),
@@ -64,6 +64,7 @@ impl<'a> Driver<'a> {
     }
 
     pub fn step(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Next {
+        self.wake.begin();
         let cycle = Instant::now();
         #[cfg(test)]
         restless::beat(p);
@@ -71,7 +72,6 @@ impl<'a> Driver<'a> {
         if !self.controls.tick(p, c) && p.confirm_exit(false) {
             return Ok(false);
         }
-        self.awake.update(p.need(), &self.video);
         if !poll(p, c) {
             return Ok(false);
         }
@@ -81,33 +81,75 @@ impl<'a> Driver<'a> {
         let typing = mode(p, c, &self.input);
         p.remember_layout(c);
         p.update_menu(cycle);
-        let budget = self.advance(p);
+        self.advance(p);
         self.paint_if_due(p, c, f)?;
-        let remaining = budget.saturating_sub(self.timing.last.elapsed());
-        let events = self.poll_sdl(p, c, f, remaining);
+        self.awake.update(p.need(), &self.video);
+        self.controls.publish(p, c);
+        let wait = self.wait(p);
+        let events = self.poll_sdl(p, c, f, wait);
+        if !p.playing {
+            // A resume event must not charge time spent paused to the video.
+            self.timing.last = Instant::now();
+        }
         self.pump(p, c, events, typing)
     }
 
     fn paint_if_due(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {
         self.reader.begin(p);
+        if p.ui.feedback.expired() {
+            view::feedback::tick(p);
+            self.redraw.invalidate();
+        }
+        if crate::wake::take_invalid() {
+            self.redraw.invalidate();
+        }
         let interactive = self.timing.activity.elapsed()
             < look::tokens::DELAY + look::tokens::SLIDE
-            || p.ui.labels.enabled
             || p.ui.scrub
             || p.ui.drag.is_some();
         if self.redraw.needed(p, self.timing.last, interactive) {
+            let area = p.ui.film;
             self.draw(p, c, f)?;
+            if area != p.ui.film && p.is_still() {
+                // The layout now knows which pixels the photo decoder needs.
+                crate::wake::notify();
+            }
         }
         Ok(())
     }
 
-    fn advance(&mut self, p: &mut Player) -> Duration {
+    fn advance(&mut self, p: &mut Player) {
         // Select the due picture before drawing it. Sleeping between the
         // selection and the draw would add one entire event-loop interval.
         p.ui.health.pulse("playback");
         self.timing.advance(p, &self.ctx);
+        p.warm_images();
+        p.tile_tick();
+    }
+
+    fn wait(&self, p: &Player) -> Option<Duration> {
         let quiet = self.timing.activity.elapsed() >= look::tokens::DELAY + look::tokens::SLIDE;
-        pacing::budget(p, quiet)
+        let next = pacing::budget(p, quiet).map(|d| d.saturating_sub(self.timing.last.elapsed()));
+        let audio = if p.playing || p.ui.scrub || p.ui.rescue.opening || p.ui.compare.pending() {
+            None
+        } else {
+            p.audio.sleep_deadline()
+        };
+        let ui = &p.ui;
+        [
+            next,
+            audio,
+            self.redraw.deadline(p),
+            self.controls.deadline(),
+            ui.feedback.deadline(),
+            ui.session.deadline(),
+            ui.tiles.deadline(),
+            ui.preload.deadline(),
+            ui.capture.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn draw(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {
@@ -140,9 +182,20 @@ impl<'a> Driver<'a> {
         Ok(())
     }
 
-    fn poll_sdl(&mut self, p: &mut Player, c: &mut Canvas, f: &Font, wait: Duration) -> Batch {
-        p.ui.health.pulse("events");
-        let list = modal::collect(&mut self.events, wait, &mut || {
+    fn poll_sdl(
+        &mut self,
+        p: &mut Player,
+        c: &mut Canvas,
+        f: &Font,
+        wait: Option<Duration>,
+    ) -> Batch {
+        // Windows only needs nested move/resize ticks during playback.
+        #[cfg(windows)]
+        if p.playing != self.timer.is_some() {
+            self.timer = p.playing.then(modal::Timer::start);
+        }
+        p.ui.health.waiting(wait);
+        let mut list = modal::collect(&mut self.events, wait, &mut || {
             p.ui.health.pulse("window move");
             let now = Instant::now();
             p.go_on((now - self.timing.last).as_secs_f64().min(0.1));
@@ -151,6 +204,8 @@ impl<'a> Driver<'a> {
                 self.surface = view::Surface::new(self.creator);
             }
         });
+        p.ui.health.pulse("event delivery");
+        list.retain(|event| !crate::wake::marker(event));
         #[cfg(test)]
         let list = restless::focus::inject(list);
         list

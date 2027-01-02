@@ -13,6 +13,9 @@ impl Compare {
     pub fn active(&self) -> bool {
         self.loader.busy() || self.reference.is_some()
     }
+    pub fn pending(&self) -> bool {
+        self.active() && !self.ready
+    }
     pub fn close(&mut self) {
         self.loader.cancel();
         self.reference = None;

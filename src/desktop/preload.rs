@@ -3,6 +3,8 @@
 use super::*;
 use std::path::Path;
 
+const SETTLE: Duration = Duration::from_millis(120);
+
 #[derive(Default)]
 pub(crate) struct Preload {
     ahead: engine::Ahead,
@@ -11,6 +13,10 @@ pub(crate) struct Preload {
 }
 
 impl Preload {
+    pub(super) fn deadline(&self) -> Option<Duration> {
+        self.since.map(|t| SETTLE.saturating_sub(t.elapsed()))
+    }
+
     pub(super) fn cancel(&mut self) {
         self.since = None;
         self.targets = Default::default();
@@ -26,7 +32,7 @@ impl Preload {
             return;
         }
         let Some(since) = self.since else { return };
-        if now.duration_since(since) >= Duration::from_millis(120) {
+        if now.duration_since(since) >= SETTLE {
             self.since = None;
             let photo = |p: &&PathBuf| local_photo(p);
             let eligible = self
@@ -142,7 +148,9 @@ mod tests {
         let paths = ["a.mp4", "b.mp4"].map(PathBuf::from);
         let first = neighbours(&paths, 0, false);
         let second = neighbours(&paths, 1, false);
+        assert_eq!(preload.deadline(), None);
         preload.update(first, now);
+        assert!(preload.deadline().is_some());
         let end = now + Duration::from_millis(119);
         preload.update(first, end);
         assert_eq!(preload.since, Some(now));
@@ -150,6 +158,7 @@ mod tests {
         assert_eq!(preload.since, Some(end));
         preload.update(second, end + Duration::from_millis(120));
         assert_eq!(preload.since, None);
+        assert_eq!(preload.deadline(), None);
         preload.cancel();
         assert_eq!(preload.targets, [None, None]);
     }

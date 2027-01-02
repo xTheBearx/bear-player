@@ -264,6 +264,8 @@ impl Updates {
             }
             completed => return Some(self.finish(completed)),
         }
+        // Other stages may already be queued behind this one.
+        crate::wake::notify();
         Some(false)
     }
     fn finish(&mut self, event: Result<Event>) -> bool {

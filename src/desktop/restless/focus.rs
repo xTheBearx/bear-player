@@ -68,6 +68,7 @@ impl Hand {
             return;
         }
         *DROP.lock().unwrap() = Some((film.into(), scan));
+        crate::wake::notify();
         self.until("The film does not open", |b| {
             ready(b) || b.replace_row.is_some()
         });
@@ -80,6 +81,7 @@ impl Hand {
     fn refresh_devices(&mut self) {
         self.window(WindowEvent::DisplayChanged(0));
         DEVICES.store(true, Ordering::Release);
+        crate::wake::notify();
     }
 
     pub(super) fn exercise_focus(&mut self, film: &str) {

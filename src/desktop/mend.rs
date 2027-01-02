@@ -196,23 +196,31 @@ impl Drop for Job {
     }
 }
 
+fn publish_progress(shown: &Mutex<Option<String>>, text: String) {
+    if shown.lock().unwrap().replace(text).is_none() {
+        crate::wake::notify();
+    }
+}
+
 impl Job {
     fn start(path: PathBuf, mode: Mode) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, result) = mpsc::channel();
         let (from, flag) = (path.clone(), cancel.clone());
         let progress = Arc::new(Mutex::new(None));
         let shown = progress.clone();
         let task = mode.clone();
         let working = engine::Working::new();
-        // A spawn failure drops the sender and is reported by poll.
-        let _ = std::thread::Builder::new().spawn(move || {
+        let result = job::spawn("media repair", move || {
             let _working = working;
-            let report = |text| *shown.lock().unwrap() = Some(text);
+            let report = |text| publish_progress(&shown, text);
             let run = || task.run(&from, flag, &report);
             let answer = catch_unwind(AssertUnwindSafe(run));
-            let failed = |_| Err("The repair failed".into());
-            let _ = tx.send(answer.unwrap_or_else(failed));
+            answer.unwrap_or_else(|_| Err("The repair failed".into()))
+        })
+        .unwrap_or_else(|_| {
+            // Deliver spawn failures through the same path as interrupted jobs.
+            crate::wake::notify();
+            mpsc::channel().1
         });
         Self {
             result,

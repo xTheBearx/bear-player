@@ -87,7 +87,14 @@ impl Worker {
     fn poll(&mut self, scan: bool) -> Option<Result<Track, String>> {
         if let Some(rx) = &self.running {
             match rx.try_recv() {
-                Ok(track) => return (!self.cancel.load(Ordering::Relaxed)).then_some(track),
+                Ok(track) => {
+                    // The final track and disconnect can share one wake.
+                    // A queued batch needs another pass to start.
+                    if !self.pending.is_empty() {
+                        crate::wake::notify();
+                    }
+                    return (!self.cancel.load(Ordering::Relaxed)).then_some(track);
+                }
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => self.running = None,
             }
@@ -110,15 +117,18 @@ impl Worker {
         let cancel = self.cancel.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new().spawn(move || {
+            let _wake = crate::wake::on_drop();
+            let sender = tx;
             let files = if scan {
                 discover(&paths[0], &cancel)
             } else {
                 paths
             };
             for path in files {
-                if cancel.load(Ordering::Relaxed) || tx.send(read(&path)).is_err() {
+                if cancel.load(Ordering::Relaxed) || sender.send(read(&path)).is_err() {
                     break;
                 }
+                crate::wake::notify();
             }
         })?;
         self.running = Some(rx);
@@ -156,6 +166,7 @@ impl Player {
         if manual.pending.len() < LIMIT {
             manual.pending.push(path);
             manual.select_pending = true;
+            crate::wake::notify();
         } else {
             self.msg = "Too many pending subtitles".into();
         }
@@ -165,6 +176,7 @@ impl Player {
         self.prefer_caption();
         if !bear_player::network::remote(&self.list[self.idx]) {
             self.ui.sidecars.auto.pending.push(path);
+            crate::wake::notify();
         }
     }
 
@@ -225,6 +237,7 @@ impl Player {
         }
         self.ui.captions.push((track.name, track.cues));
         self.prefer_caption();
+        crate::wake::invalidate();
         Ok(())
     }
 

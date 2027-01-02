@@ -138,24 +138,20 @@ impl Picker {
         if items.is_empty() {
             return "Select at least one file type".into();
         }
-        let (tx, rx) = mpsc::channel();
-        if let Err(e) = std::thread::Builder::new().spawn(move || {
-            let result = std::env::current_exe().and_then(|exe| apply(&exe, &items));
-            let _ = tx.send(result.map_err(|e| format!("Default apps · {e}")));
-        }) {
-            return e.to_string();
+        let job = super::job::spawn("default apps", move || {
+            std::env::current_exe()
+                .and_then(|exe| apply(&exe, &items))
+                .map_err(|e| format!("Default apps · {e}"))
+        });
+        match job {
+            Ok(rx) => self.job = Some(rx),
+            Err(e) => return e.to_string(),
         }
-        self.job = Some(rx);
         "Updating default apps…".into()
     }
     pub fn poll(&mut self) -> Option<Result<String, String>> {
-        let result = match self.job.as_ref()?.try_recv() {
-            Ok(s) => s,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(_) => Err("Default app registration stopped".into()),
-        };
-        self.job = None;
-        Some(result)
+        let result = super::job::take(&mut self.job)?;
+        Some(result.unwrap_or_else(|_| Err("Default app registration stopped".into())))
     }
 }
 

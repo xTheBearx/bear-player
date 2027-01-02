@@ -18,8 +18,13 @@ impl Player {
             return;
         }
         // The film goes on, and the window answers, while the dialog is open.
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(files::choose(d)));
+        let Ok(rx) = job::spawn("file dialog", move || files::choose(d)) else {
+            self.msg = "The file dialog failed".into();
+            if d == Dialog::Save {
+                self.save_cancelled();
+            }
+            return;
+        };
         self.ui.asking = Some(Asking {
             dialog: d,
             answer: rx,

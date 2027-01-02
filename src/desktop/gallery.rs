@@ -1,6 +1,6 @@
 //! Browse a local photo folder without blocking playback or replacing a queue.
 use super::*;
-use std::{path::Path, thread::JoinHandle};
+use std::{path::Path, sync::mpsc::Receiver};
 
 mod draw;
 #[cfg(test)]
@@ -35,7 +35,7 @@ pub(super) enum Command {
 pub(super) struct Gallery {
     pub effect: Effect,
     browser: Option<Browser>,
-    worker: Option<JoinHandle<Answer>>,
+    worker: Option<Receiver<Answer>>,
     generation: u64,
 }
 
@@ -135,20 +135,21 @@ impl Browser {
             Answer::Tile(id, i, data) if id == current && i / PAGE == page => {
                 self.tiles[i % PAGE] = Some(data);
             }
-            _ => (),
+            _ => return,
         }
+        crate::wake::invalidate();
     }
 
-    fn request(&self, id: u64) -> Option<std::io::Result<JoinHandle<Answer>>> {
-        let task = std::thread::Builder::new().name("photo browser".into());
+    fn request(&self, id: u64) -> Option<std::io::Result<Receiver<Answer>>> {
+        let name = "photo browser";
         if self.scanning {
             let path = self.source.clone();
-            return Some(task.spawn(move || Answer::Folder(id, folder(&path))));
+            return Some(job::spawn(name, move || Answer::Folder(id, folder(&path))));
         }
         let offset = self.tiles.iter().position(Option::is_none)?;
         let index = self.first() + offset;
         let path = self.files.get(index)?.clone();
-        Some(task.spawn(move || {
+        Some(job::spawn(name, move || {
             let data = capture::thumbnail(&path).unwrap_or_default();
             Answer::Tile(id, index, data)
         }))
@@ -161,16 +162,20 @@ impl Gallery {
     }
 
     fn tick(&mut self) {
-        if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+        let result = job::take(&mut self.worker);
+        if self.worker.is_some() {
             return;
         }
-        let result = self.worker.take().map(|w| w.join());
         let Some(browser) = &mut self.browser else {
             return;
         };
         match result {
             Some(Ok(answer)) => browser.answer(answer, self.generation),
-            Some(Err(_)) => browser.status = "Preview stopped".into(),
+            Some(Err(_)) => {
+                browser.scanning = false;
+                browser.status = "Preview stopped".into();
+                crate::wake::invalidate();
+            }
             None => (),
         }
         if !browser.scanning && !browser.status.is_empty() {
@@ -181,6 +186,7 @@ impl Gallery {
             Some(Err(e)) => {
                 browser.scanning = false;
                 browser.status = e.to_string();
+                crate::wake::invalidate();
             }
             None => (),
         }

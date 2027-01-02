@@ -1,4 +1,4 @@
-//! Bounded, path-free UI heartbeat. The observer never calls SDL.
+//! Bounded, path-free UI heartbeat and retry of unacknowledged worker events.
 use super::*;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ struct Beat {
     actions: VecDeque<&'static str>,
     incident: Option<String>,
     reported: bool,
+    sleeping: bool,
     count: usize,
 }
 
@@ -24,6 +25,7 @@ impl Default for Beat {
             actions: VecDeque::new(),
             incident: None,
             reported: false,
+            sleeping: false,
             count: 0,
         }
     }
@@ -31,7 +33,7 @@ impl Default for Beat {
 
 impl Beat {
     fn inspect(&mut self, now: Instant) -> Option<String> {
-        if self.reported || now.duration_since(self.at) < LIMIT {
+        if self.sleeping || self.reported || now.duration_since(self.at) < LIMIT {
             return None;
         }
         self.log.record("delay", self.phase);
@@ -69,6 +71,7 @@ impl Health {
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
                     let Some(beat) = weak.upgrade() else { break };
+                    crate::wake::retry_pending();
                     let mut b = beat.lock().unwrap();
                     b.inspect(Instant::now());
                     tick += 1;
@@ -85,6 +88,15 @@ impl Health {
         beat.at = Instant::now();
         beat.phase = phase;
         beat.reported = false;
+        beat.sleeping = false;
+    }
+
+    pub(crate) fn waiting(&self, timeout: Option<Duration>) {
+        let mut beat = self.beat.lock().unwrap();
+        beat.phase = "waiting for events";
+        beat.at = Instant::now() + timeout.unwrap_or_default();
+        beat.reported = false;
+        beat.sleeping = timeout.is_none();
     }
 
     pub(crate) fn action(&self, what: &'static str) {
@@ -264,6 +276,23 @@ fn stalled_heartbeat_is_bounded_and_rearms() {
     let at = b.at;
     assert!(b.inspect(at + LIMIT).unwrap().contains("events"));
     assert_eq!(b.count, 2);
+}
+
+#[test]
+fn intentional_sleep_is_not_a_ui_stall() {
+    let h = Health::default();
+    h.waiting(None);
+    let later = Instant::now() + Duration::from_secs(3600);
+    assert!(h.beat.lock().unwrap().inspect(later).is_none());
+    h.waiting(Some(Duration::from_secs(30)));
+    let mut b = h.beat.lock().unwrap();
+    let due = b.at;
+    assert!(b.inspect(due).is_none());
+    assert!(b.inspect(due + LIMIT).is_some());
+    drop(b);
+    h.waiting(None);
+    h.pulse("drawing");
+    assert!(h.beat.lock().unwrap().inspect(later).is_some());
 }
 
 #[test]

@@ -135,3 +135,16 @@ only after the old frame leaves the display. Keep all worker input checks
 and the same wire format. No writable memory crosses the process boundary.
 Keep scalar codec fallbacks and compare optimized output with the prior
 build. See [playback performance](PLAYBACK-PERFORMANCE.md).
+
+## 2027-01-02 · Idle wakeups and job completion
+
+Let SDL block indefinitely when there is no deadline. Keep queued results
+on their own channels. Signal after publication or disconnection, clear
+the wake flag before draining and invalidate the display only for visible
+changes. Preserve the first input event returned by the wait. Keep timed
+playback and device deadlines separate from redraw decisions.
+
+Use cancellable native folder notifications with a worker retry when
+the watch is unavailable. Keep OS callbacks off the rendering path.
+Check [quiet windows](PLAYBACK-PERFORMANCE.md#pre-release-redraw-checks)
+for zero redundant draws and verify recovery from real input.

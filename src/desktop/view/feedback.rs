@@ -23,6 +23,16 @@ impl Feedback {
         }
     }
 
+    pub(in crate::desktop) fn expired(&self) -> bool {
+        self.deadline() == Some(Duration::ZERO)
+    }
+
+    pub(in crate::desktop) fn deadline(&self) -> Option<Duration> {
+        self.last
+            .as_ref()
+            .map(|(start, ..)| OUTCOME.saturating_sub(start.elapsed()))
+    }
+
     pub(in crate::desktop) fn result(&self) -> Option<bool> {
         self.last.as_ref().map(|(_, ok, _)| *ok)
     }
@@ -36,7 +46,7 @@ impl Player {
     }
 }
 
-pub(super) fn tick(p: &mut Player) {
+pub(in crate::desktop) fn tick(p: &mut Player) {
     p.ui.feedback.update(&mut p.msg, Instant::now());
 }
 

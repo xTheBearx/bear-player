@@ -11,11 +11,13 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::AtomicBool,
-        mpsc::{self, Receiver, TryRecvError},
+        mpsc::{Receiver, TryRecvError},
     },
 };
 
 mod adopt;
+mod background;
+pub(crate) use background::rest;
 /// Smaller files are read at once.
 const LEAST: u64 = 16 << 20;
 /// So many pictures at the end of a part may still change places with others.
@@ -360,45 +362,6 @@ impl Movie {
     }
 }
 
-impl Facts {
-    fn from_media(path: &Path, m: &mut Media) -> Self {
-        Self {
-            duration: m.duration(),
-            tracks: m.audio_tracks(),
-            captions: m.subtitle_tracks().to_vec(),
-            languages: m.languages().to_vec(),
-            chapters: m.chapters().to_vec(),
-            fonts: m.take_fonts(),
-            missing: m.missing().to_vec(),
-            notice: m.notice().map(String::from),
-            details: crate::details(path, Some(m)),
-        }
-    }
-}
-
-/// Open all of a file on another thread until `stop` is set.
-pub(crate) fn rest(
-    path: PathBuf,
-    stop: Arc<AtomicBool>,
-    open: impl FnOnce() -> Result<Media, String> + Send + 'static,
-) -> Option<(Receiver<Box<Media>>, Receiver<Facts>)> {
-    let (send, whole) = mpsc::channel();
-    let (tell, facts) = mpsc::channel();
-    let work = move || {
-        let done = index::interruptible(stop, || {
-            let mut m = open()?;
-            let facts = Facts::from_media(&path, &mut m);
-            Ok((facts, m))
-        });
-        if let Ok((facts, m)) = done {
-            let _ = send.send(Box::new(m));
-            let _ = tell.send(facts);
-        }
-    };
-    let thread = std::thread::Builder::new().name("bear-index".into());
-    thread.stack_size(8 << 20).spawn(work).ok()?;
-    Some((whole, facts))
-}
 impl Media {
     /// Open a file for playback, by a part of it if possible. Then `reach` has
     /// to come before each jump, and `follow` before each picture.
@@ -438,14 +401,24 @@ impl Media {
     }
     /// Read the rest of the file on another thread until `stop` is set.
     pub fn read_rest(&mut self, stop: Arc<AtomicBool>) -> Option<Receiver<Facts>> {
+        self.read_rest_notifying(stop, || {})
+    }
+
+    /// As [`Media::read_rest`], with a worker-thread notification once the
+    /// reply is available or the channel has closed without a result.
+    pub fn read_rest_notifying(
+        &mut self,
+        stop: Arc<AtomicBool>,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Option<Receiver<Facts>> {
         if let Some(s) = &mut self.stream {
-            return asf::read_rest(s.wmv_mut()?, stop);
+            return asf::read_rest(s.wmv_mut()?, stop, notify);
         }
         let a = self.movie.as_mut()?;
         let q = a.quick.as_mut()?;
         q.stop = stop.clone();
         let (path, selected, origin) = (q.path.clone(), q.selected, a.origin);
-        let (whole, facts) = rest(q.path.clone(), stop, move || {
+        let (whole, facts) = rest(q.path.clone(), stop, notify, move || {
             Movie::whole(&path, selected, origin, true)
         })?;
         q.whole = Some(whole);

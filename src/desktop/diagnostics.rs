@@ -3,7 +3,7 @@ mod log;
 pub(super) use log::Log;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 #[derive(Default)]
 pub(super) struct Folder(Option<Receiver<bool>>);
@@ -14,24 +14,18 @@ impl Folder {
             .and_then(Path::parent)
             .ok_or("No diagnostics folder in private mode")?;
         let path = dir.join("diagnostics");
-        let (tx, rx) = mpsc::channel();
-        let task = std::thread::Builder::new().spawn(move || {
-            let shown = manager().is_some_and(|cmd| open_folder(&path, cmd));
-            let _ = tx.send(shown);
-        });
-        task.map_err(|_| "Could not start the file manager")?;
+        let rx = super::job::spawn("file manager", move || {
+            manager().is_some_and(|cmd| open_folder(&path, cmd))
+        })
+        .map_err(|_| "Could not start the file manager")?;
         self.0 = Some(rx);
         Ok(())
     }
     pub(super) fn poll(&mut self) -> Result<(), &'static str> {
-        let Some(rx) = &self.0 else { return Ok(()) };
-        let result = match rx.try_recv() {
-            Ok(true) => Ok(()),
-            Err(TryRecvError::Empty) => return Ok(()),
+        match super::job::take(&mut self.0) {
+            None | Some(Ok(true)) => Ok(()),
             _ => Err("Could not open the diagnostics folder"),
-        };
-        self.0 = None;
-        result
+        }
     }
 }
 
@@ -81,7 +75,7 @@ fn diagnostics_need_a_profile_and_report_a_failed_open_once() {
         Err("No diagnostics folder in private mode")
     );
     assert!(folder.0.is_none());
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel();
     folder.0 = Some(rx);
     assert!(folder.poll().is_ok() && folder.0.is_some());
     tx.send(false).unwrap();

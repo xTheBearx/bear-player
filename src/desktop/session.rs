@@ -52,19 +52,32 @@ impl Session {
     }
 
     fn poll(&mut self) -> Option<String> {
-        let worker = self.worker.as_ref()?;
-        match worker.replies.try_recv() {
-            Ok(Reply::Ready(result)) => self.ready(result),
-            Ok(Reply::Saved(result)) => {
-                self.writing = false;
-                result.err().map(|e| format!("Session error · {e}"))
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                *self = Self::default();
-                Some("Session writer stopped".into())
-            }
+        // The writer can acknowledge a checkpoint and a user request
+        // together. Consume both before the window sleeps again.
+        let mut message = None;
+        while let Some(worker) = &self.worker {
+            let update = match worker.replies.try_recv() {
+                Ok(Reply::Ready(result)) => {
+                    let prior = (self.enabled(), self.available());
+                    let notice = self.ready(result);
+                    if prior != (self.enabled(), self.available()) {
+                        crate::wake::invalidate();
+                    }
+                    notice
+                }
+                Ok(Reply::Saved(result)) => {
+                    self.writing = false;
+                    result.err().map(|e| format!("Session error · {e}"))
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    *self = Self::default();
+                    return Some("Session writer stopped".into());
+                }
+            };
+            message = update.or(message);
         }
+        message
     }
 
     fn ready(&mut self, result: Result<State, String>) -> Option<String> {
@@ -84,12 +97,16 @@ impl Session {
         }
     }
 
+    pub(super) fn deadline(&self) -> Option<Duration> {
+        if self.waiting || self.writing || !matches!(self.state, State::On) {
+            return None;
+        }
+        let remaining = |last: Instant| Duration::from_secs(10).saturating_sub(last.elapsed());
+        Some(self.last.map_or(Duration::ZERO, remaining))
+    }
+
     fn due(&self) -> bool {
-        let interval = Duration::from_secs(10);
-        !self.waiting
-            && !self.writing
-            && matches!(self.state, State::On)
-            && self.last.is_none_or(|last| last.elapsed() >= interval)
+        self.deadline() == Some(Duration::ZERO)
     }
 }
 

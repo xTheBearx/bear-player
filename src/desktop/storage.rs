@@ -64,12 +64,7 @@ impl Storage {
         let Some((kind, job)) = self.pending.pop_front() else {
             return Ok(());
         };
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("bear-storage".into())
-            .spawn(move || {
-                let _ = tx.send(job());
-            })
+        let rx = job::spawn("bear-storage", job)
             .map_err(|e| format!("Cannot start storage worker · {e}"))?;
         self.active = Some((kind, rx));
         Ok(())
@@ -131,13 +126,28 @@ impl Player {
         let hold = self.hold_imports();
         let io = &mut self.ui.storage;
         if !hold && let Some(apply) = io.deferred.pop_front() {
-            return apply(self);
+            // A completed write and other deferred imports can share this wake.
+            apply(self);
+            crate::wake::invalidate();
+            crate::wake::notify();
+            return;
         }
         match io.poll() {
             Ok(Some((Kind::Import, apply))) if hold => io.deferred.push_back(apply),
-            Ok(Some((_, apply))) => apply(self),
+            Ok(Some((kind, apply))) => {
+                apply(self);
+                if !matches!(kind, Kind::History | Kind::Settings) {
+                    crate::wake::invalidate();
+                }
+            }
             Err(e) => self.msg = e,
-            _ => (),
+            Ok(None) => return,
+        }
+        // The last result may be the only event. Start queued work on
+        // the next pass, after its predecessor's delivery has taken effect.
+        let io = &self.ui.storage;
+        if io.active.is_none() && !io.pending.is_empty() {
+            crate::wake::notify();
         }
     }
 

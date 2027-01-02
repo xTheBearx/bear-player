@@ -23,6 +23,12 @@ fn paste(ctx: &sdl2::Sdl) -> Result<Option<String>, String> {
 }
 
 fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
+    if !p.ui.lib.exit {
+        // Dismissing a picker can release a deferred import. A saved
+        // playlist may also complete a pending quit in this same pass.
+        p.answer();
+        p.storage_tick();
+    }
     if p.ui.lib.exit {
         p.remember();
         return false;
@@ -30,13 +36,10 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
     finish_consent(p, c);
     p.ui.fit.update(c, p.ui.history.size, p.ui.pip.is_some());
     let (w, h) = zoom::size(c).unwrap_or((1100, 680));
-    p.storage_tick();
     p.session_tick();
     p.gallery_tick();
     p.segment_tick();
     p.analysis_tick();
-    p.tile_tick();
-    p.warm_images();
     p.poll_sidecars();
     p.poll_diagnostics();
     p.refresh_folder();
@@ -46,7 +49,6 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
     }
     p.update_capture(w, h);
     p.update_mend();
-    p.answer();
 
     true
 }
@@ -91,6 +93,14 @@ struct Timing {
 }
 
 impl Timing {
+    fn new(last: Instant) -> Self {
+        Self {
+            last,
+            activity: last,
+            checkpoint: last,
+        }
+    }
+
     fn hide_controls(&self, p: &Player) -> bool {
         (p.ui.pip.is_some()
             || p.ui.full
@@ -477,8 +487,6 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let creator = c.texture_creator();
     p.ui.detect_renderer(&c);
     let mut driver = driver::Driver::new(ctx, &creator, private, &mut c)?;
-    #[cfg(windows)]
-    let _timer = modal::Timer::start();
     while driver.step(&mut p, &mut c, &f)? {}
     p.save_layout();
     p.session_close();

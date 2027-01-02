@@ -193,7 +193,9 @@ fn index(rx: Receiver<Open>, report: Arc<Report>) {
             decode(&job, &report)
         })
         .unwrap_or_else(|_| Err("Indexer failed".into()));
-        let _ = job.reply.send(result);
+        if job.reply.send(result).is_ok() {
+            crate::wake::notify();
+        }
     }
 }
 
