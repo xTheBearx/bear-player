@@ -14,7 +14,7 @@ while you watch, save a clip or recover footage from a damaged recording.
 [publisher]: https://github.com/xTheBearx/bear-player/blob/main/packaging/Bear-Windows.cer
 [protection]: #protection-against-harmful-media-files
 
-This guide covers Bear Player 0.6.8. **Help → About Bear Player** shows
+This guide covers Bear Player 0.6.9. **Help → About Bear Player** shows
 your version and processor architecture. Select **Release notes** to read
 about that version on GitHub.
 
@@ -32,8 +32,8 @@ On the [latest release page](https://github.com/xTheBearx/bear-player/releases/l
 
 On Windows you can also download `bear-player.exe` and run it without installing. Installing Bear Player leaves your [default apps](#default-applications) unchanged.
 
-**Upgrading from 0.6.7 or earlier on Windows or Linux?** Install 0.6.8
-manually once from the [official downloads][download]. The signing key
+**Upgrading from 0.6.7 or earlier on Windows or Linux?** Install the
+latest version manually from the [official downloads][download]. The signing key
 changed, so older players that check signatures will reject the new update.
 Check the [publisher fingerprint](#safety-and-privacy), close the player,
 then run the installer for your system. Your settings and playlists stay
@@ -540,8 +540,8 @@ Changes you make to default apps still apply.
 
 Windows may show an unknown publisher warning for self-signed certificates.
 The [public certificate][publisher] names `xTheBearx` as the publisher
-and is shared with Bear Torrent and Bear PDF. In 0.6.8, choose **Signing
-details** in **About Bear Player** or **Check for updates** and select
+and is shared with Bear Torrent and Bear PDF. In 0.6.8 or later, choose
+**Signing details** in **About Bear Player** or **Check for updates** and select
 **Copy fingerprint**. Compare the SHA-256 fingerprint you copied with
 this value and with the installer signer.
 

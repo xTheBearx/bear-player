@@ -631,7 +631,7 @@ After installation, the external installer’s temporary `bear-update-*`
 folder can be removed.
 
 **Key rotation.** Versions 0.6.0 through 0.6.7 require the previous key.
-Users on Windows and Linux need a one-time manual install of 0.6.8.
+To upgrade from those versions, install 0.6.8 or later manually once.
 The [release notes](tools/publish.py) explain this before the downloads.
 Leave both fingerprints clearly labelled in the guide during the change.
 
