@@ -1,12 +1,37 @@
 """Format graphics-card diagnostics without running any device checks."""
 
+from math import isfinite
+
+
+def complete(result):
+    """Check both the timed run and the separate comparison with seeks."""
+    pictures = result.get("pictures", 0)
+    compared = result.get("compared", 0)
+    device = result.get("device")
+    return (
+        pictures > 1
+        and compared >= pictures
+        and bool(device)
+        and result.get("timed_device", device) == device
+        and result.get("decoded_by_card") == pictures - 1
+        and result.get("compared_from_card") == compared - 1
+    )
+
+
+def rate(result, side):
+    elapsed = result.get(side)
+    if result.get("error") or not elapsed:
+        return None
+    if not isfinite(elapsed) or elapsed <= 0:
+        return None
+    if side == "card_ms" and not complete(result):
+        return None
+    return 1000 * (result["pictures"] - 1) / elapsed
+
 
 def speed(result, side):
-    return (
-        f"{1000 * (result['pictures'] - 1) / max(result[side], 1):.0f}"
-        if side in result
-        else ""
-    )
+    value = rate(result, side)
+    return "" if value is None else f"{value:.0f}"
 
 
 def table(head, rows):

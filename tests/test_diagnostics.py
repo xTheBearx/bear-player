@@ -46,8 +46,10 @@ class DeviceChecks(unittest.TestCase):
 
     def test_card_output_must_override_missing_device_and_status_lines(self):
         result = {
-            "decoded_by_card": True,
-            "compared_from_card": 8,
+            "device": "test GPU",
+            "pictures": 9,
+            "decoded_by_card": 8,
+            "compared_from_card": 9,
             "compared": 10,
             "largest_difference": 2,
         }

@@ -42,6 +42,9 @@ Use `cargo run --example details -- FILE` to print the same information as the *
 
 ## Verification
 
+See [playback performance](docs/PLAYBACK-PERFORMANCE.md) for video timing,
+decoder checks and CPU measurements.
+
 Start with the quick check or run the full suite locally. Use Python 3.11+
 and complete the [checker setup](docs/QUALITY.md#setup) for the full run.
 The quick check includes code-map freshness and the seeded PCM comparison.

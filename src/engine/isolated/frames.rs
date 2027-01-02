@@ -117,7 +117,11 @@ fn header(chunk: &mut Chunk) -> Part {
         image,
     }
 }
-pub(super) fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
+pub(super) fn send_part(
+    out: &mut dyn Write,
+    mut chunk: Chunk,
+    pixels: Option<&[u8]>,
+) -> ResultIo<()> {
     let part = header(&mut chunk);
     write_json(out, &Ok::<_, String>(part), MAX_INFO)?;
     if let Some(known) = chunk.known {
@@ -127,7 +131,7 @@ pub(super) fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
         }
     }
     if let Some(im) = chunk.image {
-        photo::send_image(out, im)?;
+        photo::send_image(out, im, pixels)?;
     }
 
     send_pcm(out, &chunk.pcm)

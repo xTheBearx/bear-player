@@ -33,6 +33,33 @@ Decoders hand over their planes, which `Media::picture` converts to RGB. The des
 - What is told to the driver was compared with what FFmpeg tells it, field by field, using a stand-in for the driver library: VA-API with FFmpeg 6.1 and Direct3D 11 with FFmpeg 9.0 for Windows under Wine, on the conformance streams of the four codecs. The remaining differences have no effect on the picture, or are streams that one of the two does not give to a card.
 - `cargo run --release --example hardware -- FILE...` compares the pictures of the card with those of the processor, and `python3 tests/graphics.py` does so for a set of small videos and writes a report. Reports of real cards are in `tests/results/graphics`.
 
+#### Measure hardware throughput
+
+Use trusted local clips on a Linux VA-API or Windows Direct3D 11 host.
+Run these commands in the checkout. Use `python` on Windows if needed.
+
+```sh
+cargo build --release --locked --example hardware
+python3 tests/gpu_benchmark.py --card 1 tests/graphics/speed-h264-1080p.mp4
+python3 tests/gpu_benchmark.py --card 1 tests/graphics/speed-hevc-10bit-2160p.mp4
+```
+
+The script selects a one-based device number. Each clip gets one excluded
+warm-up and five measured runs by default. Use `--repeat N` to change the
+number of runs or `--tool PATH` to select a separate release build.
+The JSON includes the device name, individual runs and median frames per
+second. Timings measure unpaced video decoding with native pixel readback.
+They exclude opening the clip, the initial CPU picture, playback pacing,
+audio, texture sharing, rendering and the separate correctness checks.
+
+After the first picture, every timed picture and every comparison including
+seeks must use the selected device. Any fallback, change of device or native
+sample difference invalidates the measurement. Exit code 1 indicates a
+failed check. Exit code 2 indicates an unavailable device or invalid command.
+The broader graphics report still labels small rounding differences and
+leaves hardware speed blank when the processor took over. Desktop hardware
+decoding still requires confirmation for trusted local clips.
+
 ### Decoding on several processor cores
 
 H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, however the stream was encoded: neither slices nor tiles are needed. `src/pool.rs` holds the threads and the few types through which they share pictures.

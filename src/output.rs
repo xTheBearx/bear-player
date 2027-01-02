@@ -239,6 +239,14 @@ impl Output {
             },
         }
     }
+    /// SDL consumes queued data a callback at a time. The silent clock
+    /// already reports fractional progress and needs no smoothing.
+    pub fn period(&self) -> f64 {
+        match &self.line {
+            Line::Device(q) => f64::from(q.spec().samples) / f64::from(q.spec().freq),
+            Line::Silent(_) => 0.,
+        }
+    }
     /// Bytes that wait to be played.
     pub fn size(&self) -> u32 {
         match &self.line {

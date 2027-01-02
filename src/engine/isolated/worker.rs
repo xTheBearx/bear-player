@@ -211,12 +211,13 @@ impl Stream {
             let segment = self.segment(seek.take().ok_or_else(bad)?);
             // What was sent for the time before may never have arrived.
             let mut told = Told::default();
-            let result = segment.produce_segment(&mut m, &mut self.span, &wish, |mut chunk| {
-                told.check(&mut chunk);
-                send_part(out, chunk).map_err(|e| e.to_string())?;
-                seek = wanted(input, out, &mut self.facts, &wish).map_err(|e| e.to_string())?;
-                Ok(seek.is_none())
-            });
+            let result =
+                segment.produce_borrowed(&mut m, &mut self.span, &wish, |mut chunk, pixels| {
+                    told.check(&mut chunk);
+                    send_part(out, chunk, pixels).map_err(|e| e.to_string())?;
+                    seek = wanted(input, out, &mut self.facts, &wish).map_err(|e| e.to_string())?;
+                    Ok(seek.is_none())
+                });
             if let Err(e) = result {
                 write_json(out, &Err::<Part, _>(e), MAX_INFO)?;
                 out.flush()?;

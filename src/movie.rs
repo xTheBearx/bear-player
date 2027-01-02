@@ -393,7 +393,12 @@ impl Media {
             a.sound(self, n)
         } else if let Some(v) = &mut a.video {
             let n = n.min(v.places.len() - 1);
-            v.show(self, &mut a.input, &a.layout.tracks[v.track], n)
+            let track = &a.layout.tracks[v.track];
+            let result = v.show(self, &mut a.input, track, n);
+            if result.is_some() && n == 0 && self.recovery {
+                v.prime_next(self, &mut a.input, track);
+            }
+            result
         } else {
             Some(())
         };

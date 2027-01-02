@@ -107,19 +107,6 @@ pub(super) fn mode(p: &mut Player, c: &WindowCanvas, input: &Text) -> bool {
     typing
 }
 
-pub(super) fn finish_cycle(p: &Player, cycle: Instant) {
-    let waiting = p
-        .media
-        .as_ref()
-        .is_some_and(|m| m.source.video && m.waiting && m.output.shown.is_none());
-    if p.loader.busy() || waiting {
-        let interval = Duration::from_millis(4);
-        std::thread::sleep(interval.saturating_sub(cycle.elapsed()))
-    } else if !p.ui.behind {
-        pace(cycle)
-    }
-}
-
 type Notice = Option<Outcome>;
 
 pub(super) fn notify(p: &mut Player, e: &Event, last: &mut Instant) -> Notice {

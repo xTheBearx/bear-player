@@ -37,12 +37,57 @@ impl Default for Room {
         }
     }
 }
+/// A fixed width lets the compiler use full vectors on the common short
+/// blocks. A picture window can end immediately after its final sample.
+#[inline(always)]
+fn shift_rows<const W: usize>(
+    (src, stride): (&[u16], usize),
+    out: &mut Samples,
+    h: usize,
+    shift: u32,
+) {
+    for (y, line) in out.as_chunks_mut::<ROW>().0.iter_mut().take(h).enumerate() {
+        let input: &[u16; W] = src[y * stride..][..W].try_into().unwrap();
+        for x in 0..W {
+            line[x] = (input[x] << shift) as i16;
+        }
+    }
+}
+
 wide! {
-    fn copy(src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize, shift: u32) {
-        for (o, s) in out.chunks_mut(ROW).zip(src.chunks(stride)).take(h) {
-            for (o, s) in o[..w].iter_mut().zip(&s[..w]) {
-                *o = (s << shift) as i16
+    fn copy(src: &[u16], stride: usize, out: &mut Samples, w: usize, h: usize, shift: u32) {
+        match w {
+            8 => shift_rows::<8>((src, stride), out, h, shift),
+            16 => shift_rows::<16>((src, stride), out, h, shift),
+            32 => shift_rows::<32>((src, stride), out, h, shift),
+            64 => shift_rows::<64>((src, stride), out, h, shift),
+            _ => {
+                for (o, s) in out.chunks_mut(ROW).zip(src.chunks(stride)).take(h) {
+                    for (o, s) in o[..w].iter_mut().zip(&s[..w]) {
+                        *o = (s << shift) as i16
+                    }
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn integer_predictions_preserve_padding_at_all_sample_depths() {
+    for w in [2, 4, 6, 8, 12, 16, 24, 32, 48, 64] {
+        let (stride, h) = (w + 7, 13);
+        let src: Vec<u16> = (0..(h - 1) * stride + w)
+            .map(|i| (i * 131) as u16)
+            .collect();
+        for shift in 2..=6 {
+            let mut actual = [i16::MIN; ROW * ROW];
+            let mut expected = actual;
+            for y in 0..h {
+                let samples = src[y * stride..][..w].iter().map(|v| (v << shift) as i16);
+                expected[y * ROW..][..w].copy_from_slice(&samples.collect::<Vec<_>>());
+            }
+            copy(&src, stride, &mut actual, w, h, shift);
+            assert_eq!(actual, expected, "width={w} shift={shift}");
         }
     }
 }

@@ -33,6 +33,10 @@ fn photo_frame(m: &Media, index: usize) -> Result<Option<Photo>, String> {
     Ok(Some(p.clone()))
 }
 
+// Shared-surface pictures and reloadable Y4M frames are self-contained.
+// Otherwise keep the original frame slot through the synchronous send.
+type Prepared = (Image, Option<usize>);
+
 impl Segment {
     fn picture(
         &self,
@@ -40,7 +44,7 @@ impl Segment {
         frame: usize,
         wish: &Mutex<Wish>,
         _start: &mut Instant,
-    ) -> Result<Image, String> {
+    ) -> Result<Prepared, String> {
         #[cfg(any(windows, target_os = "linux"))]
         let slot = direct::reserve(wish, self.live, _start);
         let settings = wish.lock().unwrap();
@@ -64,23 +68,26 @@ impl Segment {
         frame: usize,
         wish: &Mutex<Wish>,
         slot: slots::Slot,
-    ) -> Result<Image, String> {
+    ) -> Result<Prepared, String> {
         let direct = media.prepare_direct(frame)?;
         wish.lock().unwrap().device = media.decoding_device();
         if direct.is_some() {
-            return Ok(Image {
-                index: self.base + frame,
-                info: media.info.clone(),
-                field: media.first_field,
-                direct,
-                _slot: Some(slot),
-                ..Image::default()
-            });
+            return Ok((
+                Image {
+                    index: self.base + frame,
+                    info: media.info.clone(),
+                    field: media.first_field,
+                    direct,
+                    _slot: Some(slot),
+                    ..Image::default()
+                },
+                None,
+            ));
         }
         self.pixels(media, frame)
     }
 
-    fn pixels(&self, media: &mut Media, frame: usize) -> Result<Image, String> {
+    fn pixels(&self, media: &mut Media, frame: usize) -> Result<Prepared, String> {
         let index = frame.saturating_sub(media.origin()).min(
             media
                 .frames
@@ -88,7 +95,7 @@ impl Segment {
                 .checked_sub(1)
                 .ok_or("Missing video frame")?,
         );
-        Ok(Image {
+        let mut image = Image {
             index: self.base + frame,
             info: media.info.clone(),
             field: media.first_field,
@@ -98,17 +105,14 @@ impl Segment {
             direct: None,
             #[cfg(any(windows, target_os = "linux"))]
             _slot: None,
-            // Fixed-stride Y4M can always reload the same frame on a seek.
-            pixels: if media.is_streaming()
-                && media.frames.len() == 1
-                && !self.audio
-                && media.fixed_video()
-            {
-                media.frames.pop().unwrap()
-            } else {
-                media.frames[index].clone()
-            },
-        })
+            pixels: Vec::new(),
+        };
+        // Fixed-stride Y4M can always reload the same frame on a seek.
+        if media.is_streaming() && media.frames.len() == 1 && !self.audio && media.fixed_video() {
+            image.pixels = media.frames.pop().unwrap();
+            return Ok((image, None));
+        }
+        Ok((image, Some(index)))
     }
 
     fn samples(
@@ -145,10 +149,32 @@ impl Segment {
         wish: &Mutex<Wish>,
         mut emit: impl FnMut(Chunk) -> Result<bool, String>,
     ) -> Result<bool, String> {
+        // The asynchronous queue outlives the decoder's frame window.
+        self.produce_borrowed(media, span, wish, |mut chunk, data| {
+            if let (Some(image), Some(bytes)) = (&mut chunk.image, data) {
+                image.pixels = bytes.to_vec();
+            }
+            emit(chunk)
+        })
+    }
+
+    /// In the worker the write finishes before the decoder can advance.
+    /// Borrow from the frame window, retaining it for repeats and recovery.
+    pub(super) fn produce_borrowed(
+        &self,
+        media: &mut Media,
+        span: &mut Span,
+        wish: &Mutex<Wish>,
+        mut emit: impl FnMut(Chunk, Option<&[u8]>) -> Result<bool, String>,
+    ) -> Result<bool, String> {
         let mut cursor = Cursor::seek(self, media, span)?;
         loop {
-            let (chunk, last) = cursor.next(media, span, wish)?;
-            if !emit(chunk)? {
+            let (chunk, last, slot) = cursor.next(media, span, wish)?;
+            let pixels = match slot {
+                Some(i) => Some(media.frames.get(i).ok_or("Missing video frame")?.as_slice()),
+                None => None,
+            };
+            if !emit(chunk, pixels)? {
                 return Ok(false);
             }
             if last {
@@ -215,18 +241,28 @@ impl<'a> Cursor<'a> {
         until
     }
 
+    fn next_picture(
+        &self,
+        media: &mut Media,
+        wish: &Mutex<Wish>,
+        start: &mut Instant,
+    ) -> Result<(Option<Image>, Option<usize>), String> {
+        if !self.need_image {
+            return Ok((None, None));
+        }
+        let (image, slot) = self.stream.picture(media, self.frame, wish, start)?;
+        Ok((Some(image), slot))
+    }
+
     fn next(
         &mut self,
         media: &mut Media,
         span: &mut Span,
         wish: &Mutex<Wish>,
-    ) -> Result<(Chunk, bool), String> {
+    ) -> Result<(Chunk, bool, Option<usize>), String> {
         let mut start = Instant::now();
         self.follow(media, span)?;
-        let image = self
-            .need_image
-            .then(|| self.stream.picture(media, self.frame, wish, &mut start))
-            .transpose()?;
+        let (image, slot) = self.next_picture(media, wish, &mut start)?;
         let until = self.interval(media, span.duration);
         let pcm = if self.stream.audio {
             self.stream
@@ -243,7 +279,7 @@ impl<'a> Cursor<'a> {
             elapsed: start.elapsed(),
             last: last && !self.stream.live,
         };
-        Ok((chunk, last))
+        Ok((chunk, last, slot))
     }
 }
 
@@ -315,4 +351,30 @@ fn long_picture_is_sent_only_once_during_multiple_audio_chunks() {
             (None, 4096, true),
         ]
     );
+}
+
+#[test]
+fn worker_borrows_the_decoder_window_even_across_repeated_requests() {
+    let (mut media, mut span, segment) = two_frames();
+    let expected = media.frames[0].as_ptr();
+    let wish = Mutex::default();
+    for _ in 0..2 {
+        let sent = segment
+            .produce_borrowed(&mut media, &mut span, &wish, |chunk, bytes| {
+                assert_eq!(bytes.unwrap().as_ptr(), expected);
+                assert!(chunk.image.unwrap().pixels.is_empty());
+                Ok(false)
+            })
+            .unwrap();
+        assert!(!sent);
+    }
+    let original = media.frames[0].clone();
+    segment
+        .produce_segment(&mut media, &mut span, &wish, |chunk| {
+            let bytes = chunk.image.unwrap().pixels;
+            assert_ne!(bytes.as_ptr(), expected);
+            assert_eq!(bytes, original);
+            Ok(false)
+        })
+        .unwrap();
 }

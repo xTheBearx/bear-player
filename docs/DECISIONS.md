@@ -101,3 +101,12 @@ A single pin in the source tree lets both the release tools and the player
 verify the same identity. Restrict access to the corresponding PFX in each
 repository’s `release` environment. An older player cannot verify a new key,
 so the [first upgrade](../README.md#installation-and-updates) is manual.
+
+## 2027-01-01 · Video presentation and decoder ownership
+
+Use the existing display timeline and the audio device clock to schedule
+video. Keep SDL state changes on its event thread. Start bounded work
+on the second picture inside the decoder, preserving the isolation policy
+and message format. Borrow picture bytes only for a synchronous write.
+The in-process queue continues to own its pictures. See
+[playback performance](PLAYBACK-PERFORMANCE.md) for the checks.

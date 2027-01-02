@@ -22,9 +22,9 @@ Commit e7fe1fd
 
 | Video | Result | From the card | Differing | Largest difference | Card, pictures/s | Processor, pictures/s | Error |
 |---|---|---|---|---|---|---|---|
-| av1-10bit.mp4 | not by the card | 0/58 | 0 | 0 | 619 | 684 |  |
-| av1-grain.mp4 | not by the card | 0/58 | 0 | 0 | 709 | 672 |  |
-| av1.mp4 | not by the card | 0/58 | 0 | 0 | 629 | 684 |  |
+| av1-10bit.mp4 | not by the card | 0/58 | 0 | 0 |  | 684 |  |
+| av1-grain.mp4 | not by the card | 0/58 | 0 | 0 |  | 672 |  |
+| av1.mp4 | not by the card | 0/58 | 0 | 0 |  | 684 |  |
 | h264-baseline.mp4 | by the card | 57/58 | 0 | 0 | 780 | 3250 |  |
 | h264-interlaced.mp4 | by the card | 57/58 | 0 | 0 | 696 | 1696 |  |
 | h264-slices.mp4 | by the card | 57/58 | 0 | 0 | 796 | 2786 |  |
@@ -32,7 +32,7 @@ Commit e7fe1fd
 | hevc-10bit.mp4 | by the card | 57/58 | 0 | 0 | 796 | 1560 |  |
 | hevc-lists.mp4 | by the card | 57/58 | 0 | 0 | 796 | 1500 |  |
 | hevc.mp4 | by the card | 57/58 | 0 | 0 | 848 | 1444 |  |
-| speed-av1-10bit-2160p.mp4 | not by the card | 0/64 | 0 | 0 | 56 | 58 |  |
+| speed-av1-10bit-2160p.mp4 | not by the card | 0/64 | 0 | 0 |  | 58 |  |
 | speed-h264-1080p.mp4 | by the card | 63/64 | 0 | 0 | 320 | 540 |  |
 | speed-h264-2160p.mp4 | by the card | 63/64 | 0 | 0 | 98 | 132 |  |
 | speed-hevc-10bit-2160p.mp4 | by the card | 63/64 | 0 | 0 | 69 | 71 |  |
@@ -44,9 +44,9 @@ Commit e7fe1fd
 
 | Video | Result | From the card | Differing | Largest difference | Card, pictures/s | Processor, pictures/s | Error |
 |---|---|---|---|---|---|---|---|
-| av1-10bit.mp4 | not by the card | 0/58 | 0 | 0 | 629 | 696 |  |
-| av1-grain.mp4 | not by the card | 0/58 | 0 | 0 | 722 | 736 |  |
-| av1.mp4 | not by the card | 0/58 | 0 | 0 | 609 | 661 |  |
+| av1-10bit.mp4 | not by the card | 0/58 | 0 | 0 |  | 696 |  |
+| av1-grain.mp4 | not by the card | 0/58 | 0 | 0 |  | 736 |  |
+| av1.mp4 | not by the card | 0/58 | 0 | 0 |  | 661 |  |
 | h264-baseline.mp4 | by the card | 57/58 | 0 | 0 | 224 | 3000 |  |
 | h264-interlaced.mp4 | by the card | 57/58 | 0 | 0 | 542 | 1696 |  |
 | h264-slices.mp4 | by the card | 57/58 | 0 | 0 | 650 | 2600 |  |
@@ -54,7 +54,7 @@ Commit e7fe1fd
 | hevc-10bit.mp4 | by the card | 57/58 | 0 | 0 | 736 | 1500 |  |
 | hevc-lists.mp4 | by the card | 57/58 | 0 | 0 | 796 | 1444 |  |
 | hevc.mp4 | by the card | 57/58 | 0 | 0 | 765 | 1444 |  |
-| speed-av1-10bit-2160p.mp4 | not by the card | 0/64 | 0 | 0 | 56 | 58 |  |
+| speed-av1-10bit-2160p.mp4 | not by the card | 0/64 | 0 | 0 |  | 58 |  |
 | speed-h264-1080p.mp4 | by the card | 63/64 | 0 | 0 | 287 | 511 |  |
 | speed-h264-2160p.mp4 | by the card | 63/64 | 0 | 0 | 110 | 129 |  |
 | speed-hevc-10bit-2160p.mp4 | by the card | 63/64 | 0 | 0 | 91 | 70 |  |

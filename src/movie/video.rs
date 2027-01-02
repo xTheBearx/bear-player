@@ -112,6 +112,27 @@ impl View {
 }
 
 impl View {
+    /// Opening already decoded frame zero. Overlap its delivery with the
+    /// dependencies of frame one, including references in decode order.
+    /// Keep probes, direct surfaces and single-thread decoders synchronous.
+    pub(super) fn prime_next(&mut self, m: &mut Media, input: &mut Input, t: &Track) {
+        if self.crew.size() < 2
+            || self.places.len() < 2
+            || m.hardware.enabled
+            || m.card != crate::Card::Nothing
+            || self.card.is_some()
+        {
+            return;
+        }
+        if self.failed.contains(&0) || self.pending.contains_key(&1) || !self.flights.is_empty() {
+            return;
+        }
+        // A strict probe switches to playback recovery before the cached
+        // first picture is requested. Do not recall the new jobs on frame one.
+        self.recovery = m.recovery;
+        self.hurry(m, input, t, (1, false));
+    }
+
     pub(super) fn show(
         &mut self,
         m: &mut Media,

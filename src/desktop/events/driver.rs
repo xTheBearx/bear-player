@@ -74,15 +74,26 @@ impl<'a> Driver<'a> {
         let typing = mode(p, c, &self.input);
         p.remember_layout(c);
         p.update_menu(cycle);
+        let budget = self.advance(p);
         self.draw(p, c, f)?;
         let events = self.poll_sdl(p, c, f);
         if !self.pump(p, c, events, typing)? {
             return Ok(false);
         }
+        let remaining = budget.saturating_sub(self.timing.last.elapsed());
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+        }
+        Ok(true)
+    }
+
+    fn advance(&mut self, p: &mut Player) -> Duration {
+        // Select the due picture before drawing it. Sleeping between the
+        // selection and the draw would add one entire event-loop interval.
         p.ui.health.pulse("playback");
         self.timing.advance(p, &self.ctx);
-        finish_cycle(p, cycle);
-        Ok(true)
+        let quiet = self.timing.activity.elapsed() > Duration::from_millis(300);
+        pacing::budget(p, quiet)
     }
 
     fn draw(&mut self, p: &mut Player, c: &mut Canvas, f: &Font) -> Draw {

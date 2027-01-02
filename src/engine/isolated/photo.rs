@@ -176,11 +176,11 @@ fn write_samples(out: &mut dyn Write, rgba: &[u16]) -> ResultIo<()> {
     Ok(())
 }
 
-pub(super) fn send_image(out: &mut dyn Write, im: Image) -> ResultIo<()> {
+pub(super) fn send_image(out: &mut dyn Write, im: Image, pixels: Option<&[u8]>) -> ResultIo<()> {
     if let Some(info) = im.info {
         write_blocks(out, &info)?;
     }
-    write_bytes(out, &im.pixels, MAX_PICTURE)?;
+    write_bytes(out, pixels.unwrap_or(&im.pixels), MAX_PICTURE)?;
     if let Some(photo) = im.photo {
         write_bytes(out, &photo.alpha, MAX_PIXELS)?;
         if photo.depth > 8 {

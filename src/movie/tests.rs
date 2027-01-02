@@ -48,3 +48,42 @@ fn pictures_after_a_gap_wait_for_a_key() {
         [true, true, true, true, false, true, false]
     );
 }
+
+#[path = "../../tests/fixtures/mod.rs"]
+mod fixtures;
+
+fn flights(m: &Media) -> usize {
+    let movie = m.movie.as_ref().unwrap();
+    movie.video.as_ref().unwrap().flights.len()
+}
+
+#[test]
+fn opening_lookahead_preserves_repeat_and_seek_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "vp9-realtime.ivf";
+    let path = dir.path().join(name);
+    std::fs::write(&path, fixtures::fixture(name)).unwrap();
+    let mut reference = Media::playback(&path).unwrap();
+    let first = reference.frames.clone();
+    reference.prepare(1).unwrap();
+    let mut m = Media::playback(&path).unwrap();
+    m.movie.as_mut().unwrap().video.as_mut().unwrap().crew = Crew::new(2);
+    m.prepare(0).unwrap();
+    assert_eq!(flights(&m), 0);
+    m.enable_recovery();
+    m.keep_planes(crate::Card::Fixed);
+    m.prepare(0).unwrap();
+    assert_eq!(flights(&m), 0);
+    m.keep_planes(crate::Card::Nothing);
+    m.prepare(0).unwrap();
+    assert_eq!(flights(&m), 1);
+    m.prepare(0).unwrap();
+    assert_eq!(flights(&m), 1);
+    assert!(m.frames == first);
+    m.prepare(1).unwrap();
+    assert!(m.frames == reference.frames);
+    m.prepare(0).unwrap();
+    assert!(m.frames == first);
+    m.prepare(1).unwrap();
+    assert!(m.frames == reference.frames);
+}

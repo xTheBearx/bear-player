@@ -292,13 +292,18 @@ impl Image<'_> {
         self.texture(surface, p, basic)?;
         let tex = &mut surface.cached.as_mut().unwrap().3;
         if surface.uploaded != Some(key) {
-            self.write(tex, basic.is_some())?;
+            self.write(tex, basic.is_some(), &mut surface.scale)?;
             surface.uploaded = Some(key);
         }
         self.place.draw(c, tex, self.area)
     }
 
-    fn write(&self, tex: &mut sdl2::render::Texture, yuv: bool) -> Result<(), String> {
+    fn write(
+        &self,
+        tex: &mut sdl2::render::Texture,
+        yuv: bool,
+        scale: &mut Scale,
+    ) -> Result<(), String> {
         let (width, height) = self.target;
         if yuv {
             let half = width.div_ceil(2);
@@ -309,7 +314,7 @@ impl Image<'_> {
                 .map_err(|e| e.to_string())?
         } else if self.source != self.target {
             tex.with_lock(None, |b, pitch| {
-                scale_rgb((self.data, self.source), self.target, b, pitch)
+                scale.write((self.data, self.source), self.target, b, pitch)
             })?;
         } else {
             upload(tex, self.data, width * 3)?;
@@ -318,22 +323,46 @@ impl Image<'_> {
     }
 }
 
-fn scale_rgb(
-    (data, (source_w, source_h)): (&[u8], Size),
-    (width, height): Size,
-    bytes: &mut [u8],
-    pitch: usize,
-) {
-    let columns: Vec<_> = (0..width)
-        .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
-        .collect();
-    for y in 0..height {
-        let base = 3 * source_w * ((2 * y + 1) * source_h / (2 * height));
-        let row = &data[base..base + 3 * source_w];
-        let target = &mut bytes[y * pitch..][..width * 3];
-        let (pixels, _) = target.as_chunks_mut::<3>();
-        for (pixel, &offset) in pixels.iter_mut().zip(&columns) {
-            pixel.copy_from_slice(&row[offset..offset + 3]);
+/// Only cache coordinates. Every new picture still provides its own pixels.
+#[derive(Default)]
+pub(super) struct Scale {
+    source: Size,
+    target: Size,
+    offsets: Vec<usize>,
+    lines: Vec<usize>,
+}
+
+impl Scale {
+    fn prepare(&mut self, source: Size, target: Size) {
+        if (source, target) == (self.source, self.target) {
+            return;
+        }
+        self.source = source;
+        self.target = target;
+        let centers = |src, dst| (0..dst).map(move |i| (2 * i + 1) * src / (2 * dst));
+        self.offsets.clear();
+        self.lines.clear();
+        self.offsets
+            .extend(centers(source.0, target.0).map(|x| 3 * x));
+        self.lines
+            .extend(centers(source.1, target.1).map(|y| 3 * source.0 * y));
+    }
+
+    fn write(
+        &mut self,
+        (data, (source_w, source_h)): (&[u8], Size),
+        (width, height): Size,
+        bytes: &mut [u8],
+        pitch: usize,
+    ) {
+        self.prepare((source_w, source_h), (width, height));
+        for (y, &base) in self.lines.iter().enumerate() {
+            let row = &data[base..base + 3 * source_w];
+            let target = &mut bytes[y * pitch..][..width * 3];
+            let (pixels, _) = target.as_chunks_mut::<3>();
+            for (pixel, &offset) in pixels.iter_mut().zip(&self.offsets) {
+                pixel.copy_from_slice(&row[offset..offset + 3]);
+            }
         }
     }
 }
@@ -342,6 +371,31 @@ fn scale_rgb(
 fn scaled_rows_skip_the_padding_after_each_scanline() {
     let mut output = [255; 8];
     let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    scale_rgb((&input, (2, 2)), (1, 2), &mut output, 4);
+    Scale::default().write((&input, (2, 2)), (1, 2), &mut output, 4);
     assert_eq!(output, [4, 5, 6, 255, 10, 11, 12, 255]);
+}
+
+#[test]
+fn scale_cache_follows_both_sizes_and_never_reuses_old_pixels() {
+    let mut scale = Scale::default();
+    for (seed, w, h, tw, th) in [
+        (0, 11, 7, 4, 2),
+        (1, 11, 7, 4, 2),
+        (2, 12, 9, 4, 2),
+        (3, 12, 9, 3, 4),
+    ] {
+        let data: Vec<_> = (0..3 * w * h).map(|x| (x + seed) as u8).collect();
+        let stride = tw * 3 + 3;
+        let mut out = vec![99; stride * th];
+        scale.write((&data, (w, h)), (tw, th), &mut out, stride);
+        for y in 0..th {
+            let row = &out[y * stride..][..stride];
+            for x in 0..tw {
+                let sx = ((x as f64 + 0.5) * w as f64 / tw as f64) as usize;
+                let sy = ((y as f64 + 0.5) * h as f64 / th as f64) as usize;
+                assert_eq!(&row[3 * x..][..3], &data[3 * (sy * w + sx)..][..3]);
+            }
+            assert_eq!(&row[3 * tw..], &[99; 3]);
+        }
+    }
 }

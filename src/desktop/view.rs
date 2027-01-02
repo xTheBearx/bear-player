@@ -118,6 +118,7 @@ pub(super) struct Surface<'a> {
         sdl2::render::Texture<'a>,
     )>,
     uploaded: Option<(u64, usize, Option<bear_player::Planes>)>,
+    scale: stage::Scale,
     /// File and place of the last picture, and whether a program drew it.
     last: Option<(std::path::PathBuf, Rect, picture::Place, bool)>,
     /// The program for colours that SDL cannot convert.
@@ -188,6 +189,7 @@ impl<'a> Surface<'a> {
             creator,
             cached: None,
             uploaded: None,
+            scale: Default::default(),
             last: None,
             program: None,
             failed: false,

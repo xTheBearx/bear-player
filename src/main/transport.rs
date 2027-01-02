@@ -30,6 +30,24 @@ fn audio_lead_obeys_video_rate_and_only_complete_loop_marks() {
     assert_eq!(audio_horizon(10., true, clock, [Some(1.), Some(2.2)]), 2.2);
 }
 
+// Track the device without copying its stair-step queue sizes into the
+// video clock. Never lead the sound or trail it by more than one callback.
+fn video_clock(previous: f64, played: f64, elapsed: f64, period: f64) -> f64 {
+    let reached = played.max(previous);
+    (previous + elapsed).clamp((reached - period).max(previous), reached)
+}
+
+#[test]
+fn picture_clock_smooths_queue_steps_and_stops_with_the_device() {
+    let time = video_clock(0.1, 0.121, 0.016, 0.011);
+    assert!((time - 0.116).abs() < 1e-9);
+    assert_eq!(video_clock(time, 0.121, 0.016, 0.011), 0.121);
+    assert_eq!(video_clock(0.121, 0.121, 0.1, 0.011), 0.121);
+    assert_eq!(video_clock(0.121, 0.11, 0.1, 0.011), 0.121);
+    assert_eq!(video_clock(0., 1., 0.016, 0.01), 0.99);
+    assert_eq!(video_clock(0., 1., 0.016, 0.), 1.);
+}
+
 impl Player {
     pub(super) fn tick(&mut self, dt: f64) -> Result<(), engine::Failure> {
         self.poll_open();
@@ -49,7 +67,7 @@ impl Player {
         }
         let previous = self.pos;
         if m.source.audio {
-            if !self.advance_audio(queued)? {
+            if !self.advance_audio(queued, dt)? {
                 return Ok(());
             }
         } else {
@@ -156,11 +174,12 @@ impl Player {
     }
 
     /// A device stall or completed crossfade changes which clock to follow.
-    fn advance_audio(&mut self, queued: u32) -> Result<bool, String> {
+    fn advance_audio(&mut self, queued: u32, dt: f64) -> Result<bool, String> {
         let Some(m) = &self.media else {
             return Ok(false);
         };
         let duration = m.duration();
+        let video = m.source.video && !m.source.still;
         let step = self.speed / self.audio.spec().freq as f64;
 
         let horizon = audio_horizon(
@@ -182,9 +201,23 @@ impl Player {
             self.promote();
             return Ok(false);
         }
-        self.pos = (self.head - self.queued() as f64 * step).max(self.pos);
-
+        self.position_from_audio(video, step, dt);
         Ok(true)
+    }
+
+    fn position_from_audio(&mut self, video: bool, step: f64, dt: f64) {
+        let left = self.queued();
+        let played = self.head - f64::from(left) * step;
+        self.pos = if video && left != 0 {
+            video_clock(
+                self.pos,
+                played,
+                dt * self.speed,
+                self.audio.period() * self.speed,
+            )
+        } else {
+            played.max(self.pos)
+        };
     }
 
     fn present_due(&mut self, previous: f64) {

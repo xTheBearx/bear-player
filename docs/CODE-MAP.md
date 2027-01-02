@@ -6,6 +6,9 @@
 |---|---|
 | Launch the player or open a queue item | `src/main.rs` in `main` and `Player::start` |
 | Handle focus changes, Alt+Tab, drops or keys | `src/desktop/events.rs` in `run` and `handle` |
+| Schedule presentation and smooth the audio clock | `src/desktop/events/pacing.rs`, `src/desktop/events/driver.rs`, `src/main/transport.rs` and `src/output.rs` |
+| Trace the first two pictures and frame delivery | `src/movie/video.rs`, `src/movie/tests.rs`, `src/engine/producer.rs` and `src/engine/isolated/frames.rs` |
+| Compare decoding and presentation costs | `docs/PLAYBACK-PERFORMANCE.md`, `examples/benchmark.rs`, `examples/hardware.rs` and `tests/gpu_benchmark.py` |
 | Deliver events or recover the display | `src/desktop/events/driver.rs`, `src/desktop/events/keyboard.rs` and `src/desktop/events/lifecycle.rs` |
 | Publish accessible controls and handle platform actions | `src/desktop/access.rs`, `src/desktop/access/tree.rs` and `src/desktop/focus.rs` |
 | Check keyboard bindings and embedded Help | `src/desktop/keys/catalog.rs`, `docs/HELP.md`, `src/desktop/manual.rs` and `src/desktop/view/guide.rs` |
@@ -362,6 +365,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/events/driver.rs`](../src/desktop/events/driver.rs) | Pace the SDL loop and recover the active surface after display resets. |
 | [`src/desktop/events/keyboard.rs`](../src/desktop/events/keyboard.rs) | Resolve keyboard commands against the current input owner. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
+| [`src/desktop/events/pacing.rs`](../src/desktop/events/pacing.rs) | Wake the event thread at the next display timestamp, including VFR video. |
 | [`src/desktop/events/tests/command_search.rs`](../src/desktop/events/tests/command_search.rs) | Drive the actual command dialog through SDL's text, key and click paths. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
@@ -1077,6 +1081,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/dvd_fixture.py`](../tests/dvd_fixture.py) | Minimal unencrypted VMG and VTS tables with a split VOB and two chapters. |
 | [`tests/field_cabac.py`](../tests/field_cabac.py) | Small CABAC encoder for deterministic AVC field residual tests only. |
 | [`tests/fixtures/mod.rs`](../tests/fixtures/mod.rs) | Load and decode the shared binary test vectors stored as Base64. |
+| [`tests/gpu_benchmark.py`](../tests/gpu_benchmark.py) | Compare software and hardware decode with native pixel readback. |
 | [`tests/graphics.py`](../tests/graphics.py) | Test the graphics card of this computer and save what was found. |
 | [`tests/graphics_report.py`](../tests/graphics_report.py) | Format graphics-card diagnostics without running any device checks. |
 | [`tests/hostile.py`](../tests/hostile.py) | Play damaged files and see that nothing worse than an error happens. |
@@ -1124,6 +1129,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_coverage_scenarios.py`](../tests/test_coverage_scenarios.py) | Keep non-interactive player coverage tied to real, successful workloads. |
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_diagnostics.py`](../tests/test_diagnostics.py) | Exercise CLI reports with no graphics device or physical display. |
+| [`tests/test_gpu_benchmark.py`](../tests/test_gpu_benchmark.py) | Ensure only validated hardware runs contribute GPU performance data. |
 | [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
 | [`tests/test_installed.py`](../tests/test_installed.py) | Verify the files and desktop tools available to an installed README. |
 | [`tests/test_media_harness.py`](../tests/test_media_harness.py) | Keep media comparisons and prebuilt survey routing strict. |

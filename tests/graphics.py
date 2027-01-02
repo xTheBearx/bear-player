@@ -27,7 +27,7 @@ import subprocess as sp
 import sys
 import time
 
-from graphics_report import report, speed
+from graphics_report import complete, report, speed
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VIDEOS = ROOT / "tests/graphics"
@@ -312,7 +312,7 @@ def _verdict(result):
         result["verdict"] = "failed"
     elif not result.get("decoded_by_card"):
         result["verdict"] = "not by the card"
-    elif result["compared_from_card"] < result["compared"] - 2:
+    elif not complete(result):
         result["verdict"] = "partly by the card"
     else:
         result["verdict"] = "by the card"
@@ -324,10 +324,12 @@ def _verdict(result):
         )
 
 
-def decode(path, card):
+def decode(path, card, tool=TOOL):
     """Use one process per video to isolate driver crashes."""
-    status, out, errors = run([TOOL, path], 300, {"BEAR_CARD": str(card)})
+    status, out, errors = run([tool, path], 300, {"BEAR_CARD": str(card)})
     result = _decode_record(out)
+    if not result:
+        result["error"] = "No decoder result"
     result["file"] = path.name
     if status != 0:
         result["error"] = f"ended with {status}"

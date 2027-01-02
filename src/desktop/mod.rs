@@ -447,6 +447,7 @@ fn filename(p: &std::path::Path) -> String {
 }
 // Charge decoding and drawing to the loop budget so expensive frames
 // do not incur an additional fixed delay.
+#[cfg(test)]
 fn pace(start: Instant) {
     std::thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()))
 }

@@ -9,10 +9,11 @@ type Hit = Option<Action>;
 mod driver;
 mod keyboard;
 mod lifecycle;
+mod pacing;
 #[cfg(test)]
 use keyboard::{close_field, submit};
 use keyboard::{key, text_input};
-use lifecycle::{finish_cycle, mode, startup};
+use lifecycle::{mode, startup};
 
 fn paste(ctx: &sdl2::Sdl) -> Result<Option<String>, String> {
     let text = ctx.video()?.clipboard().clipboard_text().ok();

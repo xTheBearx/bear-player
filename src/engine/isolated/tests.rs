@@ -39,7 +39,7 @@ fn rejects_incomplete_or_oversized_worker_messages() {
         elapsed: Duration::ZERO,
         last: true,
     };
-    send_part(&mut data, chunk).unwrap();
+    send_part(&mut data, chunk, None).unwrap();
     assert!(part(&mut data.as_slice(), ONE, Card::Nothing).is_err());
 }
 /// A picture of 2×2 pixels, 8 bits and 4:2:0 as BT.709.
@@ -145,7 +145,7 @@ fn playback_data_roundtrip() {
 
     let info = frame_info();
     let c = playback_chunk(info);
-    send_part(&mut b, c).unwrap();
+    send_part(&mut b, c, None).unwrap();
     let c = part(&mut b.as_slice(), ONE, Card::Nothing)
         .unwrap()
         .unwrap();
@@ -243,9 +243,34 @@ fn end_of_stream_keeps_empty_audio_lengths_after_the_header() {
         image: None,
         pcm: Pcm::default(),
     };
-    send_part(&mut wire, end).unwrap();
+    send_part(&mut wire, end, None).unwrap();
     let expected = br#"{"Ok":{"recovered":0,"last":true,"micros":7,"news":null,"image":null}}"#;
     assert_eq!(&wire[..4], &(expected.len() as u32).to_le_bytes());
     assert_eq!(&wire[4..4 + expected.len()], expected);
     assert_eq!(&wire[4 + expected.len()..], &[0; 8]);
+}
+
+#[test]
+fn borrowed_video_uses_the_same_wire_format() {
+    let message = |pixels| Chunk {
+        image: Some(Image {
+            pixels,
+            ..Image::default()
+        }),
+        known: None,
+        pcm: Pcm::default(),
+        recovered: 0,
+        elapsed: Duration::ZERO,
+        last: true,
+    };
+    let mut owned = Vec::new();
+    let mut borrowed = Vec::new();
+    let rgb = [14, 21, 63];
+    send_part(&mut owned, message(rgb.to_vec()), None).unwrap();
+    send_part(&mut borrowed, message(vec![]), Some(&rgb)).unwrap();
+    assert_eq!(borrowed, owned);
+    let frame = part(&mut &borrowed[..], ONE, Card::Nothing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.image.unwrap().pixels, rgb);
 }

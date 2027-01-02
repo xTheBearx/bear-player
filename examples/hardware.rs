@@ -11,6 +11,9 @@ use std::path::Path;
 use std::time::Instant;
 fn open(path: &Path, card: bool) -> Result<Media, String> {
     let mut m = Media::playback(path)?;
+    if m.frames.is_empty() {
+        return Err("Expected a video track".into());
+    }
     m.decode_on_card(card);
     Ok(m)
 }
@@ -20,11 +23,22 @@ fn count(m: &Media, limit: usize) -> usize {
         .take_while(|&i| m.timeline.start(i, m.fps) < duration - 1e-9)
         .count()
 }
+fn record_device(device: &mut Option<String>, name: String) -> Result<(), String> {
+    if device.as_ref().is_some_and(|previous| previous != &name) {
+        return Err("Decoder changed devices".into());
+    }
+    *device = Some(name);
+    Ok(())
+}
 /// Play in order. Returns the milliseconds after the first picture, which the
 /// processor always decodes, and the number of pictures made by the card.
-fn play(path: &Path, card: bool, limit: usize) -> Result<(f64, usize), String> {
+fn play(path: &Path, card: bool, limit: usize) -> Result<(f64, usize, Option<String>), String> {
     let mut m = open(path, card)?;
     let n = count(&m, limit);
+    if n < 2 {
+        return Err("Need at least two pictures for timing".into());
+    }
+    let mut device = None;
     let mut start = Instant::now();
     let mut made = 0;
     for i in 0..n {
@@ -32,9 +46,14 @@ fn play(path: &Path, card: bool, limit: usize) -> Result<(f64, usize), String> {
             start = Instant::now()
         }
         m.prepare(i)?;
-        made += m.decoding_device().is_some() as usize
+        if i > 0
+            && let Some(name) = m.decoding_device()
+        {
+            record_device(&mut device, name)?;
+            made += 1;
+        }
     }
-    Ok((start.elapsed().as_secs_f64() * 1000., made))
+    Ok((start.elapsed().as_secs_f64() * 1000., made, device))
 }
 /// The largest difference of two samples.
 fn difference(a: &[u8], b: &[u8], wide: bool) -> usize {
@@ -74,7 +93,8 @@ fn check_one(
     b.prepare(i)
         .map_err(|e| format!("processor, picture {i}: {e}"))?;
     let device = a.decoding_device();
-    let (a, b) = (&a.frames[0], &b.frames[0]);
+    let a = a.frames.first().ok_or("Missing output picture")?;
+    let b = b.frames.first().ok_or("Missing reference picture")?;
     let wide = b.len() > size * 2;
     let d = difference(a, b, wide);
     Ok((device, d))
@@ -92,7 +112,7 @@ fn check_frames(
     for (k, i) in order.iter().copied().enumerate() {
         let (device_name, d) = check_one(a, b, i, size)?;
         if let Some(name) = device_name {
-            device = Some(name);
+            record_device(&mut device, name)?;
             by_card += 1
         }
         if d > 0 {
@@ -111,27 +131,40 @@ fn check_frames(
 }
 
 fn compare(path: &Path, limit: usize, once: bool) -> Result<Value, String> {
-    let (card, made) = play(path, true, limit)?;
+    let (card, made, device) = play(path, true, limit)?;
     let mut a = open(path, true)?;
     let mut b = open(path, false)?;
     let n = count(&b, limit);
     let mut out = json!({
         "width": b.w, "height": b.h, "pictures": n,
-        "decoded_by_card": made, "card_ms": card.round(),
+        "decoded_by_card": made, "timed_device": device,
     });
-    if once {
-        return Ok(out);
+    // A decoder request may silently fall back to the processor mid-stream.
+    if made + 1 == n && device.is_some() {
+        out["card_ms"] = json!(card);
     }
-    let (processor, _) = play(path, false, limit)?;
-    check_frames(&mut a, &mut b, &playback_order(n), &mut out)?;
-    out["processor_ms"] = json!(processor.round());
+    if !once {
+        let (processor, ..) = play(path, false, limit)?;
+        check_frames(&mut a, &mut b, &playback_order(n), &mut out)?;
+        out["processor_ms"] = json!(processor);
+        let complete = out["compared_from_card"].as_u64().map(|n| n + 1);
+        if complete != out["compared"].as_u64() || out["device"] != out["timed_device"] {
+            out["card_ms"] = Value::Null;
+        }
+    }
     Ok(out)
 }
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut limit = usize::MAX;
     if let Some(i) = args.iter().position(|a| a == "--limit") {
-        limit = args.drain(i..i + 2).nth(1).unwrap().parse().unwrap()
+        let parsed = args.get(i + 1).and_then(|v| v.parse().ok());
+        let Some(value) = parsed.filter(|&n| n >= 2) else {
+            eprintln!("--limit needs an integer of at least 2");
+            std::process::exit(2);
+        };
+        limit = value;
+        args.drain(i..i + 2);
     }
     let once = args.iter().position(|a| a == "--once");
     let once = once.map(|i| args.remove(i)).is_some();
