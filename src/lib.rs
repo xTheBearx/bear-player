@@ -27,10 +27,16 @@ mod codec;
 #[cfg(test)]
 mod codec_tests;
 mod coeff;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "calls vector instructions once the processor is known to have them"
+)]
 mod color;
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "methods of Direct3D are called through tables of raw pointers"
+)]
 pub mod com;
 mod containers;
 mod demux;
@@ -50,7 +56,10 @@ pub mod dvd;
 mod ffv1;
 mod flac;
 pub mod font;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "VA-API and Direct3D are driven through C functions and raw handles"
+)]
 mod hardware;
 #[cfg(windows)]
 pub use hardware::SharedTexture;
@@ -92,7 +101,10 @@ mod picture_digest;
 mod pieces;
 mod planar;
 pub mod png;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "threads read finished rows while another one still writes the rest"
+)]
 mod pool;
 mod qmf;
 mod repair;
@@ -103,12 +115,18 @@ pub use repair::{repair, repair_with_depth};
 mod rtp;
 mod sbr;
 mod shape;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "vector instructions, and samples looked at with a sign without a copy"
+)]
 mod simd;
 mod stream;
 pub mod surround;
 use surround::{Full, Pcm};
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "where Windows finds libraries and programs is asked and set with C functions"
+)]
 pub mod system;
 /// Caption text, file extensions and playlist parsing.
 pub mod text;

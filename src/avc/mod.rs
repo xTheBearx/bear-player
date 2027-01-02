@@ -3,12 +3,18 @@
 // behind when a job decodes all of it. Frames stay in planar form until they
 // are shown.
 mod arith;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "calls the AVX2 version once the processor is known to have it"
+)]
 mod deblock;
 mod frame;
 mod hardware;
 mod header;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "calls vector instructions once the processor is known to have them"
+)]
 mod inter;
 mod intra;
 mod motion;

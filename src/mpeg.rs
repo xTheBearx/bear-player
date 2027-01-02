@@ -413,48 +413,6 @@ fn start_code(data: &[u8], from: usize) -> Option<usize> {
     }
     None
 }
-/// What the headers of an access unit say.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Unit {
-    /// 1 for I, 2 for P and 3 for B pictures.
-    pub(super) kind: usize,
-    pub(super) temporal_reference: usize,
-    /// The first picture is a field.
-    pub(super) field: bool,
-    /// A sequence header precedes the picture.
-    pub(super) sequence: bool,
-}
-#[allow(dead_code)]
-pub(super) fn unit(data: &[u8]) -> Option<Unit> {
-    let mut found: Option<Unit> = None;
-    let mut sequence = false;
-    let mut pos = start_code(data, 0)?;
-    loop {
-        let b = &data[pos + 4..];
-        match (data[pos + 3], &mut found) {
-            (179, _) => sequence = true,
-            (0, None) => {
-                found = Some(Unit {
-                    kind: (*b.get(1)? >> 3 & 7) as usize,
-                    temporal_reference: (b[0] as usize) << 2 | b[1] as usize >> 6,
-                    field: false,
-                    sequence,
-                })
-            }
-            (181, Some(u)) if b.first()? >> 4 == 8 => {
-                u.field = b.get(2)? & 3 != 3;
-                return found;
-            }
-            (0..=175, Some(_)) => return found,
-            _ => (),
-        }
-        match start_code(data, pos + 3) {
-            Some(p) => pos = p,
-            None => return found,
-        }
-    }
-}
 
 mod indexed;
 pub(super) use indexed::{Indexed, arrange};

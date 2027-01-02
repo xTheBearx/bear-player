@@ -15,7 +15,10 @@ mod awake;
 mod bindings;
 mod captions;
 mod capture;
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "OpenGL and Direct3D are driven through C functions and raw handles"
+)]
 mod card;
 mod compare;
 mod decoder;

@@ -6,7 +6,10 @@ use super::*;
 mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "the tray icon and media keys of Windows go through C functions"
+)]
 mod platform;
 mod protocol;
 pub(super) use protocol::Command;
