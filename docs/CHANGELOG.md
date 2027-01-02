@@ -1,5 +1,28 @@
 # Bear Player change log
 
+## [0.6.8](https://github.com/xTheBearx/bear-player/releases/tag/v0.6.8)
+
+### New
+
+- See the installed version and processor architecture under **Help →
+  About Bear Player**. Choose **Release notes** to read about this version.
+- Compare installed and latest versions in **Check for updates**. Open
+  release notes or copy the signing certificate fingerprint without
+  interrupting a download.
+
+### Changed
+
+- Bear Player now shares the Windows signing certificate with Bear Torrent
+  and Bear PDF. It also uses this key to verify updates on Windows and
+  Linux.
+
+### Fixed
+
+- The native Windows title bar now follows the selected theme at startup
+  and when the theme changes, including in Follow system theme mode.
+- The update checker sees a release only after its installers, checksums
+  and signed update list are available together.
+
 ## [0.6.7](https://github.com/xTheBearx/bear-player/releases/tag/v0.6.7)
 
 ### New
