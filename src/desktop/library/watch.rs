@@ -6,12 +6,15 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "inotify, pipe2 and poll are C functions")]
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as os;
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "the change notifications of Windows are C functions"
+)]
 mod windows;
 #[cfg(windows)]
 use windows as os;

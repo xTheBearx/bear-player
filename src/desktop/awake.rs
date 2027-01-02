@@ -37,7 +37,7 @@ impl Awake {
 /// SDL asks for the screen only. This replaces what it asked for, as both
 /// come from the same thread.
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "only kernel32 can tell Windows to stay awake")]
 fn keep(need: Need) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -58,7 +58,10 @@ fn keep(need: Need) {
 mod lease {
     use std::sync::mpsc::{Receiver, Sender, channel};
     use zbus::Connection;
-    pub struct Lease(#[allow(dead_code)] Sender<()>);
+    pub struct Lease {
+        // Dropping the sender ends the thread, and the request with it.
+        _end: Sender<()>,
+    }
     impl Lease {
         pub fn new() -> Option<Self> {
             std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
@@ -70,7 +73,7 @@ mod lease {
                     let _ = zbus::block_on(hold(ended));
                 })
                 .ok()?;
-            Some(Self(end))
+            Some(Self { _end: end })
         }
     }
     async fn hold(ended: Receiver<()>) -> zbus::Result<()> {

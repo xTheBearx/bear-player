@@ -7,7 +7,10 @@ mod system;
 mod title_bar;
 pub(super) mod tokens;
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "the registry and the window frame are reached through C functions"
+)]
 mod windows;
 pub(super) use system::{observe, reduced_motion};
 

@@ -39,7 +39,10 @@ mod held {
         static STEP: Cell<Option<*mut (dyn FnMut() + 'static)>> = const { Cell::new(None) };
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "lends the borrow to a Windows callback, whose arguments cannot carry it"
+    )]
     pub fn during<T>(step: &mut dyn FnMut(), poll: impl FnOnce() -> T) -> T {
         struct Reset;
         impl Drop for Reset {
@@ -58,7 +61,10 @@ mod held {
         poll()
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "calls what `during` lent, which still holds the borrow"
+    )]
     pub fn run() {
         if let Some(step) = STEP.take() {
             // SAFETY: during() still holds the borrow. Taking the pointer out
@@ -70,7 +76,7 @@ mod held {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "SetTimer and KillTimer are C functions")]
 mod timer {
     use std::ffi::c_void;
     use std::ptr::null_mut;
@@ -159,7 +165,10 @@ fn timer_only_steps_while_polling_and_never_recurses() {
 
 // Exercise SDL's actual queue. EventSender cannot construct a drop in SDL2.
 #[cfg(test)]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "sdl2 cannot make a drop event, so SDL's own queue gets one"
+)]
 fn send_drops(window: u32) {
     use sdl2::sys::{self, SDL_EventType::*};
     for (kind, text) in [

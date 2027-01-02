@@ -3,7 +3,10 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "the sandbox of the decoder is set up with C functions of Windows"
+)]
 mod windows;
 #[cfg(any(windows, test))]
 mod windows_env;

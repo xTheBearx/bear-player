@@ -88,7 +88,10 @@ fn desktop_dpi() -> Option<f32> {
     *FOUND.get_or_init(xresources::read)
 }
 #[cfg(all(target_os = "linux", not(test)))]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "Xlib is called through the library that SDL has loaded"
+)]
 mod xresources {
     use super::xft::dpi_of;
     use std::ffi::{CStr, c_char, c_int, c_void};
